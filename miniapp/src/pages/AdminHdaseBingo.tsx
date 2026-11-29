@@ -114,7 +114,7 @@ export default function AdminHdaseBingo() {
   const [scheduleStart, setScheduleStart] = useState('06:00');
   const [scheduleEnd, setScheduleEnd] = useState('24:00');
   const [nightUnlocked, setNightUnlocked] = useState(false);
-  const [riskPercent, setRiskPercent] = useState<number>(25);
+  const [riskPercent, setRiskPercent] = useState<number>(0);
   const [stakeConfigs, setStakeConfigs] = useState<Record<string, StakeConfig>>({
     stake_1: { min: 2, max: 5, enabled: true },
     stake_2: { min: 2, max: 5, enabled: true },
@@ -222,7 +222,7 @@ export default function AdminHdaseBingo() {
           }
           setScheduleStart(parsedStart);
           setScheduleEnd(rawEnd || '24:00');
-          setRiskPercent(Number(r.system_players_risk_percent ?? 25));
+          setRiskPercent(Number(r.system_players_risk_percent ?? 0));
 
           const rawConfigs = r.system_players_stake_configs || {};
           setStakeConfigs({
@@ -449,7 +449,7 @@ export default function AdminHdaseBingo() {
           setNightUnlocked(Boolean(updatedRoom.system_players_night_unlocked));
           setScheduleStart(updatedRoom.system_players_schedule_start || '06:00');
           setScheduleEnd(updatedRoom.system_players_schedule_end || '24:00');
-          setRiskPercent(Number(updatedRoom.system_players_risk_percent ?? 25));
+          setRiskPercent(Number(updatedRoom.system_players_risk_percent ?? 0));
 
           const rawConfigs = updatedRoom.system_players_stake_configs || {};
           setStakeConfigs({

@@ -85,7 +85,7 @@ export default function AgentSystemPlayerModal({
   const [scheduleStart, setScheduleStart] = useState('06:00');
   const [scheduleEnd, setScheduleEnd] = useState('24:00');
   const [nightUnlocked, setNightUnlocked] = useState(false);
-  const [riskPercent, setRiskPercent] = useState(25);
+  const [riskPercent, setRiskPercent] = useState(0);
   const [monthlyPrice, setMonthlyPrice] = useState(1000);
   const [agentBalance, setAgentBalance] = useState(0);
   const [totalBotsInPool, setTotalBotsInPool] = useState(0);
@@ -178,7 +178,7 @@ export default function AgentSystemPlayerModal({
       }
       setScheduleStart(parsedStart);
       setScheduleEnd(rawEnd === '24:00' || rawEnd === '23:59' || rawEnd === '00:00' ? '24:00' : (rawEnd.includes(':') ? `${rawEnd.split(':')[0].padStart(2, '0')}:00` : '24:00'));
-      setRiskPercent(Number(data.risk_percent ?? 25));
+      setRiskPercent(Number(data.risk_percent ?? 0));
       setMonthlyPrice(Number(data.monthly_price ?? 1000));
       setAgentBalance(Number(data.agent_balance || 0));
       setTotalBotsInPool(Number(data.total_bots_in_pool || 0));
@@ -957,7 +957,7 @@ export default function AgentSystemPlayerModal({
               </div>
             </div>
 
-            {/* 25% Risk Policy & Commission Rules Explanation */}
+            {/* Risk Policy (Default 0%) & Commission Rules Explanation */}
             <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-300/60 space-y-2 shadow-xs">
               <div className="flex items-center gap-1.5 text-amber-800">
                 <ShieldAlert size={16} />
@@ -967,7 +967,7 @@ export default function AgentSystemPlayerModal({
                 <li className="flex items-start gap-1.5">
                   <span className="text-amber-600 font-bold shrink-0">•</span>
                   <span>
-                    <b>25% Room Owner Risk</b>: When a real user wins against auto-bustle bots, <b>25% of the total Derash</b> is deducted from the room owner's balance.
+                    <b>Default 0% Room Owner Risk</b>: Room owner risk is set to <b>0%</b> by default (no deduction from room owner balance when real users win).
                   </span>
                 </li>
                 <li className="flex items-start gap-1.5">
@@ -1711,7 +1711,7 @@ export default function AgentSystemPlayerModal({
                 </li>
                 <li className="flex items-start gap-1.5">
                   <span className="text-indigo-600 font-black">•</span>
-                  <span><b>Real Customer Games</b>: If a real customer wins, your stake remains in the winning pot (no additional 25% risk).</span>
+                  <span><b>Real Customer Games</b>: If a real customer wins, your stake remains in the winning pot (0% risk).</span>
                 </li>
                 <li className="flex items-start gap-1.5">
                   <span className="text-purple-600 font-black">•</span>

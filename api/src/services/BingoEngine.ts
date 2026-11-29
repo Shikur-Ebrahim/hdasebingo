@@ -741,9 +741,9 @@ class BingoEngine {
       const isWinnerSystem = Boolean(w.is_system);
       let roomOwnerRiskAmount = 0;
 
-      // Room owner 25% risk logic:
+      // Room owner risk logic (default 0%):
       // Applies ONLY if real player won AND at least one unbacked auto-bustle bot was in this game!
-      // If only waiter players (backed by agent balance) were present, no 25% extra deduction!
+      // If only waiter players (backed by agent balance) were present, no extra deduction!
       // NEVER applies to HDASE BINGO official room (never deducts admin balance)
       const isOfficialHdaseRoom = roomId === 'd7c9114a-e112-426f-8f9b-13c00050279c';
       if (!isWinnerSystem && autoBustleBotsCount >= 1 && roomId && !isOfficialHdaseRoom) {
@@ -756,7 +756,7 @@ class BingoEngine {
 
           const isPlatformRoom = roomData?.agent_id === '5b3ac1f4-6a29-4929-9fc4-5043c0118572' || roomData?.room_name === 'HDASE BINGO';
           if (roomData && roomData.agent_id && !isPlatformRoom) {
-            const riskPercent = Number(roomData.system_players_risk_percent ?? 25);
+            const riskPercent = Number(roomData.system_players_risk_percent ?? 0);
             roomOwnerRiskAmount = Math.round(((finalPrize * riskPercent) / 100) * 100) / 100;
 
             const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(roomData.agent_id);
@@ -768,7 +768,7 @@ class BingoEngine {
             if (agentUser) {
               const newBal = Math.max(0, Number(agentUser.main_balance || 0) - roomOwnerRiskAmount);
               await supabase.from('users').update({ main_balance: newBal }).eq('id', agentUser.id);
-              console.log(`⚠️ Room Owner Risk: Agent ${agentUser.id} deducted -${roomOwnerRiskAmount} ETB (25% risk on ${finalPrize} ETB won by real user with ${autoBustleBotsCount} bots)`);
+              console.log(`⚠️ Room Owner Risk: Agent ${agentUser.id} deducted -${roomOwnerRiskAmount} ETB (${riskPercent}% risk on ${finalPrize} ETB won by real user with ${autoBustleBotsCount} bots)`);
             }
           }
         } catch (riskErr) {
@@ -879,7 +879,7 @@ class BingoEngine {
             const { data: roomData } = await supabase.from('rooms').select('room_name, agent_id, system_players_risk_percent').eq('id', roomId).maybeSingle();
             const isPlatformRoom = roomData?.agent_id === '5b3ac1f4-6a29-4929-9fc4-5043c0118572' || roomData?.room_name === 'HDASE BINGO';
             if (roomData?.agent_id && !isPlatformRoom) {
-              const riskPercent = Number(roomData.system_players_risk_percent ?? 25);
+              const riskPercent = Number(roomData.system_players_risk_percent ?? 0);
               const riskShare = Math.round(((splitPrize * riskPercent) / 100) * 100) / 100;
               totalRoomOwnerRisk += riskShare;
 
@@ -1206,7 +1206,7 @@ class BingoEngine {
     const waiterPlayersCount = new Set(waiterPlayers.map((p: any) => p.telegram_id)).size;
     const autoBustleBotsCount = systemPlayersCount - waiterPlayersCount;
 
-    // Room owner 25% risk logic:
+    // Room owner risk logic (default 0%):
     // Applies ONLY if at least one unbacked auto-bustle bot was in this game!
     // If only waiter players (backed by agent balance) were present, 0 ETB extra deduction!
     // NEVER applies to HDASE BINGO official room (never deducts admin balance)
@@ -1222,7 +1222,7 @@ class BingoEngine {
 
         const isPlatformRoom = roomData?.agent_id === '5b3ac1f4-6a29-4929-9fc4-5043c0118572' || roomData?.room_name === 'HDASE BINGO';
         if (roomData && roomData.agent_id && !isPlatformRoom) {
-          const riskPercent = Number(roomData.system_players_risk_percent ?? 25);
+          const riskPercent = Number(roomData.system_players_risk_percent ?? 0);
           roomOwnerRiskAmount = Math.round(((finalPrize * riskPercent) / 100) * 100) / 100;
 
           const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(roomData.agent_id);
@@ -1234,7 +1234,7 @@ class BingoEngine {
           if (agentUser) {
             const newBal = Math.max(0, Number(agentUser.main_balance || 0) - roomOwnerRiskAmount);
             await supabase.from('users').update({ main_balance: newBal }).eq('id', agentUser.id);
-            console.log(`⚠️ Room Owner Risk: Agent ${agentUser.id} deducted -${roomOwnerRiskAmount} ETB (25% risk on ${finalPrize} ETB won by real player via manual claim with ${autoBustleBotsCount} bots)`);
+            console.log(`⚠️ Room Owner Risk: Agent ${agentUser.id} deducted -${roomOwnerRiskAmount} ETB (${riskPercent}% risk on ${finalPrize} ETB won by real player via manual claim with ${autoBustleBotsCount} bots)`);
           }
         }
       } catch (riskErr) {

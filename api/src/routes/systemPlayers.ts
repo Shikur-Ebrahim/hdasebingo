@@ -113,7 +113,7 @@ router.get('/status', validateTelegramAuth, async (req: AuthRequest, res: Respon
       night_unlocked: Boolean(room.system_players_night_unlocked),
       stake_configs: mergedStakeConfigs,
       waiter_stake_configs: mergedWaiterConfigs,
-      risk_percent: Number(room.system_players_risk_percent ?? 25),
+      risk_percent: Number(room.system_players_risk_percent ?? 0),
       monthly_price: Number(room.system_players_monthly_price ?? 1000),
       total_bots_in_pool: totalBots,
       agent_balance: Number(user?.main_balance || 0),

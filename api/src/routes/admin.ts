@@ -1789,7 +1789,7 @@ router.post('/agents/assign-room', async (req, res) => {
         is_pinned: isPinned,
         is_private: isPrivate,
         promoter_commission_rate: promoterCommRate,
-        system_players_risk_percent: req.body.system_players_risk_percent !== undefined ? Math.max(0, Math.min(100, Number(req.body.system_players_risk_percent))) : 25,
+        system_players_risk_percent: req.body.system_players_risk_percent !== undefined ? Math.max(0, Math.min(100, Number(req.body.system_players_risk_percent))) : 0,
         system_players_monthly_price: req.body.system_players_monthly_price !== undefined ? Math.max(0, Number(req.body.system_players_monthly_price)) : 1000,
         updated_at: new Date().toISOString(),
       };
@@ -1883,7 +1883,7 @@ router.get('/rooms', async (_req, res) => {
           promoter_commission_rate: r.promoter_commission_rate ?? 3,
           is_pinned: Boolean(r.is_pinned),
           is_private: Boolean(r.is_private),
-          system_players_risk_percent: Number(r.system_players_risk_percent ?? 25),
+          system_players_risk_percent: Number(r.system_players_risk_percent ?? 0),
           system_players_monthly_price: Number(r.system_players_monthly_price ?? 1000),
           system_players_enabled: Boolean(r.system_players_enabled),
           system_players_pro_level: Number(r.system_players_pro_level || 0),
@@ -2954,7 +2954,7 @@ router.get('/hdase-room', requireAdmin, async (req: AuthRequest, res: Response) 
           stakes: [5, 10, 20, 35],
           system_players_enabled: true,
           system_players_pro_level: 1,
-          system_players_risk_percent: 25,
+          system_players_risk_percent: 0,
           waiter_players_enabled: true,
           updated_at: new Date().toISOString(),
         })

@@ -80,7 +80,7 @@ export default function AdminAgents() {
   const [newCommissionRate, setNewCommissionRate] = useState<number>(10); // default 10%
   const [newIsPinned, setNewIsPinned] = useState(false); // default not pinned
   const [newIsPrivate, setNewIsPrivate] = useState(false); // default not private (public)
-  const [newRiskPercent, setNewRiskPercent] = useState<number>(25); // default 25%
+  const [newRiskPercent, setNewRiskPercent] = useState<number>(0); // default 0%
   const [newMonthlyPrice, setNewMonthlyPrice] = useState<number>(1000); // default 1000 ETB
   const [newPromoterId, setNewPromoterId] = useState(''); // promoter UUID (optional)
   const [assigning, setAssigning] = useState(false);
@@ -101,7 +101,7 @@ export default function AdminAgents() {
   const [editCommissionRate, setEditCommissionRate] = useState<number>(10);
   const [editIsPinned, setEditIsPinned] = useState(false);
   const [editIsPrivate, setEditIsPrivate] = useState(false);
-  const [editRiskPercent, setEditRiskPercent] = useState<number>(25);
+  const [editRiskPercent, setEditRiskPercent] = useState<number>(0);
   const [editMonthlyPrice, setEditMonthlyPrice] = useState<number>(1000);
   const [editPromoterId, setEditPromoterId] = useState('');
   const [editRoomGames, setEditRoomGames] = useState('0');
@@ -162,7 +162,7 @@ export default function AdminAgents() {
         setNewCommissionRate(data.room?.commission_rate ?? 10);
         setNewIsPinned(Boolean(data.room?.is_pinned));
         setNewIsPrivate(Boolean(data.room?.is_private));
-        setNewRiskPercent(data.room?.system_players_risk_percent ?? 25);
+        setNewRiskPercent(data.room?.system_players_risk_percent ?? 0);
         setNewMonthlyPrice(data.room?.system_players_monthly_price ?? 1000);
         setNewPromoterId(data.room?.promoter_id || '');
       } else {
@@ -210,7 +210,7 @@ export default function AdminAgents() {
           commission_rate: Number(newCommissionRate) || 10,
           is_pinned: Boolean(newIsPinned),
           is_private: Boolean(newIsPrivate),
-          system_players_risk_percent: Number(newRiskPercent) >= 0 ? Number(newRiskPercent) : 25,
+          system_players_risk_percent: Number(newRiskPercent) >= 0 ? Number(newRiskPercent) : 0,
           system_players_monthly_price: Number(newMonthlyPrice) >= 0 ? Number(newMonthlyPrice) : 1000,
           promoter_id: newPromoterId.trim() || null,
         })
@@ -323,7 +323,7 @@ export default function AdminAgents() {
     setEditCommissionRate(room.commission_rate ?? 10);
     setEditIsPinned(Boolean(room.is_pinned));
     setEditIsPrivate(Boolean(room.is_private));
-    setEditRiskPercent(room.system_players_risk_percent !== undefined && room.system_players_risk_percent !== null ? Number(room.system_players_risk_percent) : 25);
+    setEditRiskPercent(room.system_players_risk_percent !== undefined && room.system_players_risk_percent !== null ? Number(room.system_players_risk_percent) : 0);
     setEditMonthlyPrice(room.system_players_monthly_price !== undefined && room.system_players_monthly_price !== null ? Number(room.system_players_monthly_price) : 1000);
     setEditPromoterId(room.promoter_id || '');
     setEditRoomGames(String(room.total_games || 0));
@@ -343,7 +343,7 @@ export default function AdminAgents() {
           commission_rate: Number(editCommissionRate) || 10,
           is_pinned: Boolean(editIsPinned),
           is_private: Boolean(editIsPrivate),
-          system_players_risk_percent: Number(editRiskPercent) >= 0 ? Number(editRiskPercent) : 25,
+          system_players_risk_percent: Number(editRiskPercent) >= 0 ? Number(editRiskPercent) : 0,
           system_players_monthly_price: Number(editMonthlyPrice) >= 0 ? Number(editMonthlyPrice) : 1000,
           promoter_id: editPromoterId.trim() || null,
           total_games: Number(editRoomGames) || 0,
@@ -696,11 +696,11 @@ export default function AdminAgents() {
                             value={newRiskPercent}
                             onChange={e => setNewRiskPercent(Math.max(0, Math.min(100, Number(e.target.value))))}
                             className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-xs font-black text-slate-800 outline-none focus:border-amber-500"
-                            placeholder="25"
+                            placeholder="0"
                           />
                           <span className="text-[10px] font-bold text-slate-400">%</span>
                         </div>
-                        <p className="text-[8px] text-slate-400 font-medium">Default: 25%</p>
+                        <p className="text-[8px] text-slate-400 font-medium">Default: 0%</p>
                       </div>
 
                       {/* Monthly Price */}
@@ -992,11 +992,11 @@ export default function AdminAgents() {
                         <div className="min-w-0">
                           <p className="text-slate-400 font-bold uppercase text-[8px] leading-tight truncate">Bot Risk Amount</p>
                           <p className="font-black text-amber-700 leading-tight">
-                            {room.system_players_risk_percent ?? 25}%
+                            {room.system_players_risk_percent ?? 0}%
                           </p>
                         </div>
                       </div>
-                      <span className="text-[8px] font-bold text-amber-600/80 bg-amber-50 px-1 py-0.5 rounded shrink-0">Default 25%</span>
+                      <span className="text-[8px] font-bold text-amber-600/80 bg-amber-50 px-1 py-0.5 rounded shrink-0">Default 0%</span>
                     </div>
                     <div className="bg-white rounded-lg p-1.5 border border-amber-100 flex items-center justify-between shadow-2xs">
                       <div className="flex items-center space-x-1.5 min-w-0">
@@ -1150,11 +1150,11 @@ export default function AdminAgents() {
                             value={editRiskPercent}
                             onChange={e => setEditRiskPercent(Math.max(0, Math.min(100, Number(e.target.value))))}
                             className="w-full bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-xs font-black text-slate-800 outline-none focus:border-amber-500"
-                            placeholder="25"
+                            placeholder="0"
                           />
                           <span className="text-[10px] font-bold text-slate-400">%</span>
                         </div>
-                        <p className="text-[8px] text-slate-400 font-medium">Default: 25%</p>
+                        <p className="text-[8px] text-slate-400 font-medium">Default: 0%</p>
                       </div>
 
                   {/* Monthly Price */}
