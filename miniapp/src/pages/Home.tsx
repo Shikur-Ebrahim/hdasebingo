@@ -5,6 +5,7 @@ import { Gift, ArrowDownToLine, Share2, PlusCircle, Info, DoorOpen, Users, Gamep
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
+import LoyaltyRewardModal from '../components/LoyaltyRewardModal';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -41,6 +42,8 @@ export default function Home() {
   const announcementShownRef = useRef(false);
 
   // Home Video Guide Popup state
+  const [loyaltyReward, setLoyaltyReward] = useState<any>(null);
+  const [showLoyaltyModal, setShowLoyaltyModal] = useState(false);
   const [homePopupVideo, setHomePopupVideo] = useState<{
     id: string;
     title: string;
@@ -367,6 +370,30 @@ export default function Home() {
   }, []);
   // ----------------------------------
 
+  // Check for Pending Loyalty Reward for this player
+  useEffect(() => {
+    const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
+    const pwaToken = typeof window !== 'undefined' 
+      ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token')) 
+      : null;
+
+    if (!initData && !pwaToken) return;
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (initData) headers['x-telegram-init-data'] = initData;
+    if (pwaToken) headers['x-pwa-token'] = pwaToken;
+
+    fetch(`${API_URL}/player/loyalty-reward`, { headers })
+      .then(res => res.json())
+      .then(data => {
+        if (data?.hasReward && data.reward) {
+          setLoyaltyReward(data.reward);
+          setShowLoyaltyModal(true);
+        }
+      })
+      .catch(() => {});
+  }, [user?.telegram_id]);
+
 
 
   const handleCloseVideoPopup = (_fromVideoEnd = false) => {
@@ -502,6 +529,20 @@ export default function Home() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* LOYALTY REWARD POPUP WITH AMHARIC CELEBRATION */}
+      {showLoyaltyModal && loyaltyReward && (
+        <LoyaltyRewardModal
+          reward={loyaltyReward}
+          onClaimSuccess={() => {
+            // celebration sound & state handled inside LoyaltyRewardModal
+          }}
+          onClose={() => {
+            setShowLoyaltyModal(false);
+            setLoyaltyReward(null);
+          }}
+        />
       )}
 
       {/* HEADER */}

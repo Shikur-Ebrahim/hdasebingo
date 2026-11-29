@@ -163,6 +163,7 @@ import AdminSettings from './pages/AdminSettings';
 import AdminRoomRanking from './pages/AdminRoomRanking';
 import AdminSystemPro from './pages/AdminSystemPro';
 import AdminHdaseBingo from './pages/AdminHdaseBingo';
+import AdminLoyaltyRewards from './pages/AdminLoyaltyRewards';
 import AdminUsers from './pages/AdminUsers';
 import AdminWorkers from './pages/AdminWorkers';
 import AdminBroadcast from './pages/AdminBroadcast';
@@ -559,6 +560,7 @@ function App() {
           <Route path="/admin/room-ranking" element={<AdminRoomRanking />} />
           <Route path="/admin/system-pro" element={<AdminSystemPro />} />
           <Route path="/admin/hdase-bingo" element={<AdminHdaseBingo />} />
+          <Route path="/admin/loyalty-rewards" element={<AdminLoyaltyRewards />} />
           <Route path="/help-videos" element={<SupportVideos />} />
           <Route path="/worker" element={<Worker />} />
           <Route path="/agent" element={<Agent />} />

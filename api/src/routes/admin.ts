@@ -7,6 +7,7 @@ import { checkAndAutoPostProofs } from './channelProofs';
 import { systemPlayerService } from '../services/systemPlayerService';
 import { invalidatePoolsCache } from './bingo';
 import { removeBotNotificationButtons, deleteBotNotificationMessages } from '../services/botNotifications';
+import { getAllLoyaltyRewards, createLoyaltyReward, revokeLoyaltyReward } from '../services/loyaltyService';
 
 const router = Router();
 
@@ -61,6 +62,7 @@ const requireAdmin = async (req: AuthRequest, res: Response, next: NextFunction)
   else if (path.startsWith('/manager-accounts') && req.method === 'GET') allowed = true; // Workers view manager accounts
   else if (path.startsWith('/games') && perms.games) allowed = true;
   else if (path.startsWith('/system-pro')) allowed = true;
+  else if (path.startsWith('/loyalty-rewards')) allowed = true;
   
   // Explicitly deny these to anyone but admin
   if (
@@ -3367,6 +3369,77 @@ router.post('/hdase-room/bots', requireAdmin, async (req: AuthRequest, res: Resp
       message: `Added system player "${cleanName}" with ID ${tidStr}`,
       bot: data,
     });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==========================================
+// Loyalty Rewards Management
+// ==========================================
+
+router.get('/loyalty-rewards', async (_req: AuthRequest, res) => {
+  try {
+    const result = await getAllLoyaltyRewards();
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/loyalty-rewards', async (req: AuthRequest, res) => {
+  try {
+    const { telegram_id, amount, title, message } = req.body;
+    if (!telegram_id) {
+      res.status(400).json({ error: 'telegram_id is required' });
+      return;
+    }
+    const numAmount = Number(amount);
+    if (isNaN(numAmount) || numAmount <= 0) {
+      res.status(400).json({ error: 'amount must be a positive number' });
+      return;
+    }
+
+    // Verify user exists in database
+    const { data: user, error: userErr } = await supabase
+      .from('users')
+      .select('id, telegram_id, first_name, username')
+      .eq('telegram_id', String(telegram_id))
+      .maybeSingle();
+
+    if (userErr || !user) {
+      res.status(404).json({ error: 'Player with this Telegram ID not found in database' });
+      return;
+    }
+
+    const adminName = req.telegramUser?.username || req.telegramUser?.first_name || 'Admin';
+    const reward = await createLoyaltyReward({
+      telegram_id: String(telegram_id),
+      amount: numAmount,
+      title,
+      message,
+      created_by: adminName,
+    });
+
+    res.json({
+      success: true,
+      message: `Loyalty reward of ${numAmount} ETB granted to ${user.first_name || user.username || telegram_id}`,
+      reward,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.delete('/loyalty-rewards/:id', async (req: AuthRequest, res) => {
+  try {
+    const { id } = req.params;
+    const revoked = await revokeLoyaltyReward(id);
+    if (!revoked) {
+      res.status(400).json({ error: 'Reward could not be revoked (may already be claimed or not found)' });
+      return;
+    }
+    res.json({ success: true, message: 'Reward revoked successfully' });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

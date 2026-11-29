@@ -3,6 +3,7 @@ import { AuthRequest, validateTelegramAuth, verifyPwaToken } from '../middleware
 import { supabase } from '../services/supabase';
 import { uploadToR2 } from '../services/r2';
 import { engine, DEFAULT_ROOM_STAKES } from '../services/BingoEngine';
+import { getPendingRewardForUser, claimLoyaltyReward } from '../services/loyaltyService';
 
 const router = Router();
 
@@ -1565,6 +1566,40 @@ router.post('/send-flyer', validateTelegramAuth, async (req: AuthRequest, res) =
   } catch (err: any) {
     console.error('send-flyer error:', err);
     res.status(500).json({ error: err.message || 'Internal server error' });
+  }
+});
+
+// ==========================================
+// Player Loyalty Reward Routes
+// ==========================================
+
+router.get('/loyalty-reward', validateTelegramAuth, async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+    const reward = await getPendingRewardForUser(telegramId);
+    if (!reward) {
+      res.json({ hasReward: false, reward: null });
+      return;
+    }
+    res.json({ hasReward: true, reward });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/loyalty-reward/claim', validateTelegramAuth, async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+    const { rewardId } = req.body;
+    if (!rewardId) {
+      res.status(400).json({ error: 'rewardId is required' });
+      return;
+    }
+
+    const result = await claimLoyaltyReward(rewardId, telegramId);
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
   }
 });
 
