@@ -201,18 +201,23 @@ router.post('/deposits/:id/approve', async (req, res) => {
     .from('deposits').select('*').eq('id', req.params.id).single();
   if (fetchErr || !deposit) { res.status(404).json({ error: 'Deposit not found' }); return; }
 
-  // Prevent double approval
+  // Prevent double approval or approving a rejected deposit
   if (deposit.status === 'approved') {
     res.status(400).json({ error: 'This deposit has already been approved.' });
     return;
   }
+  if (deposit.status === 'rejected') {
+    res.status(400).json({ error: 'This deposit was already rejected.' });
+    return;
+  }
 
-  // Check if this is their first approved deposit
+  // Check if this is their first approved deposit (excluding current)
   const { count: approvedCount } = await supabase
     .from('deposits')
     .select('*', { count: 'exact', head: true })
     .eq('telegram_id', deposit.telegram_id)
-    .eq('status', 'approved');
+    .eq('status', 'approved')
+    .neq('id', req.params.id);
 
   const isFirstDeposit = approvedCount === 0;
   const isSecondDeposit = approvedCount === 1;
@@ -221,7 +226,7 @@ router.post('/deposits/:id/approve', async (req, res) => {
   const { data: depRecord, error: userFetchErr } = await supabase
     .from('users')
     .select('id, telegram_id, main_balance, bonus_balance, inviter_id')
-    .eq('telegram_id', String(deposit.telegram_id))
+    .eq('telegram_id', String(deposit.telegram_id).trim())
     .maybeSingle();
 
   if (userFetchErr || !depRecord) {
@@ -229,10 +234,7 @@ router.post('/deposits/:id/approve', async (req, res) => {
     return;
   }
 
-  // Calculate new balances based on public.users schema
   const depAmount = Number(deposit.amount || 0);
-  const currentMain = Number(depRecord.main_balance || 0);
-  const currentBonus = Number(depRecord.bonus_balance || 0);
 
   let depositorBonus = 0;
   let inviterBonus = 0;
@@ -315,35 +317,71 @@ router.post('/deposits/:id/approve', async (req, res) => {
     console.error('Weekend bonus calculation error:', err);
   }
 
-  // 3. Update public.users table in ONE atomic call
-  const newMainBalance = Number((currentMain + depAmount).toFixed(2));
-  const totalBonusAdded = Number((depositorBonus + weekendBonus).toFixed(2));
-  const newBonusBalance = Number((currentBonus + totalBonusAdded).toFixed(2));
+  // 3. Atomic claim: mark deposit approved ONLY if still pending
+  const { data: claimedDep, error: claimErr } = await supabase
+    .from('deposits')
+    .update({ status: 'approved', updated_at: new Date().toISOString() })
+    .eq('id', req.params.id)
+    .eq('status', 'pending')
+    .select('id')
+    .maybeSingle();
 
-  const { error: balErr } = await supabase
+  if (claimErr) {
+    res.status(500).json({ error: 'Database error: ' + claimErr.message });
+    return;
+  }
+  if (!claimedDep) {
+    res.status(400).json({ error: 'This deposit has already been processed.' });
+    return;
+  }
+
+  // Re-fetch latest balance right before crediting
+  const { data: freshUser, error: freshErr } = await supabase
     .from('users')
-    .update({ 
+    .select('id, main_balance, bonus_balance')
+    .eq('id', depRecord.id)
+    .single();
+
+  if (freshErr || !freshUser) {
+    await supabase.from('deposits').update({ status: 'pending', updated_at: new Date().toISOString() }).eq('id', req.params.id).eq('status', 'approved');
+    res.status(500).json({ error: 'Failed to read latest user balance' });
+    return;
+  }
+
+  const newMainBalance = Number((Number(freshUser.main_balance || 0) + depAmount).toFixed(2));
+  const totalBonusAdded = Number((depositorBonus + weekendBonus).toFixed(2));
+  const newBonusBalance = Number((Number(freshUser.bonus_balance || 0) + totalBonusAdded).toFixed(2));
+
+  const { data: updatedUser, error: balErr } = await supabase
+    .from('users')
+    .update({
       main_balance: newMainBalance,
       bonus_balance: newBonusBalance
     })
-    .eq('telegram_id', String(deposit.telegram_id));
+    .eq('id', freshUser.id)
+    .select('id')
+    .single();
 
-  if (balErr) {
-    res.status(500).json({ error: 'Failed to update user balances: ' + balErr.message });
+  if (balErr || !updatedUser) {
+    // Rollback deposit status to pending if credit failed
+    await supabase.from('deposits').update({ status: 'pending', updated_at: new Date().toISOString() }).eq('id', req.params.id).eq('status', 'approved');
+    res.status(500).json({ error: 'Failed to update user balances: ' + (balErr?.message || 'Update error') });
     return;
   }
 
   // 4. Update inviter's bonus balance if applicable
+  let inviterTelegramId: string | null = null;
   if (inviterId && inviterBonus > 0) {
     try {
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(inviterId);
       const { data: invRecord } = await (isUuid
-        ? supabase.from('users').select('id, bonus_balance').eq('id', inviterId).maybeSingle()
-        : supabase.from('users').select('id, bonus_balance').eq('telegram_id', String(inviterId)).maybeSingle()
+        ? supabase.from('users').select('id, telegram_id, bonus_balance').eq('id', inviterId).maybeSingle()
+        : supabase.from('users').select('id, telegram_id, bonus_balance').eq('telegram_id', String(inviterId)).maybeSingle()
       );
       if (invRecord) {
+        inviterTelegramId = invRecord.telegram_id || null;
         const currentInvBonus = Number(invRecord.bonus_balance || 0);
-        await supabase.from('users').update({ 
+        await supabase.from('users').update({
           bonus_balance: Number((currentInvBonus + inviterBonus).toFixed(2))
         }).eq('id', invRecord.id);
       }
@@ -351,9 +389,6 @@ router.post('/deposits/:id/approve', async (req, res) => {
       console.error('Failed to credit inviter bonus:', err);
     }
   }
-
-  // Mark deposit as approved
-  await supabase.from('deposits').update({ status: 'approved', updated_at: new Date() }).eq('id', req.params.id);
 
   // Remove buttons from Telegram bot notification messages sent to workers
   removeBotNotificationButtons('deposit', req.params.id).catch(e => console.error('bot buttons removal error:', e));
@@ -383,14 +418,14 @@ router.post('/deposits/:id/approve', async (req, res) => {
   }
 
   // Send Telegram Notification to the Inviter
-  if (inviterId && inviterBonus > 0) {
+  if (inviterTelegramId && inviterBonus > 0) {
     try {
       const inviterMsg = `🎉 *Referral Bonus Received!*\n\nYour invited friend made their first deposit! You have received *${Number(inviterBonus).toLocaleString('en-US')} ETB* in your bonus balance. Keep inviting friends for more rewards! 🎁`;
       await fetch(`https://api.telegram.org/bot${process.env.BOT_TOKEN}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          chat_id: inviterId,
+          chat_id: inviterTelegramId,
           text: inviterMsg,
           parse_mode: 'Markdown',
         })
@@ -409,25 +444,38 @@ router.post('/deposits/:id/approve', async (req, res) => {
 // Reject deposit → mark as rejected and notify user
 router.delete('/deposits/:id/reject', async (req, res) => {
   const { data: deposit } = await supabase.from('deposits').select('*').eq('id', req.params.id).maybeSingle();
-  if (deposit && deposit.status === 'pending') {
-    await supabase.from('deposits').update({ status: 'rejected', updated_at: new Date().toISOString() }).eq('id', req.params.id);
-
-    // Completely delete the notification message from the Telegram bot for all workers
-    deleteBotNotificationMessages('deposit', req.params.id).catch(e => console.error('bot message delete error:', e));
-
-    try {
-      const msg = `❌ *Deposit Rejected*\n\nYour deposit of *${Number(deposit.amount).toLocaleString('en-US')} ETB* could not be verified and has been rejected.\n\nIf you believe this is an error, please contact support with your receipt.`;
-      await fetch(`https://api.telegram.org/bot${process.env.BOT_TOKEN}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: deposit.telegram_id, text: msg, parse_mode: 'Markdown' })
-      });
-    } catch (e) {
-      console.error('Failed to notify user on deposit rejection:', e);
-    }
-  } else if (!deposit) {
+  if (!deposit) {
     res.status(404).json({ error: 'Deposit not found' });
     return;
+  }
+  if (deposit.status === 'pending') {
+    const { data: claimed, error: updErr } = await supabase
+      .from('deposits')
+      .update({ status: 'rejected', updated_at: new Date().toISOString() })
+      .eq('id', req.params.id)
+      .eq('status', 'pending')
+      .select('id')
+      .maybeSingle();
+
+    if (updErr) {
+      res.status(500).json({ error: updErr.message });
+      return;
+    }
+    if (claimed) {
+      // Completely delete the notification message from the Telegram bot for all workers
+      deleteBotNotificationMessages('deposit', req.params.id).catch(e => console.error('bot message delete error:', e));
+
+      try {
+        const msg = `❌ *Deposit Rejected*\n\nYour deposit of *${Number(deposit.amount).toLocaleString('en-US')} ETB* could not be verified and has been rejected.\n\nIf you believe this is an error, please contact support with your receipt.`;
+        await fetch(`https://api.telegram.org/bot${process.env.BOT_TOKEN}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: deposit.telegram_id, text: msg, parse_mode: 'Markdown' })
+        });
+      } catch (e) {
+        console.error('Failed to notify user on deposit rejection:', e);
+      }
+    }
   }
   res.json({ success: true });
 });
@@ -885,7 +933,25 @@ router.post('/withdrawals/:id/approve', async (req, res) => {
     .from('withdrawals').select('*').eq('id', req.params.id).single();
   if (fetchErr || !withdrawal) { res.status(404).json({ error: 'Withdrawal not found' }); return; }
 
-  await supabase.from('withdrawals').update({ status: 'approved', updated_at: new Date() }).eq('id', req.params.id);
+  if (withdrawal.status === 'approved') {
+    res.status(400).json({ error: 'This withdrawal has already been approved.' });
+    return;
+  }
+  if (withdrawal.status === 'rejected') {
+    res.status(400).json({ error: 'This withdrawal was already rejected.' });
+    return;
+  }
+
+  const { data: claimed, error: claimErr } = await supabase
+    .from('withdrawals')
+    .update({ status: 'approved', updated_at: new Date().toISOString() })
+    .eq('id', req.params.id)
+    .eq('status', 'pending')
+    .select('id')
+    .maybeSingle();
+
+  if (claimErr) { res.status(500).json({ error: claimErr.message }); return; }
+  if (!claimed) { res.status(400).json({ error: 'This withdrawal was already processed.' }); return; }
 
   // Remove buttons from Telegram bot notification messages sent to workers
   removeBotNotificationButtons('withdraw', req.params.id).catch(e => console.error('bot buttons removal error:', e));
@@ -923,28 +989,54 @@ router.delete('/withdrawals/:id/reject', async (req, res) => {
   if (fetchErr || !withdrawal) { res.status(404).json({ error: 'Withdrawal not found' }); return; }
 
   if (withdrawal.status === 'pending') {
+    const { data: claimed, error: claimErr } = await supabase
+      .from('withdrawals')
+      .update({ status: 'rejected', updated_at: new Date().toISOString() })
+      .eq('id', req.params.id)
+      .eq('status', 'pending')
+      .select('id')
+      .maybeSingle();
+
+    if (claimErr) { res.status(500).json({ error: claimErr.message }); return; }
+    if (!claimed) { res.status(400).json({ error: 'This withdrawal was already processed.' }); return; }
+
     // Refund main_balance
-    const { data: user } = await supabase.from('users').select('main_balance').eq('telegram_id', withdrawal.telegram_id).single();
-    if (user) {
-      await supabase.from('users').update({ main_balance: Number(user.main_balance) + Number(withdrawal.amount) }).eq('telegram_id', withdrawal.telegram_id);
+    const { data: user } = await supabase
+      .from('users')
+      .select('id, main_balance')
+      .eq('telegram_id', String(withdrawal.telegram_id).trim())
+      .single();
+
+    if (!user) {
+      await supabase.from('withdrawals').update({ status: 'pending', updated_at: new Date().toISOString() }).eq('id', req.params.id).eq('status', 'rejected');
+      res.status(500).json({ error: 'User not found to refund balance' });
+      return;
     }
 
-    // Mark as rejected
-    await supabase.from('withdrawals').update({ status: 'rejected', updated_at: new Date().toISOString() }).eq('id', req.params.id);
+    const { error: refundErr } = await supabase
+      .from('users')
+      .update({ main_balance: Number((Number(user.main_balance || 0) + Number(withdrawal.amount)).toFixed(2)) })
+      .eq('id', user.id);
+
+    if (refundErr) {
+      await supabase.from('withdrawals').update({ status: 'pending', updated_at: new Date().toISOString() }).eq('id', req.params.id).eq('status', 'rejected');
+      res.status(500).json({ error: 'Failed to refund user balance: ' + refundErr.message });
+      return;
+    }
 
     // Completely delete the notification message from the Telegram bot for all workers
     deleteBotNotificationMessages('withdraw', req.params.id).catch(e => console.error('bot message delete error:', e));
-  }
 
-  // Notify user
-  try {
-    const msg = `❌ *Withdrawal Rejected & Refunded*\n\n💸 Your withdrawal of *${Number(withdrawal.amount).toLocaleString('en-US')} ETB* has been rejected.\n\n💰 Your balance has been refunded back to your wallet. Please contact support for more info.`;
-    await fetch(`https://api.telegram.org/bot${process.env.BOT_TOKEN}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: withdrawal.telegram_id, text: msg, parse_mode: 'Markdown' })
-    });
-  } catch (err) { console.error('Failed to notify user:', err); }
+    // Notify user
+    try {
+      const msg = `❌ *Withdrawal Rejected & Refunded*\n\n💸 Your withdrawal of *${Number(withdrawal.amount).toLocaleString('en-US')} ETB* has been rejected.\n\n💰 Your balance has been refunded back to your wallet. Please contact support for more info.`;
+      await fetch(`https://api.telegram.org/bot${process.env.BOT_TOKEN}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: withdrawal.telegram_id, text: msg, parse_mode: 'Markdown' })
+      });
+    } catch (err) { console.error('Failed to notify user:', err); }
+  }
 
   res.json({ success: true });
 });

@@ -26,6 +26,85 @@ export async function trackBotNotification(
   }
 }
 
+async function updateSingleWorkerNotification(
+  botToken: string,
+  msg: StoredBotMessage,
+  badge: string
+): Promise<void> {
+  if (!msg.chat_id || !msg.message_id) return;
+
+  // 1. Always remove inline buttons first
+  try {
+    await fetch(`https://api.telegram.org/bot${botToken}/editMessageReplyMarkup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: msg.chat_id,
+        message_id: msg.message_id,
+        reply_markup: { inline_keyboard: [] },
+      }),
+    });
+  } catch (e) {
+    console.warn(`Failed to remove buttons for ${msg.chat_id}:${msg.message_id}:`, e);
+  }
+
+  // 2. Try to update caption or text to show approved badge (HTML-safe, with plain fallback)
+  const cleanBadge = badge.trim();
+  const plainBadge = cleanBadge.replace(/<\/?b>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+
+  try {
+    const captionRes = await fetch(`https://api.telegram.org/bot${botToken}/editMessageCaption`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: msg.chat_id,
+        message_id: msg.message_id,
+        caption: cleanBadge,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [] },
+      }),
+    });
+    if (captionRes.ok) return;
+
+    const textRes = await fetch(`https://api.telegram.org/bot${botToken}/editMessageText`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: msg.chat_id,
+        message_id: msg.message_id,
+        text: cleanBadge,
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: [] },
+      }),
+    });
+    if (textRes.ok) return;
+
+    // Plain fallback if HTML fails
+    const plainCapRes = await fetch(`https://api.telegram.org/bot${botToken}/editMessageCaption`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: msg.chat_id,
+        message_id: msg.message_id,
+        caption: plainBadge,
+        reply_markup: { inline_keyboard: [] },
+      }),
+    });
+    if (!plainCapRes.ok) {
+      await fetch(`https://api.telegram.org/bot${botToken}/editMessageText`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: msg.chat_id,
+          message_id: msg.message_id,
+          text: plainBadge,
+          reply_markup: { inline_keyboard: [] },
+        }),
+      });
+    }
+  } catch (_) {}
+}
+
 /**
  * When approved in Mini App or Bot:
  * Remove Approve & Reject inline buttons from Telegram bot messages sent to workers,
@@ -57,55 +136,13 @@ export async function removeBotNotificationButtons(
       return;
     }
 
-    const badge = badgeText || (type === 'deposit' ? '\n\n✅ *APPROVED*' : '\n\n✅ *APPROVED & SENT*');
+    const badge = badgeText || (type === 'deposit' ? '✅ <b>APPROVED in Mini App</b>' : '✅ <b>APPROVED &amp; SENT in Mini App</b>');
 
-    for (const msg of messages) {
-      if (!msg.chat_id || !msg.message_id) continue;
-      if (excludeChatId && String(msg.chat_id) === String(excludeChatId)) continue;
+    const targets = messages.filter(
+      (msg) => msg.chat_id && msg.message_id && !(excludeChatId && String(msg.chat_id) === String(excludeChatId))
+    );
 
-      // Remove inline buttons
-      try {
-        await fetch(`https://api.telegram.org/bot${botToken}/editMessageReplyMarkup`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: msg.chat_id,
-            message_id: msg.message_id,
-            reply_markup: { inline_keyboard: [] },
-          }),
-        });
-      } catch (e) {
-        console.warn(`Failed to remove buttons for ${msg.chat_id}:${msg.message_id}:`, e);
-      }
-
-      // Try to update caption or text to show approved badge
-      try {
-        const captionRes = await fetch(`https://api.telegram.org/bot${botToken}/editMessageCaption`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: msg.chat_id,
-            message_id: msg.message_id,
-            caption: badge,
-            parse_mode: 'Markdown',
-            reply_markup: { inline_keyboard: [] },
-          }),
-        });
-        if (!captionRes.ok) {
-          await fetch(`https://api.telegram.org/bot${botToken}/editMessageText`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              chat_id: msg.chat_id,
-              message_id: msg.message_id,
-              text: badge,
-              parse_mode: 'Markdown',
-              reply_markup: { inline_keyboard: [] },
-            }),
-          });
-        }
-      } catch (_) {}
-    }
+    await Promise.allSettled(targets.map((msg) => updateSingleWorkerNotification(botToken, msg, badge)));
 
     // Clean up settings entry after resolving
     await supabase.from('settings').delete().eq('key', key);
@@ -143,23 +180,24 @@ export async function deleteBotNotificationMessages(
       return;
     }
 
-    for (const msg of messages) {
-      if (!msg.chat_id || !msg.message_id) continue;
-      if (excludeChatId && String(msg.chat_id) === String(excludeChatId)) continue;
+    const targets = messages.filter(
+      (msg) => msg.chat_id && msg.message_id && !(excludeChatId && String(msg.chat_id) === String(excludeChatId))
+    );
 
-      try {
-        await fetch(`https://api.telegram.org/bot${botToken}/deleteMessage`, {
+    await Promise.allSettled(
+      targets.map((msg) =>
+        fetch(`https://api.telegram.org/bot${botToken}/deleteMessage`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             chat_id: msg.chat_id,
             message_id: msg.message_id,
           }),
-        });
-      } catch (e) {
-        console.warn(`Failed to delete bot message ${msg.chat_id}:${msg.message_id}:`, e);
-      }
-    }
+        }).catch((e) => {
+          console.warn(`Failed to delete bot message ${msg.chat_id}:${msg.message_id}:`, e);
+        })
+      )
+    );
 
     // Clean up settings entry
     await supabase.from('settings').delete().eq('key', key);
