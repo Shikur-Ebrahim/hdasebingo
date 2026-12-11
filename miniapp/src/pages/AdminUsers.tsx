@@ -589,19 +589,22 @@ export default function AdminUsers() {
                   <div className="bg-white border border-slate-200 rounded-2xl p-3">
                     <p className="text-[11px] font-black text-slate-700 mb-2">📋 Recent Transactions</p>
                     <div className="space-y-1.5">
-                      {[...selected.deposits.slice(0, 5), ...selected.withdrawals.slice(0, 5)]
+                      {[
+                        ...selected.deposits.slice(0, 6).map((d: any) => ({ ...d, _txType: 'deposit' as const })),
+                        ...selected.withdrawals.slice(0, 6).map((w: any) => ({ ...w, _txType: 'withdrawal' as const })),
+                      ]
                         .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
-                        .slice(0, 8)
+                        .slice(0, 10)
                         .map((tx: any, i: number) => {
-                          const isDeposit = 'method_id' in tx || tx.telegram_id;
+                          const isDeposit = tx._txType === 'deposit';
                           return (
-                            <div key={i} className="flex items-center justify-between py-1 border-b border-slate-50 last:border-0">
+                            <div key={tx.id || i} className="flex items-center justify-between py-1 border-b border-slate-50 last:border-0">
                               <div className="flex items-center space-x-2">
                                 <div className={`w-6 h-6 rounded-lg flex items-center justify-center ${isDeposit ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}`}>
                                   {isDeposit ? <ArrowDownCircle size={12} /> : <ArrowUpCircle size={12} />}
                                 </div>
                                 <div>
-                                  <p className="text-[10px] font-bold text-slate-700">{isDeposit ? 'Deposit' : 'Withdrawal'}</p>
+                                  <p className={`text-[10px] font-bold ${isDeposit ? 'text-slate-700' : 'text-rose-600'}`}>{isDeposit ? 'Deposit' : 'Withdrawal'}</p>
                                   <p className="text-[9px] text-slate-400">{new Date(tx.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</p>
                                 </div>
                               </div>

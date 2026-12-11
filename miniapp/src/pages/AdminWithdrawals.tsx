@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback } from 'react';
-import { ArrowLeft, CheckCircle2, XCircle, Clock, User, Phone, RefreshCw, Copy, Check } from 'lucide-react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { ArrowLeft, CheckCircle2, XCircle, Clock, User, Phone, RefreshCw, Copy, Check, Search, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
@@ -50,10 +50,18 @@ export default function AdminWithdrawals() {
   const { user } = useGameStore();
   const [withdrawals, setWithdrawals] = useState<Withdrawal[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'pending' | 'approved'>('pending');
   const [timeFilter, setTimeFilter] = useState('all');
+  const [searchInput, setSearchInput] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const searchTimerRef = useRef<any>(null);
 
   const handleCopy = (text: string, id: string) => {
     if (typeof WebApp !== 'undefined' && WebApp.HapticFeedback) {
@@ -67,21 +75,69 @@ export default function AdminWithdrawals() {
 
   const getHeaders = () => {
     const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-    return { 'Content-Type': 'application/json', 'x-telegram-init-data': initData };
+    const pwaToken = typeof window !== 'undefined'
+      ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
+      : null;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (initData) headers['x-telegram-init-data'] = initData;
+    if (pwaToken) headers['x-pwa-token'] = pwaToken;
+    return headers;
   };
 
-  const fetchWithdrawals = useCallback(async () => {
+  const fetchWithdrawals = useCallback(async (
+    targetPage = 1,
+    append = false,
+    tab = activeTab,
+    time = timeFilter,
+    search = searchQuery
+  ) => {
+    if (append) setLoadingMore(true);
+    else setLoading(true);
     try {
-      const res = await fetch(`${API_URL}/admin/withdrawals`, { headers: getHeaders() });
-      if (res.ok) setWithdrawals(await res.json());
+      const limit = tab === 'pending' ? 50 : 10;
+      const params = new URLSearchParams({
+        paginated: '1',
+        status: tab,
+        time,
+        page: String(targetPage),
+        limit: String(limit),
+      });
+      if (search.trim()) params.set('search', search.trim());
+
+      const res = await fetch(`${API_URL}/admin/withdrawals?${params.toString()}`, { headers: getHeaders() });
+      if (res.ok) {
+        const data = await res.json();
+        const items: Withdrawal[] = Array.isArray(data) ? data : (data.items || []);
+        setWithdrawals(prev => (append ? [...prev, ...items] : items));
+        setTotal(Array.isArray(data) ? items.length : Number(data.total || 0));
+        if (!Array.isArray(data)) {
+          setPendingCount(Number(data.pendingCount ?? 0));
+          setHasMore(Boolean(data.hasMore));
+        } else {
+          setPendingCount(items.filter(w => w.status === 'pending').length);
+          setHasMore(false);
+        }
+        setPage(targetPage);
+      }
     } catch (err) {
       console.error(err);
     } finally {
       setLoading(false);
+      setLoadingMore(false);
     }
-  }, []);
+  }, [activeTab, timeFilter, searchQuery]);
 
-  useEffect(() => { fetchWithdrawals(); }, [fetchWithdrawals]);
+  useEffect(() => {
+    fetchWithdrawals(1, false, activeTab, timeFilter, searchQuery);
+  }, [activeTab, timeFilter, searchQuery, fetchWithdrawals]);
+
+  const handleSearchChange = (val: string) => {
+    setSearchInput(val);
+    clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = setTimeout(() => {
+      setSearchQuery(val.trim());
+    }, 350);
+  };
 
   if (!user || (user.role !== 'admin' && !(user.role === 'worker' && user.permissions?.withdrawals))) {
     return <div className="p-10 text-center font-bold text-slate-600">Access Denied</div>;
@@ -96,7 +152,9 @@ export default function AdminWithdrawals() {
         headers: getHeaders(),
       });
       if (res.ok) {
-        setWithdrawals(prev => prev.map(w => w.id === id ? { ...w, status: 'approved' } : w));
+        setWithdrawals(prev => prev.filter(w => w.id !== id));
+        setPendingCount(c => Math.max(0, c - 1));
+        setTotal(t => Math.max(0, t - 1));
       } else {
         const err = await res.json();
         alert('Error: ' + err.error);
@@ -118,6 +176,8 @@ export default function AdminWithdrawals() {
       });
       if (res.ok) {
         setWithdrawals(prev => prev.filter(w => w.id !== id));
+        setPendingCount(c => Math.max(0, c - 1));
+        setTotal(t => Math.max(0, t - 1));
       } else {
         const err = await res.json();
         alert('Error: ' + err.error);
@@ -146,22 +206,7 @@ export default function AdminWithdrawals() {
     return `${datePart}, ${timePart}`;
   };
 
-  const now = new Date();
-  const filteredWithdrawals = withdrawals.filter(w => {
-    if (w.status !== activeTab) return false;
-    if (timeFilter === 'all') return true;
-    const date = new Date(w.created_at);
-    const diffDays = (now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24);
-    if (timeFilter === 'today') return diffDays <= 1;
-    if (timeFilter === 'week') return diffDays <= 7;
-    if (timeFilter === 'month') return diffDays <= 30;
-    if (timeFilter === '3months') return diffDays <= 90;
-    if (timeFilter === '6months') return diffDays <= 180;
-    if (timeFilter === 'year') return diffDays <= 365;
-    return true;
-  });
-
-  const pendingCount = withdrawals.filter(w => w.status === 'pending').length;
+  const filteredWithdrawals = withdrawals;
 
   return (
     <div className="min-h-screen bg-slate-50 ">
@@ -175,8 +220,8 @@ export default function AdminWithdrawals() {
               <p className="text-rose-200 text-xs">{pendingCount} pending</p>
             </div>
           </div>
-          <button onClick={fetchWithdrawals} className="text-white/80 hover:text-white p-2 rounded-xl bg-white /10">
-            <RefreshCw size={18} />
+          <button onClick={() => fetchWithdrawals(1, false, activeTab, timeFilter, searchQuery)} className="text-white/80 hover:text-white p-2 rounded-xl bg-white /10">
+            <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
           </button>
         </div>
 
@@ -201,6 +246,28 @@ export default function AdminWithdrawals() {
         </div>
       </div>
 
+      {/* API Search Bar */}
+      <div className="bg-white px-4 py-2 border-b border-gray-100">
+        <div className="relative">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            placeholder="Search name, @username, ID, account number, amount..."
+            value={searchInput}
+            onChange={(e) => handleSearchChange(e.target.value)}
+            className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-8 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-rose-500 focus:bg-white transition-all"
+          />
+          {searchInput && (
+            <button
+              onClick={() => handleSearchChange('')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Time Filter */}
       <div className="overflow-x-auto px-4 py-3 flex gap-2 no-scrollbar">
         {timeFilters.map(f => (
@@ -220,6 +287,12 @@ export default function AdminWithdrawals() {
 
       {/* Content */}
       <div className="px-4 pb-8 space-y-3">
+        {!loading && total > 0 && (
+          <div className="flex items-center justify-between px-1 text-[11px] font-bold text-slate-500">
+            <span>Showing {filteredWithdrawals.length} of {total.toLocaleString('en-US')}</span>
+            {searchQuery && <span className="text-rose-600">Search: "{searchQuery}"</span>}
+          </div>
+        )}
         {loading ? (
           <div className="flex flex-col items-center py-16 space-y-3">
             <div className="w-10 h-10 border-4 border-rose-500 border-t-transparent rounded-full animate-spin" />
@@ -338,6 +411,26 @@ export default function AdminWithdrawals() {
               </div>
             );
           })
+        )}
+
+        {!loading && hasMore && (
+          <div className="pt-2 pb-4">
+            <button
+              type="button"
+              onClick={() => fetchWithdrawals(page + 1, true, activeTab, timeFilter, searchQuery)}
+              disabled={loadingMore}
+              className="w-full py-3 rounded-2xl bg-white border border-slate-200 shadow-sm font-black text-xs text-slate-700 hover:bg-slate-50 active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              {loadingMore ? (
+                <>
+                  <RefreshCw size={14} className="animate-spin text-rose-600" />
+                  <span>Loading more...</span>
+                </>
+              ) : (
+                <span>Load 10 More ({Math.max(0, total - filteredWithdrawals.length).toLocaleString('en-US')} remaining)</span>
+              )}
+            </button>
+          </div>
         )}
       </div>
     </div>

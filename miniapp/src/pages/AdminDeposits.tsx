@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ArrowLeft,
   RefreshCw,
@@ -16,6 +16,7 @@ import {
   FileText,
   Copy,
   Check,
+  Search,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
@@ -270,12 +271,31 @@ export default function AdminDeposits() {
   const { user } = useGameStore();
   const [deposits, setDeposits] = useState<DepositRequest[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [processingId, setProcessingId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'pending' | 'approved'>('pending');
   const [timeFilter, setTimeFilter] = useState('all');
+  const [searchInput, setSearchInput] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
   const [copiedRefId, setCopiedRefId] = useState<string | null>(null);
+  const searchTimerRef = useRef<any>(null);
+
+  const getHeaders = () => {
+    const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
+    const pwaToken = typeof window !== 'undefined'
+      ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
+      : null;
+    const headers: Record<string, string> = {};
+    if (initData) headers['x-telegram-init-data'] = initData;
+    if (pwaToken) headers['x-pwa-token'] = pwaToken;
+    return headers;
+  };
 
   const copyTxRef = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
@@ -283,23 +303,62 @@ export default function AdminDeposits() {
     setTimeout(() => setCopiedRefId(null), 2000);
   };
 
-  const fetchDeposits = useCallback(async () => {
+  const fetchDeposits = useCallback(async (
+    targetPage = 1,
+    append = false,
+    tab = activeTab,
+    time = timeFilter,
+    search = searchQuery
+  ) => {
+    if (append) setLoadingMore(true);
+    else setLoading(true);
     try {
-      const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-      const res = await fetch(`${API_URL}/admin/deposits`, {
-        headers: { 'x-telegram-init-data': initData },
+      const limit = tab === 'pending' ? 50 : 10;
+      const params = new URLSearchParams({
+        paginated: '1',
+        status: tab,
+        time,
+        page: String(targetPage),
+        limit: String(limit),
       });
-      if (res.ok) setDeposits(await res.json());
+      if (search.trim()) params.set('search', search.trim());
+
+      const res = await fetch(`${API_URL}/admin/deposits?${params.toString()}`, {
+        headers: getHeaders(),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const items: DepositRequest[] = Array.isArray(data) ? data : (data.items || []);
+        setDeposits(prev => (append ? [...prev, ...items] : items));
+        setTotal(Array.isArray(data) ? items.length : Number(data.total || 0));
+        if (!Array.isArray(data)) {
+          setPendingCount(Number(data.pendingCount ?? 0));
+          setHasMore(Boolean(data.hasMore));
+        } else {
+          setPendingCount(items.filter(d => d.status === 'pending').length);
+          setHasMore(false);
+        }
+        setPage(targetPage);
+      }
     } catch (err) {
       console.error(err);
     } finally {
       setLoading(false);
+      setLoadingMore(false);
     }
-  }, []);
+  }, [activeTab, timeFilter, searchQuery]);
 
   useEffect(() => {
-    fetchDeposits();
-  }, [fetchDeposits]);
+    fetchDeposits(1, false, activeTab, timeFilter, searchQuery);
+  }, [activeTab, timeFilter, searchQuery, fetchDeposits]);
+
+  const handleSearchChange = (val: string) => {
+    setSearchInput(val);
+    clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = setTimeout(() => {
+      setSearchQuery(val.trim());
+    }, 350);
+  };
 
   if (!user || (user.role !== 'admin' && !(user.role === 'worker' && user.permissions?.deposits))) {
     return <div className="p-10 text-center font-bold text-slate-600">Access Denied</div>;
@@ -308,15 +367,14 @@ export default function AdminDeposits() {
   const handleApprove = async (id: string) => {
     setProcessingId(id);
     try {
-      const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
       const res = await fetch(`${API_URL}/admin/deposits/${id}/approve`, {
         method: 'POST',
-        headers: { 'x-telegram-init-data': initData },
+        headers: getHeaders(),
       });
       if (res.ok) {
-        setDeposits((prev) =>
-          prev.map((d) => (d.id === id ? { ...d, status: 'approved' } : d))
-        );
+        setDeposits((prev) => prev.filter((d) => d.id !== id));
+        setPendingCount((c) => Math.max(0, c - 1));
+        setTotal((t) => Math.max(0, t - 1));
       } else {
         const err = await res.json();
         alert('Error: ' + err.error);
@@ -331,13 +389,14 @@ export default function AdminDeposits() {
   const handleReject = async (id: string) => {
     setProcessingId(id);
     try {
-      const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
       const res = await fetch(`${API_URL}/admin/deposits/${id}/reject`, {
         method: 'DELETE',
-        headers: { 'x-telegram-init-data': initData },
+        headers: getHeaders(),
       });
       if (res.ok) {
         setDeposits((prev) => prev.filter((d) => d.id !== id));
+        setPendingCount((c) => Math.max(0, c - 1));
+        setTotal((t) => Math.max(0, t - 1));
       } else {
         const err = await res.json();
         alert('Error: ' + err.error);
@@ -366,24 +425,7 @@ export default function AdminDeposits() {
     return `${datePart}, ${timePart}`;
   };
 
-  const now = new Date();
-  const filteredDeposits = deposits.filter((d) => {
-    if (d.status !== activeTab) return false;
-    if (timeFilter === 'all') return true;
-
-    const date = new Date(d.created_at);
-    const diffDays = (now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24);
-
-    if (timeFilter === 'today') return diffDays <= 1;
-    if (timeFilter === 'week') return diffDays <= 7;
-    if (timeFilter === 'month') return diffDays <= 30;
-    if (timeFilter === '3months') return diffDays <= 90;
-    if (timeFilter === '6months') return diffDays <= 180;
-    if (timeFilter === 'year') return diffDays <= 365;
-    return true;
-  });
-
-  const pendingCount = deposits.filter((d) => d.status === 'pending').length;
+  const filteredDeposits = deposits;
 
   const filters = [
     { id: 'all', label: 'All Time' },
@@ -420,13 +462,10 @@ export default function AdminDeposits() {
           )}
         </div>
         <button
-          onClick={() => {
-            setLoading(true);
-            fetchDeposits();
-          }}
+          onClick={() => fetchDeposits(1, false, activeTab, timeFilter, searchQuery)}
           className="p-2 bg-slate-100 rounded-full text-slate-600 hover:bg-slate-200 transition-colors"
         >
-          <RefreshCw size={18} />
+          <RefreshCw size={18} className={loading ? 'animate-spin text-emerald-600' : ''} />
         </button>
       </div>
 
@@ -440,7 +479,7 @@ export default function AdminDeposits() {
               : 'bg-slate-50 text-slate-500 hover:bg-slate-100'
           }`}
         >
-          Pending
+          Pending{pendingCount > 0 ? ` (${pendingCount})` : ''}
         </button>
         <button
           onClick={() => setActiveTab('approved')}
@@ -452,6 +491,28 @@ export default function AdminDeposits() {
         >
           Approved History
         </button>
+      </div>
+
+      {/* API Search Bar */}
+      <div className="bg-white px-4 py-2 border-b border-gray-100">
+        <div className="relative">
+          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            placeholder="Search name, @username, Telegram ID, FT ref, amount..."
+            value={searchInput}
+            onChange={(e) => handleSearchChange(e.target.value)}
+            className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-8 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-emerald-500 focus:bg-white transition-all"
+          />
+          {searchInput && (
+            <button
+              onClick={() => handleSearchChange('')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Filter Chips */}
@@ -472,6 +533,12 @@ export default function AdminDeposits() {
       </div>
 
       <div className="p-4 space-y-3">
+        {!loading && total > 0 && (
+          <div className="flex items-center justify-between px-1 text-[11px] font-bold text-slate-500">
+            <span>Showing {filteredDeposits.length} of {total.toLocaleString('en-US')}</span>
+            {searchQuery && <span className="text-emerald-600">Search: "{searchQuery}"</span>}
+          </div>
+        )}
         {loading ? (
           <div className="space-y-3 mt-2">
             {[1, 2, 3].map((i) => (
@@ -691,6 +758,26 @@ export default function AdminDeposits() {
               </div>
             );
           })
+        )}
+
+        {!loading && hasMore && (
+          <div className="pt-2 pb-4">
+            <button
+              type="button"
+              onClick={() => fetchDeposits(page + 1, true, activeTab, timeFilter, searchQuery)}
+              disabled={loadingMore}
+              className="w-full py-3 rounded-2xl bg-white border border-slate-200 shadow-sm font-black text-xs text-slate-700 hover:bg-slate-50 active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              {loadingMore ? (
+                <>
+                  <RefreshCw size={14} className="animate-spin text-emerald-600" />
+                  <span>Loading more...</span>
+                </>
+              ) : (
+                <span>Load 10 More ({Math.max(0, total - filteredDeposits.length).toLocaleString('en-US')} remaining)</span>
+              )}
+            </button>
+          </div>
         )}
       </div>
     </div>

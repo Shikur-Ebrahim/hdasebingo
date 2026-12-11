@@ -185,14 +185,126 @@ router.get('/pending-counts', async (_req, res) => {
 
 // ─── DEPOSIT VERIFICATION ─────────────────────────────────────────────────────
 
-// Get all deposits with user + method info (pending and approved)
+// Helper: compute ISO cutoff date for admin time filters
+function getTimeFilterCutoffIso(time?: string): string | null {
+  if (!time || time === 'all') return null;
+  const daysMap: Record<string, number> = {
+    today: 1,
+    week: 7,
+    month: 30,
+    '3months': 90,
+    '6months': 180,
+    year: 365,
+  };
+  const days = daysMap[time];
+  if (!days) return null;
+  return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+}
+
+// Helper: find matching telegram_ids in users table for fast search
+async function findMatchingUserTelegramIds(rawSearch: string): Promise<string[]> {
+  const clean = rawSearch.replace(/^@/, '').replace(/[,()]/g, '').trim();
+  if (!clean) return [];
+  const { data } = await supabase
+    .from('users')
+    .select('telegram_id')
+    .or(`first_name.ilike.%${clean}%,username.ilike.%${clean}%,telegram_id.ilike.%${clean}%`)
+    .limit(50);
+  return (data || []).map((u: any) => String(u.telegram_id)).filter(Boolean);
+}
+
+// Get deposits (supports fast paginated, status, time, and search filtering)
 router.get('/deposits', async (req, res) => {
-  const { data, error } = await supabase
-    .from('deposits')
-    .select('*, deposit_methods(type, name, logo_url), users!deposits_telegram_id_fkey(first_name, username)')
-    .order('created_at', { ascending: false });
-  if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json(data);
+  try {
+    const isPaginated = Boolean(
+      req.query.paginated || req.query.status || req.query.limit || req.query.page || req.query.search || req.query.time
+    );
+
+    if (!isPaginated) {
+      const { data, error } = await supabase
+        .from('deposits')
+        .select('*, deposit_methods(type, name, logo_url), users!deposits_telegram_id_fkey(first_name, username)')
+        .order('created_at', { ascending: false })
+        .limit(200);
+      if (error) { res.status(500).json({ error: error.message }); return; }
+      res.json(data);
+      return;
+    }
+
+    const status = String(req.query.status || 'pending');
+    const time = String(req.query.time || 'all');
+    const search = String(req.query.search || '').trim();
+    const pageNum = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const defaultLimit = status === 'pending' ? 50 : 10;
+    const limitNum = Math.min(100, Math.max(1, parseInt(String(req.query.limit || defaultLimit), 10) || defaultLimit));
+    const from = (pageNum - 1) * limitNum;
+    const to = from + limitNum - 1;
+
+    const cutoffIso = getTimeFilterCutoffIso(time);
+    const matchedTids = search ? await findMatchingUserTelegramIds(search) : [];
+    const cleanSearch = search.replace(/[,()]/g, '').trim();
+
+    const buildQuery = (includeTxRef: boolean) => {
+      let q = supabase
+        .from('deposits')
+        .select('*, deposit_methods(type, name, logo_url), users!deposits_telegram_id_fkey(first_name, username)', { count: 'exact' });
+
+      if (status && status !== 'all') {
+        q = q.eq('status', status);
+      }
+      if (cutoffIso) {
+        q = q.gte('created_at', cutoffIso);
+      }
+      if (cleanSearch) {
+        const orParts: string[] = [
+          `telegram_id.ilike.%${cleanSearch}%`,
+          `screenshot_url.ilike.%${cleanSearch}%`,
+        ];
+        if (includeTxRef) {
+          orParts.push(`transaction_ref.ilike.%${cleanSearch}%`);
+        }
+        if (matchedTids.length > 0) {
+          orParts.push(`telegram_id.in.(${matchedTids.map(id => `"${id}"`).join(',')})`);
+        }
+        const numVal = Number(cleanSearch);
+        if (!isNaN(numVal) && numVal > 0) {
+          orParts.push(`amount.eq.${numVal}`);
+        }
+        q = q.or(orParts.join(','));
+      }
+
+      return q.order('created_at', { ascending: false }).range(from, to);
+    };
+
+    const [listRes, pendingRes] = await Promise.all([
+      buildQuery(true),
+      supabase.from('deposits').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
+    ]);
+
+    let finalListRes = listRes;
+    if (finalListRes.error && finalListRes.error.message?.includes('transaction_ref')) {
+      finalListRes = await buildQuery(false);
+    }
+
+    if (finalListRes.error) {
+      res.status(500).json({ error: finalListRes.error.message });
+      return;
+    }
+
+    const items = finalListRes.data || [];
+    const total = finalListRes.count || 0;
+
+    res.json({
+      items,
+      total,
+      pendingCount: pendingRes.count ?? 0,
+      page: pageNum,
+      limit: limitNum,
+      hasMore: from + items.length < total,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // Approve deposit → add to user balance + mark approved + apply bonus + notify user
@@ -882,49 +994,113 @@ router.put('/agency-withdrawal-fee', async (req, res) => {
   }
 });
 
-// Get all withdrawals with user + method info
+// Get withdrawals (supports fast paginated, status, time, and search filtering)
 router.get('/withdrawals', async (req, res) => {
-  const [{ data: withdrawals, error }, feeSettings] = await Promise.all([
-    supabase
+  try {
+    const isPaginated = Boolean(
+      req.query.paginated || req.query.status || req.query.limit || req.query.page || req.query.search || req.query.time
+    );
+
+    const status = String(req.query.status || 'all');
+    const time = String(req.query.time || 'all');
+    const search = String(req.query.search || '').trim();
+    const pageNum = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const defaultLimit = status === 'pending' ? 50 : 10;
+    const limitNum = isPaginated
+      ? Math.min(100, Math.max(1, parseInt(String(req.query.limit || defaultLimit), 10) || defaultLimit))
+      : 200;
+    const from = (pageNum - 1) * limitNum;
+    const to = from + limitNum - 1;
+
+    const cutoffIso = getTimeFilterCutoffIso(time);
+    const matchedTids = search ? await findMatchingUserTelegramIds(search) : [];
+    const cleanSearch = search.replace(/[,()]/g, '').trim();
+
+    let wQuery = supabase
       .from('withdrawals')
-      .select('*, withdrawal_methods(type, logo_url)')
-      .order('created_at', { ascending: false }),
-    getWithdrawalFeeSettings(),
-  ]);
-    
-  if (error) { res.status(500).json({ error: error.message }); return; }
+      .select('*, withdrawal_methods(type, logo_url)', { count: 'exact' });
 
-  // Manually fetch user data to avoid missing foreign key issues
-  if (withdrawals && withdrawals.length > 0) {
-    const telegramIds = [...new Set(withdrawals.map(w => w.telegram_id))];
-    const { data: users } = await supabase
-      .from('users')
-      .select('telegram_id, first_name, username, role')
-      .in('telegram_id', telegramIds);
-      
-    const userMap = users ? Object.fromEntries(users.map(u => [u.telegram_id, u])) : {};
-    for (const w of withdrawals) {
-      const u = userMap[w.telegram_id] || null;
-      (w as any).users = u;
-
-      let fee_percent = (w as any).fee_percent;
-      let fee_amount = (w as any).fee_amount;
-      let net_amount = (w as any).net_amount;
-
-      if (fee_percent === undefined || fee_percent === null || net_amount === undefined || net_amount === null) {
-        const calc = calculateWithdrawalFee(Number(w.amount), u?.role, feeSettings);
-        fee_percent = calc.fee_percent;
-        fee_amount = calc.fee_amount;
-        net_amount = calc.net_amount;
-      }
-
-      (w as any).fee_percent = Number(fee_percent) || 0;
-      (w as any).fee_amount = Number(fee_amount) || 0;
-      (w as any).net_amount = Number(net_amount) || Number(w.amount);
+    if (isPaginated && status && status !== 'all') {
+      wQuery = wQuery.eq('status', status);
     }
-  }
+    if (cutoffIso) {
+      wQuery = wQuery.gte('created_at', cutoffIso);
+    }
+    if (cleanSearch) {
+      const orParts: string[] = [
+        `telegram_id.ilike.%${cleanSearch}%`,
+        `account_name.ilike.%${cleanSearch}%`,
+        `account_number.ilike.%${cleanSearch}%`,
+      ];
+      if (matchedTids.length > 0) {
+        orParts.push(`telegram_id.in.(${matchedTids.map(id => `"${id}"`).join(',')})`);
+      }
+      const numVal = Number(cleanSearch);
+      if (!isNaN(numVal) && numVal > 0) {
+        orParts.push(`amount.eq.${numVal}`);
+      }
+      wQuery = wQuery.or(orParts.join(','));
+    }
 
-  res.json(withdrawals);
+    const [listRes, feeSettings, pendingRes] = await Promise.all([
+      wQuery.order('created_at', { ascending: false }).range(from, to),
+      getWithdrawalFeeSettings(),
+      isPaginated
+        ? supabase.from('withdrawals').select('id', { count: 'exact', head: true }).eq('status', 'pending')
+        : Promise.resolve({ count: 0 }),
+    ]);
+
+    if (listRes.error) { res.status(500).json({ error: listRes.error.message }); return; }
+
+    const withdrawals = listRes.data || [];
+
+    // Enrich only the fetched page of withdrawals with user info & fees
+    if (withdrawals.length > 0) {
+      const telegramIds = [...new Set(withdrawals.map(w => w.telegram_id))];
+      const { data: users } = await supabase
+        .from('users')
+        .select('telegram_id, first_name, username, role')
+        .in('telegram_id', telegramIds);
+
+      const userMap = users ? Object.fromEntries(users.map(u => [u.telegram_id, u])) : {};
+      for (const w of withdrawals) {
+        const u = userMap[w.telegram_id] || null;
+        (w as any).users = u;
+
+        let fee_percent = (w as any).fee_percent;
+        let fee_amount = (w as any).fee_amount;
+        let net_amount = (w as any).net_amount;
+
+        if (fee_percent === undefined || fee_percent === null || net_amount === undefined || net_amount === null) {
+          const calc = calculateWithdrawalFee(Number(w.amount), u?.role, feeSettings);
+          fee_percent = calc.fee_percent;
+          fee_amount = calc.fee_amount;
+          net_amount = calc.net_amount;
+        }
+
+        (w as any).fee_percent = Number(fee_percent) || 0;
+        (w as any).fee_amount = Number(fee_amount) || 0;
+        (w as any).net_amount = Number(net_amount) || Number(w.amount);
+      }
+    }
+
+    if (!isPaginated) {
+      res.json(withdrawals);
+      return;
+    }
+
+    const total = listRes.count || 0;
+    res.json({
+      items: withdrawals,
+      total,
+      pendingCount: (pendingRes as any).count ?? 0,
+      page: pageNum,
+      limit: limitNum,
+      hasMore: from + withdrawals.length < total,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // Approve withdrawal → mark as approved and notify user
