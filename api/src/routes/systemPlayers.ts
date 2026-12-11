@@ -1,7 +1,7 @@
 import { Router, Response } from 'express';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
-import { systemPlayerService, DEFAULT_STAKE_CONFIGS, DEFAULT_WAITER_STAKE_CONFIGS } from '../services/systemPlayerService';
+import { systemPlayerService, DEFAULT_STAKE_CONFIGS, DEFAULT_WAITER_STAKE_CONFIGS, normalizeStakeConfigs } from '../services/systemPlayerService';
 import { invalidatePoolsCache } from './bingo';
 
 const router = Router();
@@ -435,7 +435,7 @@ router.post('/settings', validateTelegramAuth, async (req: AuthRequest, res: Res
       }
       updates.system_players_schedule_end = e;
     }
-    if (stake_configs !== undefined) updates.system_players_stake_configs = stake_configs;
+    if (stake_configs !== undefined) updates.system_players_stake_configs = normalizeStakeConfigs(stake_configs);
     if (risk_percent !== undefined) updates.system_players_risk_percent = Number(risk_percent);
     if (waiter_enabled !== undefined) updates.waiter_players_enabled = Boolean(waiter_enabled);
     if (waiter_stake_configs !== undefined) updates.waiter_players_stake_configs = waiter_stake_configs;

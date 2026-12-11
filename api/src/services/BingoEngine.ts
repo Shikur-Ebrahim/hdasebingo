@@ -379,8 +379,37 @@ class BingoEngine {
       .eq('game_id', game.id)
       .order('created_at', { ascending: true });
     
-    const players = pRows || [];
-    const uniquePlayers = new Set(players.map((r: any) => r.telegram_id)).size;
+    let players = pRows || [];
+    let uniquePlayers = new Set(players.map((r: any) => r.telegram_id)).size;
+
+    // Enforce minimum system bots before starting when Auto-Bustle is active (never below min unless in end-time ramp-down)
+    if (room && systemPlayerService.isRoomProActive(room)) {
+      const botEnforce = systemPlayerService.getMinimumBotEnforcement(game, room);
+      if (botEnforce.active) {
+        let botUniqueCount = new Set(players.filter((r: any) => r.is_system).map((r: any) => r.telegram_id)).size;
+        if (botUniqueCount < botEnforce.minBots) {
+          await systemPlayerService.tickWaitingGame(game, room, cfg, true);
+          const { data: refreshedRows } = await supabase
+            .from('bingo_players')
+            .select('id, telegram_id, cartela_number, created_at, bonus_used, main_used, is_system, card_matrix, first_name, is_waiter, waiter_agent_id, system_player_id')
+            .eq('game_id', game.id)
+            .order('created_at', { ascending: true });
+          players = refreshedRows || [];
+          uniquePlayers = new Set(players.map((r: any) => r.telegram_id)).size;
+          botUniqueCount = new Set(players.filter((r: any) => r.is_system).map((r: any) => r.telegram_id)).size;
+        }
+        if (botUniqueCount < botEnforce.minBots) {
+          // Hold transition by 2s rather than ever starting a game below configured minimum bots
+          await supabase.from('bingo_games').update({
+            start_at: new Date(Date.now() + 2000).toISOString(),
+            updated_at: new Date().toISOString(),
+          }).eq('id', game.id);
+          console.log(`🤖 Game #${formatGameId(game.id)} held 2s (${botUniqueCount}/${botEnforce.minBots} bots joined — enforcing min bots)`);
+          return;
+        }
+      }
+    }
+
     const minPlayers = Math.max(2, Number(cfg.min_players || 2));
 
     if (uniquePlayers < minPlayers) {

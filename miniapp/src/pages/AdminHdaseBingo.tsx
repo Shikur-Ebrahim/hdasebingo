@@ -417,6 +417,14 @@ export default function AdminHdaseBingo() {
   const handleSave = async () => {
     triggerHaptic('medium');
     setSaving(true);
+    const normalizedConfigs: Record<string, StakeConfig> = {};
+    for (const k of ['stake_1', 'stake_2', 'stake_3', 'stake_4']) {
+      const c = stakeConfigs[k] || { min: 2, max: 5, enabled: true };
+      const safeMin = Math.max(1, Number(c.min) || 1);
+      const safeMax = Math.max(safeMin, Number(c.max) || safeMin);
+      normalizedConfigs[k] = { ...c, min: safeMin, max: safeMax };
+    }
+    setStakeConfigs(normalizedConfigs);
     try {
       const payload = {
         roomId: selectedRoomId,
@@ -425,7 +433,7 @@ export default function AdminHdaseBingo() {
         system_players_night_unlocked: nightUnlocked,
         system_players_schedule_start: scheduleStart,
         system_players_schedule_end: scheduleEnd,
-        system_players_stake_configs: stakeConfigs,
+        system_players_stake_configs: normalizedConfigs,
         system_players_risk_percent: Number(riskPercent),
         waiter_players_enabled: waiterEnabled,
         waiter_players_stake_configs: waiterStakeConfigs,

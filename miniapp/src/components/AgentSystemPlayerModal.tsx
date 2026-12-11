@@ -278,6 +278,30 @@ export default function AgentSystemPlayerModal({
     setErrorMsg(null);
     setSuccessMsg(null);
 
+    const normalizedConfigs: StakeConfigs = {
+      stake_1: {
+        ...stakeConfigs.stake_1,
+        min: Math.max(1, Number(stakeConfigs.stake_1?.min) || 1),
+        max: Math.max(Math.max(1, Number(stakeConfigs.stake_1?.min) || 1), Number(stakeConfigs.stake_1?.max) || 1),
+      },
+      stake_2: {
+        ...stakeConfigs.stake_2,
+        min: Math.max(1, Number(stakeConfigs.stake_2?.min) || 1),
+        max: Math.max(Math.max(1, Number(stakeConfigs.stake_2?.min) || 1), Number(stakeConfigs.stake_2?.max) || 1),
+      },
+      stake_3: {
+        ...stakeConfigs.stake_3,
+        min: Math.max(1, Number(stakeConfigs.stake_3?.min) || 1),
+        max: Math.max(Math.max(1, Number(stakeConfigs.stake_3?.min) || 1), Number(stakeConfigs.stake_3?.max) || 1),
+      },
+      stake_4: {
+        ...stakeConfigs.stake_4,
+        min: Math.max(1, Number(stakeConfigs.stake_4?.min) || 1),
+        max: Math.max(Math.max(1, Number(stakeConfigs.stake_4?.min) || 1), Number(stakeConfigs.stake_4?.max) || 1),
+      },
+    };
+    setStakeConfigs(normalizedConfigs);
+
     try {
       const initData = WebApp?.initData || '';
       const res = await fetch(`${API}/system-players/settings`, {
@@ -291,7 +315,7 @@ export default function AgentSystemPlayerModal({
           enabled,
           schedule_start: scheduleStart,
           schedule_end: scheduleEnd,
-          stake_configs: stakeConfigs,
+          stake_configs: normalizedConfigs,
           risk_percent: riskPercent,
           waiter_enabled: waiterEnabled,
           waiter_stake_configs: waiterStakeConfigs,

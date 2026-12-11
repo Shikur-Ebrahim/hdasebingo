@@ -4,7 +4,7 @@ import { supabase } from '../services/supabase';
 import { getWithdrawalFeeSettings, saveWithdrawalFeeSettings, calculateWithdrawalFee } from '../services/withdrawalFee';
 import { getAgencyWithdrawalFeeSettings, saveAgencyWithdrawalFeeSettings, calculateAgencyWithdrawalFee } from '../services/agencyWithdrawalFee';
 import { checkAndAutoPostProofs } from './channelProofs';
-import { systemPlayerService } from '../services/systemPlayerService';
+import { systemPlayerService, normalizeStakeConfigs } from '../services/systemPlayerService';
 import { invalidatePoolsCache } from './bingo';
 import { removeBotNotificationButtons, deleteBotNotificationMessages } from '../services/botNotifications';
 import { getAllLoyaltyRewards, createLoyaltyReward, revokeLoyaltyReward } from '../services/loyaltyService';
@@ -3237,7 +3237,7 @@ router.put('/hdase-room', requireAdmin, async (req: AuthRequest, res: Response) 
       updates.system_players_schedule_end = e;
     }
     if (system_players_stake_configs !== undefined) {
-      updates.system_players_stake_configs = system_players_stake_configs;
+      updates.system_players_stake_configs = normalizeStakeConfigs(system_players_stake_configs);
     }
     if (system_players_risk_percent !== undefined) {
       updates.system_players_risk_percent = Math.max(0, Math.min(100, Number(system_players_risk_percent)));

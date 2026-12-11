@@ -10,6 +10,25 @@ export const DEFAULT_STAKE_CONFIGS = {
   stake_4: { min: 2, max: 4, enabled: true },
 };
 
+/**
+ * Sanitize and normalize stake configs so min >= 1 and max >= min on save and read.
+ */
+export function normalizeStakeConfigs(rawConfigs: any): Record<string, { min: number; max: number; enabled: boolean }> {
+  const keys = ['stake_1', 'stake_2', 'stake_3', 'stake_4'] as const;
+  const result: Record<string, { min: number; max: number; enabled: boolean }> = {};
+  for (const key of keys) {
+    const def = DEFAULT_STAKE_CONFIGS[key];
+    const src = rawConfigs && rawConfigs[key] ? rawConfigs[key] : {};
+    const parsedMin = Number(src.min);
+    const parsedMax = Number(src.max);
+    const min = Math.max(1, Number.isFinite(parsedMin) && parsedMin > 0 ? Math.floor(parsedMin) : def.min);
+    const max = Math.max(min, Number.isFinite(parsedMax) && parsedMax > 0 ? Math.floor(parsedMax) : Math.max(min, def.max));
+    const enabled = src.enabled !== undefined ? Boolean(src.enabled) : def.enabled;
+    result[key] = { min, max, enabled };
+  }
+  return result;
+}
+
 // Default Waiter Player configs: all stakes default OFF, 1-2 bots each, 1 cartela each (backed by Agent Balance)
 export const DEFAULT_WAITER_STAKE_CONFIGS = {
   stake_1: { enabled: false, min: 1, max: 2 },
@@ -584,9 +603,8 @@ export class SystemPlayerService {
 
   /**
    * Get target number of bots for this game:
-   * - In Normal Active Schedule: strictly respects [min, max], NEVER falling below min.
-   * - In Schedule Ramp-Down (last 30m before end time): smoothly tapers below min, scaling down to 2 players!
-   * - In Schedule Ramp-Up (first 30m after start time): starts quietly from 2 players and ramps up to min/max.
+   * - In Normal Active Schedule AND Ramp-Up: strictly respects [min, max], NEVER falling below min!
+   * - ONLY in Schedule Ramp-Down (end-time window, last 30m before end time): smoothly tapers below min, scaling down to 2 players.
    */
   getTargetBotsForGame(
     game: any,
@@ -597,8 +615,8 @@ export class SystemPlayerService {
   ): number {
     // Waiter Mode: waiter bots count configured in waiter configs
     if (isWaiterMode) {
-      const minW = Math.max(1, Number(tierConfig?.min ?? 1));
-      const maxW = Math.max(minW, Number(tierConfig?.max ?? 2));
+      const minW = Math.max(1, Number(tierConfig?.min) || 1);
+      const maxW = Math.max(minW, Number(tierConfig?.max) || 2);
       const cached = gameBotTargets.get(game.id);
       if (cached !== undefined && cached >= minW && cached <= maxW) {
         return cached;
@@ -608,60 +626,86 @@ export class SystemPlayerService {
       return target;
     }
 
-    const min = Math.max(1, Number(tierConfig?.min ?? 2));
-    const max = Math.max(min, Number(tierConfig?.max ?? Math.max(min, 5)));
+    const parsedMin = Number(tierConfig?.min);
+    const parsedMax = Number(tierConfig?.max);
+    const min = Math.max(1, Number.isFinite(parsedMin) && parsedMin > 0 ? Math.floor(parsedMin) : 2);
+    const max = Math.max(min, Number.isFinite(parsedMax) && parsedMax > 0 ? Math.floor(parsedMax) : Math.max(min, 5));
 
-    // Schedule Ramp Transitions (Ramp-Up at start, Ramp-Down at end time)
-    if (rampInfo && !rampInfo.is24h) {
-      if (rampInfo.isRampingDown) {
-        // Approaching schedule end: smoothly decrease below min, scaling down to 2 players!
-        let rampedTarget = 2;
-        if (rampInfo.remainingMinutes <= 5) {
-          // Final 5 minutes before close: exactly 2 players
-          rampedTarget = 2;
-        } else if (rampInfo.remainingMinutes <= 15) {
-          // 15 to 5 mins before close: between 2 and 3 players (smoothly below min)
-          rampedTarget = Math.min(min, Math.floor(Math.random() * 2) + 2); // 2 or 3
-        } else {
-          // 30 to 15 mins before close: gradually scale down from min towards 2
-          const factor = Math.max(0, (rampInfo.remainingMinutes - 15) / 15); // 0 to 1
-          rampedTarget = Math.round(2 + (min - 2) * factor * 0.7);
-        }
-        const target = Math.max(2, Math.min(max, rampedTarget));
-        gameBotTargets.set(game.id, target);
-        return target;
-      } else if (rampInfo.isRampingUp) {
-        // Schedule start reached: start quietly from 2 players and ramp up towards min
-        let rampedTarget = 2;
-        if (rampInfo.elapsedMinutes <= 5) {
-          rampedTarget = 2;
-        } else if (rampInfo.elapsedMinutes <= 15) {
-          const factor = (rampInfo.elapsedMinutes - 5) / 10;
-          rampedTarget = Math.round(2 + (min - 2) * factor * 0.5);
-        } else {
-          const factor = (rampInfo.elapsedMinutes - 15) / 15;
-          rampedTarget = Math.round(min + (max - min) * factor * 0.5);
-        }
-        const target = Math.max(2, Math.min(max, rampedTarget));
-        gameBotTargets.set(game.id, target);
-        return target;
+    // ONLY End-Time Ramp-Down (last 30m before configured schedule_end) may taper below min
+    if (rampInfo && !rampInfo.is24h && rampInfo.isRampingDown) {
+      const cached = gameBotTargets.get(game.id);
+      if (cached !== undefined && cached >= 2 && cached <= max) {
+        return cached;
       }
+      let rampedTarget = 2;
+      if (rampInfo.remainingMinutes <= 5) {
+        // Final 5 minutes before close: 2 players
+        rampedTarget = 2;
+      } else if (rampInfo.remainingMinutes <= 15) {
+        // 15 to 5 mins before close: between 2 and 3 players (below min if min > 2)
+        rampedTarget = Math.min(min, Math.floor(Math.random() * 2) + 2);
+      } else {
+        // 30 to 15 mins before close: gradually scale down from min towards 2
+        const factor = Math.max(0, (rampInfo.remainingMinutes - 15) / 15);
+        rampedTarget = Math.round(2 + (min - 2) * factor * 0.7);
+      }
+      const target = Math.max(2, Math.min(max, rampedTarget));
+      gameBotTargets.set(game.id, target);
+      return target;
     }
 
-    // Normal Active Schedule (Around the clock or peak active hours):
+    // All other active times (including Ramp-Up at start time and Normal Active hours):
     // Strictly respect configured [min, max], NEVER falling below min!
     const cached = gameBotTargets.get(game.id);
     if (cached !== undefined && cached >= min && cached <= max) {
       return cached;
     }
 
-    // Pick a random target within [min, max]
-    let target = Math.floor(Math.random() * (max - min + 1)) + min;
+    let target: number;
+    if (rampInfo && !rampInfo.is24h && rampInfo.isRampingUp) {
+      // Ramp-Up at start time: starts at min (NEVER below min) and scales smoothly up within [min, max]
+      const factor = Math.min(1, Math.max(0, rampInfo.elapsedMinutes / 30));
+      const maxWindow = Math.max(min, Math.round(min + (max - min) * (0.25 + 0.75 * factor)));
+      target = Math.floor(Math.random() * (maxWindow - min + 1)) + min;
+    } else {
+      // Pick a random target within [min, max]
+      target = Math.floor(Math.random() * (max - min + 1)) + min;
+    }
 
     // Strict clamp: NEVER fall below min and NEVER exceed max
     target = Math.max(min, Math.min(max, target));
     gameBotTargets.set(game.id, target);
     return target;
+  }
+
+  /**
+   * Returns the minimum bot count that MUST be present before BingoEngine starts the game.
+   * Outside the end-time ramp-down window, games can NEVER start below configured min!
+   */
+  getMinimumBotEnforcement(game: any, room: any): { active: boolean; minBots: number; targetBots: number } {
+    if (!room || !this.isRoomProActive(room)) {
+      return { active: false, minBots: 0, targetBots: 0 };
+    }
+
+    const ramp = this.getScheduleRampInfo(room.system_players_schedule_start, room.system_players_schedule_end, room);
+    const roomStakes: number[] = Array.isArray(room.stakes) && room.stakes.length === 4
+      ? room.stakes.map(Number)
+      : [5, 10, 20, 35];
+
+    const stakeIndex = roomStakes.indexOf(Number(game.stake));
+    const tier = stakeIndex >= 0 ? `stake_${stakeIndex + 1}` : 'stake_1';
+    const configs = normalizeStakeConfigs(room.system_players_stake_configs);
+    const tierConfig = configs[tier] || DEFAULT_STAKE_CONFIGS[tier as keyof typeof DEFAULT_STAKE_CONFIGS];
+    const isStakeEnabled = tierConfig.enabled !== false;
+
+    const isAutoBustleActive = Boolean(room.system_players_enabled) && ramp.isActive && isStakeEnabled;
+    if (!isAutoBustleActive) {
+      return { active: false, minBots: 0, targetBots: 0 };
+    }
+
+    const targetBots = this.getTargetBotsForGame(game, room, false, tierConfig, ramp);
+    const minBots = ramp.isRampingDown && !ramp.is24h ? Math.min(tierConfig.min, 2) : tierConfig.min;
+    return { active: true, minBots, targetBots };
   }
 
   /**
@@ -684,8 +728,9 @@ export class SystemPlayerService {
   /**
    * Gradual step-by-step bot joining during the 30-second waiting period.
    * Called on every tick of BingoEngine for waiting games.
+   * When forceImmediate=true (or remainingSec <= 4.0s), immediately adds all missing bots up to targetBots!
    */
-  async tickWaitingGame(game: any, room: any, cfg: any): Promise<void> {
+  async tickWaitingGame(game: any, room: any, cfg: any, forceImmediate = false): Promise<void> {
     if (!room) return;
     if (!this.isRoomProActive(room)) return;
 
@@ -700,15 +745,10 @@ export class SystemPlayerService {
     const stakeIndex = roomStakes.indexOf(Number(game.stake));
     const tier = stakeIndex >= 0 ? `stake_${stakeIndex + 1}` : 'stake_1';
 
-    const configs = room.system_players_stake_configs || DEFAULT_STAKE_CONFIGS;
-    const tierConfig = configs[tier] || DEFAULT_STAKE_CONFIGS[tier as keyof typeof DEFAULT_STAKE_CONFIGS] || {
-      min: 2,
-      max: 5,
-      enabled: true,
-    };
+    const configs = normalizeStakeConfigs(room.system_players_stake_configs);
+    const tierConfig = configs[tier] || DEFAULT_STAKE_CONFIGS[tier as keyof typeof DEFAULT_STAKE_CONFIGS];
 
-    const defaultEnabled = true;
-    const isStakeEnabled = tierConfig.enabled !== undefined ? Boolean(tierConfig.enabled) : defaultEnabled;
+    const isStakeEnabled = tierConfig.enabled !== false;
 
     // Check if normal Auto-Bustle is eligible:
     // Room owner must have system_players_enabled = true, schedule must be active, and this specific stake must be enabled.
@@ -799,8 +839,7 @@ export class SystemPlayerService {
     }
 
     const remainingSec = (startTime - now) / 1000;
-    // Don't join in the final 1.0 second to cleanly transition into calling
-    if (remainingSec <= 1.0 || remainingSec > 35) return;
+    if (remainingSec > 35 && !forceImmediate) return;
 
     // Determine active mode for this tick:
     let isWaiterMode = false;
@@ -810,7 +849,7 @@ export class SystemPlayerService {
       // Waiter mode: only joins after at least 1 real player has bought a cartela!
       if (initialRealUnique === 0) return;
       // Waiter bots join promptly (within 2s, remainingSec <= 28s) so table has 2+ players immediately!
-      if (remainingSec > 28) return;
+      if (remainingSec > 28 && !forceImmediate) return;
       isWaiterMode = true;
     } else {
       return;
@@ -819,8 +858,8 @@ export class SystemPlayerService {
     // Check how many bots should join this game
     let targetBots = 0;
     if (isWaiterMode) {
-      const minW = Math.max(1, Number(waiterTierConfig.min || 1));
-      const maxW = Math.max(minW, Number(waiterTierConfig.max || 2));
+      const minW = Math.max(1, Number(waiterTierConfig.min) || 1);
+      const maxW = Math.max(minW, Number(waiterTierConfig.max) || 2);
       const cached = gameBotTargets.get(game.id);
       if (cached !== undefined && cached >= minW && cached <= maxW) {
         targetBots = cached;
@@ -833,32 +872,34 @@ export class SystemPlayerService {
     }
 
     const existingSystemPlayerIds = new Set<string>();
+    const existingBotTelegramIds = new Set<string>();
     const takenSeats = new Set<number>();
 
     for (const p of players) {
       takenSeats.add(Number(p.cartela_number));
-      if (p.is_system && p.system_player_id) {
-        existingSystemPlayerIds.add(p.system_player_id);
+      if (p.is_system) {
+        if (p.telegram_id) existingBotTelegramIds.add(String(p.telegram_id));
+        if (p.system_player_id) existingSystemPlayerIds.add(p.system_player_id);
       }
     }
 
-    const currentBotCount = existingSystemPlayerIds.size;
+    const currentBotCount = existingBotTelegramIds.size;
     if (currentBotCount >= targetBots) return;
 
     const needed = targetBots - currentBotCount;
     const lastJoin = gameLastBotJoinTime.get(game.id) || 0;
     const timeSinceLastJoin = now - lastJoin;
 
-    // Available seconds to join before cutoff (at 1.0s)
+    // Available seconds to join before game starts
     const availableSec = Math.max(0.5, remainingSec - 1.0);
 
     let countToAdd = 1;
-    if (isWaiterMode && currentBotCount === 0) {
+    if (forceImmediate || remainingSec <= 4.0) {
+      // Final stretch or forced pre-start check: add ALL missing bots immediately so game NEVER starts below min/target!
+      countToAdd = needed;
+    } else if (isWaiterMode && currentBotCount === 0) {
       // Waiter bot mode: First opponent bot joins IMMEDIATELY with zero delay so 2+ players are ready!
       countToAdd = 1;
-    } else if (remainingSec <= 3.5) {
-      // Final stretch: ensure all needed bots join immediately so the game NEVER starts below target!
-      countToAdd = needed;
     } else {
       // Calculate pacing interval: naturally spread bots within the 30-second window
       const targetIntervalMs = Math.max(500, Math.min(2200, Math.floor((availableSec * 1000) / Math.max(1, needed * 1.5))));
@@ -870,13 +911,20 @@ export class SystemPlayerService {
     }
 
     // Pick system players from the room pool who haven't joined this game yet (uses 60s in-memory cache)
-    const poolBots = await this.getRoomPoolBots(room.id);
+    let poolBots = await this.getRoomPoolBots(room.id);
 
     if (!poolBots || poolBots.length === 0) {
-      // Pool empty? Auto-seed the 1,000 pool in the background!
-      this.seedSystemPlayersPool(room.id, 1000).catch(console.error);
-      return;
+      // Pool empty? If near start or forced, await seeding immediately so bots can join right now!
+      if (forceImmediate || remainingSec <= 5.0) {
+        await this.seedSystemPlayersPool(room.id, 1000);
+        poolBots = await this.getRoomPoolBots(room.id);
+      } else {
+        this.seedSystemPlayersPool(room.id, 1000).catch(console.error);
+        return;
+      }
     }
+
+    if (!poolBots || poolBots.length === 0) return;
 
     const availableBots = poolBots.filter(b => !existingSystemPlayerIds.has(b.id));
     if (availableBots.length === 0) return;
@@ -1053,7 +1101,7 @@ export class SystemPlayerService {
         ? room.stakes.map(Number)
         : [5, 10, 20, 35];
 
-      const configs = room.system_players_stake_configs || DEFAULT_STAKE_CONFIGS;
+      const configs = normalizeStakeConfigs(room.system_players_stake_configs);
       const waiterConfigs = room.waiter_players_stake_configs || DEFAULT_WAITER_STAKE_CONFIGS;
 
       // Fetch all waiting games for this room
@@ -1069,8 +1117,8 @@ export class SystemPlayerService {
         const stakeIndex = roomStakes.indexOf(Number(game.stake));
         const tier = stakeIndex >= 0 ? `stake_${stakeIndex + 1}` : 'stake_1';
 
-        const tierConfig = configs[tier] || DEFAULT_STAKE_CONFIGS[tier as keyof typeof DEFAULT_STAKE_CONFIGS] || { enabled: true };
-        const isStakeEnabled = tierConfig.enabled !== undefined ? Boolean(tierConfig.enabled) : true;
+        const tierConfig = configs[tier] || DEFAULT_STAKE_CONFIGS[tier as keyof typeof DEFAULT_STAKE_CONFIGS];
+        const isStakeEnabled = tierConfig.enabled !== false;
         const isAutoBustleActive = Boolean(room.system_players_enabled) && ramp.isActive && isStakeEnabled;
 
         const waiterTierConfig = waiterConfigs[tier] || DEFAULT_WAITER_STAKE_CONFIGS[tier as keyof typeof DEFAULT_WAITER_STAKE_CONFIGS] || { enabled: false };
@@ -1106,7 +1154,9 @@ export class SystemPlayerService {
           }
         } else {
           // If stake IS active, check if current bot count exceeds newly updated max
-          const maxBots = Math.max(1, Number(tierConfig.max || 5));
+          const maxBots = isAutoBustleActive
+            ? Math.max(1, Number(tierConfig.max || 5))
+            : Math.max(1, Number(waiterTierConfig.max || 2));
           const { data: players } = await supabase
             .from('bingo_players')
             .select('id, telegram_id, is_system, cartela_number')
