@@ -220,6 +220,53 @@ export function interleaveProofs<T extends { created_at?: string; updated_at?: s
   return result;
 }
 
+/**
+ * Fetches unposted approved real deposits or withdrawals in strict oldest-first (FIFO) order.
+ * Paginates past already-posted historical rows so older unposted records always come at the top.
+ */
+async function fetchUnpostedRealRows<T = any>(
+  table: 'deposits' | 'withdrawals',
+  selectCols: string,
+  postedIds: string[],
+  maxResults = 200
+): Promise<T[]> {
+  const postedSet = new Set(postedIds.map(String));
+  const collected: T[] = [];
+  const pageSize = 500;
+  let offset = 0;
+
+  while (collected.length < maxResults) {
+    const { data, error } = await supabase
+      .from(table)
+      .select(selectCols)
+      .eq('status', 'approved')
+      .order('updated_at', { ascending: true })
+      .order('created_at', { ascending: true })
+      .range(offset, offset + pageSize - 1);
+
+    if (error || !data || data.length === 0) break;
+
+    for (const row of data as any[]) {
+      if (!postedSet.has(String(row.id))) {
+        collected.push(row as T);
+        if (collected.length >= maxResults) break;
+      }
+    }
+
+    if (data.length < pageSize) break;
+    offset += pageSize;
+  }
+
+  // Ensure deterministic oldest-first sort by (updated_at || created_at)
+  collected.sort((a: any, b: any) => {
+    const ta = new Date(a.updated_at || a.created_at || 0).getTime();
+    const tb = new Date(b.updated_at || b.created_at || 0).getTime();
+    return ta - tb;
+  });
+
+  return collected;
+}
+
 // ── GET /api/channel-proofs/data ──────────────────────────────────────────────
 router.get('/data', validateTelegramAuth, requireAdminOrWorker, async (req: AuthRequest, res) => {
   try {
@@ -284,21 +331,21 @@ router.get('/data', validateTelegramAuth, requireAdminOrWorker, async (req: Auth
     const availableDepositMethods = await getActiveDepositMethods();
     const availableWithdrawalMethods = await getActiveWithdrawalMethods();
 
-    // 3. Fetch approved real deposits (up to 100)
-    const { data: depositsRaw } = await supabase
-      .from('deposits')
-      .select('id, telegram_id, amount, status, created_at, updated_at, deposit_methods(id, name, type), users!deposits_telegram_id_fkey(first_name, username)')
-      .eq('status', 'approved')
-      .order('updated_at', { ascending: false })
-      .limit(100);
+    // 3. Fetch unposted approved real deposits in oldest-first (FIFO) order
+    const depositsRaw = await fetchUnpostedRealRows(
+      'deposits',
+      'id, telegram_id, amount, status, created_at, updated_at, deposit_methods(id, name, type), users!deposits_telegram_id_fkey(first_name, username)',
+      postedDepositIds,
+      200
+    );
 
-    // 4. Fetch approved real withdrawals (up to 100)
-    const { data: withdrawalsRaw } = await supabase
-      .from('withdrawals')
-      .select('id, telegram_id, method_id, amount, net_amount, fee_amount, account_name, account_number, status, created_at, updated_at, withdrawal_methods(id, type)')
-      .eq('status', 'approved')
-      .order('updated_at', { ascending: false })
-      .limit(100);
+    // 4. Fetch unposted approved real withdrawals in oldest-first (FIFO) order
+    const withdrawalsRaw = await fetchUnpostedRealRows(
+      'withdrawals',
+      'id, telegram_id, method_id, amount, net_amount, fee_amount, account_name, account_number, status, created_at, updated_at, withdrawal_methods(id, type)',
+      postedWithdrawIds,
+      200
+    );
 
     // Enrich real withdrawals with user names
     let enrichedWithdrawals: any[] = withdrawalsRaw || [];
@@ -724,17 +771,8 @@ router.post('/post', validateTelegramAuth, requireAdminOrWorker, async (req: Aut
       idsToRecord = posted_ids.map(String);
     } else {
       const table = type === 'deposit' ? 'deposits' : 'withdrawals';
-      const { data: unpostedRows } = await supabase
-        .from(table)
-        .select('id')
-        .eq('status', 'approved')
-        .order('updated_at', { ascending: false })
-        .limit(20);
-
-      idsToRecord = (unpostedRows || [])
-        .map(r => r.id)
-        .filter(id => !existingPostedIds.includes(id))
-        .slice(0, 10);
+      const unpostedRows = await fetchUnpostedRealRows<{ id: string }>(table, 'id, created_at, updated_at', existingPostedIds, 10);
+      idsToRecord = unpostedRows.map(r => r.id).slice(0, 10);
     }
 
     const updatedPostedIds = Array.from(new Set([...existingPostedIds, ...idsToRecord]));
@@ -934,7 +972,11 @@ export async function checkAndAutoPostProofs(type: 'deposit' | 'withdrawal'): Pr
         'last_channel_post_deposit_at',
         'last_channel_post_withdraw_at',
         'last_channel_post_deposit_image',
-        'last_channel_post_withdraw_image'
+        'last_channel_post_withdraw_image',
+        'last_channel_post_deposit_image_at',
+        'last_channel_post_withdraw_image_at',
+        'posted_deposit_ids',
+        'posted_withdraw_ids'
       ]);
 
     const sMap = Object.fromEntries((sRows || []).map(r => [r.key, r.value]));
@@ -963,15 +1005,8 @@ export async function checkAndAutoPostProofs(type: 'deposit' | 'withdrawal'): Pr
       postedIds = [];
     }
 
-    // Fetch approved records to count unposted items
-    const { data: allApproved } = await supabase
-      .from(table)
-      .select('id')
-      .eq('status', 'approved')
-      .order('updated_at', { ascending: false })
-      .limit(100);
-
-    const unposted = (allApproved || []).filter(r => !postedIds.includes(r.id));
+    // Fetch unposted approved records in oldest-first (FIFO) order
+    const unposted = await fetchUnpostedRealRows<{ id: string }>(table, 'id, created_at, updated_at', postedIds, Math.max(threshold, 50));
     const unpostedCount = unposted.length;
 
     if (unpostedCount < threshold) {
