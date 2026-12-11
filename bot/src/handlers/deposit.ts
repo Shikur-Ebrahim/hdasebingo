@@ -3,7 +3,7 @@ import { supabase } from '../services/supabase';
 import { getDynamicBotSettings } from '../services/settings';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import fetch from 'node-fetch';
-import { trackBotNotification, StoredBotMessage } from '../services/botNotifications';
+import { trackBotNotification, StoredBotMessage, notifyWorkersDepositFromBot } from '../services/botNotifications';
 
 // R2 client
 const r2 = new S3Client({
@@ -289,73 +289,21 @@ export async function handleDepositScreenshot(ctx: Context) {
 
     clearDepositSession(userId);
 
-    // ── Notify Workers Only (not admin) ──────────────────────────────────────
-    try {
-      const { data: workers } = await supabase
-        .from('users')
-        .select('telegram_id')
-        .eq('role', 'worker');
-
-      if (workers && workers.length > 0 && depRecord) {
-        const safeUsername = (ctx.from?.username || ctx.from?.first_name || 'User').replace(/[_*[\]]/g, '\\$&');
-        const safeMethodName = (session.methodName || 'Unknown').replace(/[_*[\]]/g, '\\$&');
-        
-        const notifyCaption = `🔔 *New Deposit Request!*\n\n` +
-                              `👤 User: @${safeUsername} (ID: \`${userId}\`)\n` +
-                              `💰 Amount: *${Number(session.amount).toLocaleString('en-US')} ETB*\n` +
-                              `🏦 Method: *${safeMethodName}*\n\n` +
-                              `👇 Choose an action below:`;
-
-        const replyMarkup = {
-          inline_keyboard: [
-            [
-              { text: '✅ Approve Deposit', callback_data: `dep_app_${depRecord.id}` },
-              { text: '❌ Reject Deposit', callback_data: `dep_rej_${depRecord.id}` }
-            ]
-          ]
-        };
-
-        const sentMessages: StoredBotMessage[] = [];
-
-        for (const worker of workers) {
-          if (!worker.telegram_id) continue;
-          let photoSent = false;
-          if (screenshotUrl && screenshotUrl.startsWith('http')) {
-            try {
-              const res = await ctx.api.sendPhoto(worker.telegram_id, screenshotUrl, {
-                caption: notifyCaption,
-                parse_mode: 'Markdown',
-                reply_markup: replyMarkup,
-              });
-              if (res?.message_id) {
-                sentMessages.push({ chat_id: worker.telegram_id, message_id: res.message_id });
-              }
-              photoSent = true;
-            } catch (pErr) {
-              console.warn('sendPhoto to worker failed:', pErr);
-            }
-          }
-          if (!photoSent) {
-            try {
-              const res = await ctx.api.sendMessage(worker.telegram_id, notifyCaption, {
-                parse_mode: 'Markdown',
-                reply_markup: replyMarkup,
-              });
-              if (res?.message_id) {
-                sentMessages.push({ chat_id: worker.telegram_id, message_id: res.message_id });
-              }
-            } catch (e) {
-              console.error(e);
-            }
-          }
-        }
-
-        if (sentMessages.length > 0) {
-          await trackBotNotification('deposit', depRecord.id, sentMessages);
-        }
+    // ── Notify Workers Only (not admin) using resilient HTML + plain fallback ──
+    if (depRecord) {
+      try {
+        await notifyWorkersDepositFromBot({
+          depositId: depRecord.id,
+          telegramId: userId.toString(),
+          username: ctx.from?.username,
+          firstName: ctx.from?.first_name,
+          amount: Number(session.amount || 0),
+          methodName: session.methodName || 'Unknown',
+          screenshotUrl,
+        });
+      } catch (notifyErr) {
+        console.error('Failed to notify workers:', notifyErr);
       }
-    } catch (notifyErr) {
-      console.error('Failed to notify workers:', notifyErr);
     }
     // ──────────────────────────────────────────────────────────────────────────
 

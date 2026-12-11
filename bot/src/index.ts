@@ -5,12 +5,14 @@ dotenv.config();
 import { startCommand } from './commands/start';
 import { handleCallback } from './handlers/callback';
 import { handleDepositAmount, handleDepositScreenshot, getDepositSession } from './handlers/deposit';
+import { handleWorkerPendingCommand, syncMissedWorkerNotifications } from './handlers/workerPending';
 
 async function main() {
   const bot = new Bot(process.env.BOT_TOKEN!);
 
   bot.command('start', startCommand);
   bot.command('play', startCommand);
+  bot.command('pending', handleWorkerPendingCommand);
   bot.hears(/^(start|play|restart|\/play|\/restart|ጀመር|መጫወት)/i, startCommand);
   bot.on('callback_query:data', handleCallback);
 
@@ -57,10 +59,19 @@ async function main() {
     await bot.api.setMyCommands([
       { command: 'start', description: '🎮 Start Hdase Bingo & Open Mini App' },
       { command: 'play', description: '🎱 Play Bingo Now' },
+      { command: 'pending', description: '📋 Worker: Show Pending Deposits & Withdrawals' },
     ]);
   } catch (cmdErr) {
     console.warn('Could not set bot commands:', cmdErr);
   }
+
+  // Start automatic 15s catch-up poller so no deposit/withdrawal notification is ever missed in the Bot
+  setTimeout(() => {
+    syncMissedWorkerNotifications().catch(() => {});
+  }, 5000);
+  setInterval(() => {
+    syncMissedWorkerNotifications().catch(() => {});
+  }, 15000);
 
   await bot.start({ onStart: (info) => console.log(`🤖 @${info.username} is running!`) });
 }

@@ -1,6 +1,7 @@
 import { Context } from 'grammy';
 import { startDeposit, handleMethodSelect, cancelDeposit, handleCopyAccount } from './deposit';
 import { handleDepositAction, handleWithdrawalAction } from './workerActions';
+import { handleWorkerPendingCommand } from './workerPending';
 
 export async function handleCallback(ctx: Context) {
   const data = ctx.callbackQuery?.data || '';
@@ -30,6 +31,11 @@ export async function handleCallback(ctx: Context) {
     return;
   }
   // ─────────────────────────────────────────────────────────────────────────
+
+  if (data === 'worker_pending') {
+    await handleWorkerPendingCommand(ctx);
+    return;
+  }
 
   if (data === 'btn_invite') {
     await ctx.answerCallbackQuery();

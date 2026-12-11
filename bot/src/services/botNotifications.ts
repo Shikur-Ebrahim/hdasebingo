@@ -205,3 +205,313 @@ export async function deleteBotNotificationMessages(
     console.error(`Failed to delete bot messages for ${type} ${id}:`, err);
   }
 }
+
+function escapeHtml(text: string): string {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export async function mergeTrackedBotNotification(
+  type: 'deposit' | 'withdraw',
+  id: string,
+  newMessages: StoredBotMessage[]
+): Promise<void> {
+  if (!newMessages || newMessages.length === 0) return;
+  try {
+    const key = `bot_msg_${type}_${id}`;
+    const { data } = await supabase.from('settings').select('value').eq('key', key).maybeSingle();
+    let existing: StoredBotMessage[] = [];
+    if (data?.value) {
+      try { existing = JSON.parse(data.value); } catch (_) { existing = []; }
+      if (!Array.isArray(existing)) existing = [];
+    }
+    const mergedMap = new Map<string, StoredBotMessage>();
+    for (const m of [...existing, ...newMessages]) {
+      if (m.chat_id && m.message_id) {
+        mergedMap.set(`${m.chat_id}:${m.message_id}`, m);
+      }
+    }
+    await supabase.from('settings').upsert({
+      key,
+      value: JSON.stringify(Array.from(mergedMap.values())),
+      updated_at: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error(`Failed to merge bot notification for ${type} ${id}:`, err);
+  }
+}
+
+export async function getEligibleWorkersFromBot(permKey: 'deposits' | 'withdrawals'): Promise<string[]> {
+  let workers: any[] | null = null;
+  const { data, error } = await supabase
+    .from('users')
+    .select('telegram_id, permissions, status')
+    .eq('role', 'worker');
+
+  if (error) {
+    const fb = await supabase
+      .from('users')
+      .select('telegram_id')
+      .eq('role', 'worker');
+    workers = fb.data || [];
+  } else {
+    workers = data || [];
+  }
+
+  return workers
+    .filter((w: any) => {
+      if (!w.telegram_id) return false;
+      if (w.status && String(w.status).toLowerCase() === 'inactive') return false;
+      if (w.permissions && w.permissions[permKey] === false) return false;
+      return true;
+    })
+    .map((w: any) => String(w.telegram_id).trim());
+}
+
+export async function sendBotWorkerAlertWithFallback(
+  botToken: string,
+  chatId: string,
+  htmlText: string,
+  plainText: string,
+  replyMarkup: any,
+  photoUrl?: string
+): Promise<StoredBotMessage | null> {
+  if (photoUrl && photoUrl.startsWith('http')) {
+    const safeCaption = htmlText.length > 980 ? `${htmlText.slice(0, 977)}...` : htmlText;
+    try {
+      const photoRes = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          photo: photoUrl,
+          caption: safeCaption,
+          parse_mode: 'HTML',
+          reply_markup: replyMarkup,
+        }),
+      });
+      const pData: any = await photoRes.json().catch(() => ({}));
+      if (photoRes.ok && pData?.ok && pData?.result?.message_id) {
+        return { chat_id: chatId, message_id: pData.result.message_id };
+      }
+      console.warn(`Bot sendPhoto to worker failed (${chatId}):`, pData?.description || photoRes.status);
+    } catch (err: any) {
+      console.warn(`Bot sendPhoto exception (${chatId}):`, err?.message || err);
+    }
+  }
+
+  const htmlFallback = photoUrl && photoUrl.startsWith('http')
+    ? `${htmlText}\n\n📸 <a href="${escapeHtml(photoUrl)}">View Receipt Screenshot</a>`
+    : htmlText;
+
+  try {
+    const msgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: htmlFallback.slice(0, 4000),
+        parse_mode: 'HTML',
+        reply_markup: replyMarkup,
+      }),
+    });
+    const mData: any = await msgRes.json().catch(() => ({}));
+    if (msgRes.ok && mData?.ok && mData?.result?.message_id) {
+      return { chat_id: chatId, message_id: mData.result.message_id };
+    }
+    console.warn(`Bot HTML sendMessage to worker failed (${chatId}):`, mData?.description || msgRes.status);
+  } catch (err: any) {
+    console.warn(`Bot HTML sendMessage exception (${chatId}):`, err?.message || err);
+  }
+
+  const plainFallback = photoUrl && photoUrl.startsWith('http')
+    ? `${plainText}\n\n📸 Screenshot: ${photoUrl}`
+    : plainText;
+
+  try {
+    const plainRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: plainFallback.slice(0, 4000),
+        reply_markup: replyMarkup,
+      }),
+    });
+    const pData: any = await plainRes.json().catch(() => ({}));
+    if (plainRes.ok && pData?.ok && pData?.result?.message_id) {
+      return { chat_id: chatId, message_id: pData.result.message_id };
+    }
+    console.error(`Bot plain sendMessage to worker failed (${chatId}):`, pData?.description || plainRes.status);
+  } catch (err: any) {
+    console.error(`Bot plain sendMessage exception (${chatId}):`, err?.message || err);
+  }
+
+  return null;
+}
+
+export function formatDepositAlertPayloads(params: {
+  depositId: string;
+  telegramId: string;
+  username?: string;
+  firstName?: string;
+  amount: number;
+  methodName: string;
+  screenshotUrl?: string;
+  txRef?: string;
+}) {
+  const displayUser = params.username ? `@${params.username.replace(/^@/, '')}` : (params.firstName || 'User');
+  const amtFormatted = Number(params.amount).toLocaleString('en-US');
+  const cleanRef = (params.txRef || '').trim();
+  const shortRef = cleanRef.length > 420 ? `${cleanRef.slice(0, 420)}...` : cleanRef;
+
+  const htmlText =
+    `🔔 <b>New Deposit Request!</b>\n\n` +
+    `👤 User: ${escapeHtml(displayUser)} (ID: <code>${escapeHtml(params.telegramId)}</code>)\n` +
+    `💰 Amount: <b>${amtFormatted} ETB</b>\n` +
+    `🏦 Method: <b>${escapeHtml(params.methodName)}</b>\n` +
+    (shortRef ? `🧾 <b>FT / Ref:</b> <code>${escapeHtml(shortRef)}</code>\n` : '') +
+    `\n👇 Choose an action below:`;
+
+  const plainText =
+    `🔔 New Deposit Request!\n\n` +
+    `👤 User: ${displayUser} (ID: ${params.telegramId})\n` +
+    `💰 Amount: ${amtFormatted} ETB\n` +
+    `🏦 Method: ${params.methodName}\n` +
+    (shortRef ? `🧾 FT / Ref: ${shortRef}\n` : '') +
+    `\n👇 Choose an action below:`;
+
+  const replyMarkup = {
+    inline_keyboard: [
+      [
+        { text: '✅ Approve Deposit', callback_data: `dep_app_${params.depositId}` },
+        { text: '❌ Reject Deposit', callback_data: `dep_rej_${params.depositId}` },
+      ],
+    ],
+  };
+
+  const photoUrl = params.screenshotUrl && params.screenshotUrl.startsWith('http') ? params.screenshotUrl : undefined;
+  return { htmlText, plainText, replyMarkup, photoUrl };
+}
+
+export function formatWithdrawalAlertPayloads(params: {
+  withdrawalId: string;
+  telegramId: string;
+  username?: string;
+  firstName?: string;
+  amount: number;
+  netAmount: number;
+  feeAmount: number;
+  feePercent: number;
+  methodType: string;
+  accountName: string;
+  accountNumber: string;
+}) {
+  const displayUser = params.username ? `@${params.username.replace(/^@/, '')}` : (params.firstName || 'User');
+  const reqAmt = Number(params.amount).toLocaleString('en-US');
+  const netAmt = Number(params.netAmount).toLocaleString('en-US');
+  const feeAmt = Number(params.feeAmount).toLocaleString('en-US');
+  const methodLabel = String(params.methodType || 'BANK').toUpperCase();
+
+  const feeHtml = params.feeAmount > 0
+    ? `\n🏷️ Fee (${params.feePercent}%): <b>${feeAmt} ETB</b>\n💵 <b>Payout to Send: ${netAmt} ETB</b>`
+    : `\n💵 <b>Payout to Send: ${reqAmt} ETB</b> (No Fee)`;
+
+  const feePlain = params.feeAmount > 0
+    ? `\n🏷️ Fee (${params.feePercent}%): ${feeAmt} ETB\n💵 Payout to Send: ${netAmt} ETB`
+    : `\n💵 Payout to Send: ${reqAmt} ETB (No Fee)`;
+
+  const htmlText =
+    `💸 <b>New Withdrawal Request!</b>\n\n` +
+    `👤 User: ${escapeHtml(displayUser)} (ID: <code>${escapeHtml(params.telegramId)}</code>)\n` +
+    `💰 Requested: <b>${reqAmt} ETB</b>` +
+    feeHtml + `\n` +
+    `🏦 Method: <b>${escapeHtml(methodLabel)}</b>\n` +
+    `📝 Name: <b>${escapeHtml(params.accountName)}</b>\n` +
+    `🔢 Account: <code>${escapeHtml(params.accountNumber)}</code>\n\n` +
+    `👇 Choose an action below:`;
+
+  const plainText =
+    `💸 New Withdrawal Request!\n\n` +
+    `👤 User: ${displayUser} (ID: ${params.telegramId})\n` +
+    `💰 Requested: ${reqAmt} ETB` +
+    feePlain + `\n` +
+    `🏦 Method: ${methodLabel}\n` +
+    `📝 Name: ${params.accountName}\n` +
+    `🔢 Account: ${params.accountNumber}\n\n` +
+    `👇 Choose an action below:`;
+
+  const replyMarkup = {
+    inline_keyboard: [
+      [
+        { text: '✅ Approve Payout', callback_data: `wd_app_${params.withdrawalId}` },
+        { text: '❌ Reject & Refund', callback_data: `wd_rej_${params.withdrawalId}` },
+      ],
+    ],
+  };
+
+  return { htmlText, plainText, replyMarkup };
+}
+
+export async function notifyWorkersDepositFromBot(params: {
+  depositId: string;
+  telegramId: string;
+  username?: string;
+  firstName?: string;
+  amount: number;
+  methodName: string;
+  screenshotUrl?: string;
+  txRef?: string;
+}): Promise<number> {
+  const botToken = process.env.BOT_TOKEN;
+  if (!botToken) return 0;
+
+  const workerIds = await getEligibleWorkersFromBot('deposits');
+  if (workerIds.length === 0) return 0;
+
+  const { htmlText, plainText, replyMarkup, photoUrl } = formatDepositAlertPayloads(params);
+  const results = await Promise.all(
+    workerIds.map((chatId) =>
+      sendBotWorkerAlertWithFallback(botToken, chatId, htmlText, plainText, replyMarkup, photoUrl)
+    )
+  );
+  const sent = results.filter((m): m is StoredBotMessage => m !== null);
+  if (sent.length > 0) {
+    await mergeTrackedBotNotification('deposit', params.depositId, sent);
+  }
+  return sent.length;
+}
+
+export async function notifyWorkersWithdrawalFromBot(params: {
+  withdrawalId: string;
+  telegramId: string;
+  username?: string;
+  firstName?: string;
+  amount: number;
+  netAmount: number;
+  feeAmount: number;
+  feePercent: number;
+  methodType: string;
+  accountName: string;
+  accountNumber: string;
+}): Promise<number> {
+  const botToken = process.env.BOT_TOKEN;
+  if (!botToken) return 0;
+
+  const workerIds = await getEligibleWorkersFromBot('withdrawals');
+  if (workerIds.length === 0) return 0;
+
+  const { htmlText, plainText, replyMarkup } = formatWithdrawalAlertPayloads(params);
+  const results = await Promise.all(
+    workerIds.map((chatId) =>
+      sendBotWorkerAlertWithFallback(botToken, chatId, htmlText, plainText, replyMarkup)
+    )
+  );
+  const sent = results.filter((m): m is StoredBotMessage => m !== null);
+  if (sent.length > 0) {
+    await mergeTrackedBotNotification('withdraw', params.withdrawalId, sent);
+  }
+  return sent.length;
+}

@@ -92,18 +92,28 @@ export async function startCommand(ctx: Context) {
     ? `🎱 ወደ ${invitedRoomName} ግባ (PLAY!)` 
     : '🎱 START PLAYING (አሁኑኑ ይጫወቱ)!';
 
-  const keyboard = {
-    inline_keyboard: [
-      [{ text: playButtonText, web_app: { url: playUrl } }],
-      [
-        { text: '💬 Get Support', url: supportUrl },
-        { text: '👥 Join Group', url: channelUrl },
-      ],
-      [
-        { text: '👥 Invite Friend', url: shareUrl },
-        { text: '💰 Deposit', callback_data: 'btn_deposit' },
-      ],
+  const isWorkerOrAdmin = userRecord?.role === 'worker' || userRecord?.role === 'admin';
+
+  const keyboardRows: any[][] = [
+    [{ text: playButtonText, web_app: { url: playUrl } }],
+    [
+      { text: '💬 Get Support', url: supportUrl },
+      { text: '👥 Join Group', url: channelUrl },
     ],
+    [
+      { text: '👥 Invite Friend', url: shareUrl },
+      { text: '💰 Deposit', callback_data: 'btn_deposit' },
+    ],
+  ];
+
+  if (isWorkerOrAdmin) {
+    keyboardRows.push([
+      { text: '📋 Pending Deposits & Withdrawals', callback_data: 'worker_pending' },
+    ]);
+  }
+
+  const keyboard = {
+    inline_keyboard: keyboardRows,
   };
 
   const safeName = escapeHtml(user.first_name || 'ተጫዋች');
