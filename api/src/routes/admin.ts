@@ -3,7 +3,7 @@ import { AuthRequest, validateTelegramAuth, hashPassword } from '../middleware/a
 import { supabase } from '../services/supabase';
 import { getWithdrawalFeeSettings, saveWithdrawalFeeSettings, calculateWithdrawalFee } from '../services/withdrawalFee';
 import { getAgencyWithdrawalFeeSettings, saveAgencyWithdrawalFeeSettings, calculateAgencyWithdrawalFee } from '../services/agencyWithdrawalFee';
-import { checkAndAutoPostProofs } from './channelProofs';
+import { checkAndAutoPostProofs, countUnpostedRealRows } from './channelProofs';
 import { systemPlayerService, normalizeStakeConfigs, normalizeScheduleEnd } from '../services/systemPlayerService';
 import { invalidatePoolsCache } from './bingo';
 import { removeBotNotificationButtons, deleteBotNotificationMessages } from '../services/botNotifications';
@@ -911,14 +911,12 @@ router.post('/worker-deposits/create-and-approve', async (req: AuthRequest, res:
 // Get admin stats (pending counts)
 router.get('/stats', async (req, res) => {
   try {
-    const [depRes, withRes, trRes, postedDepRow, postedWithRow, appDepsRes, appWithsRes, proReqRes] = await Promise.all([
+    const [depRes, withRes, trRes, postedDepRow, postedWithRow, proReqRes] = await Promise.all([
       supabase.from('deposits').select('*', { count: 'exact', head: true }).eq('status', 'pending'),
       supabase.from('withdrawals').select('*', { count: 'exact', head: true }).eq('status', 'pending'),
       supabase.from('worker_transfers').select('*', { count: 'exact', head: true }).eq('status', 'pending'),
       supabase.from('settings').select('value').eq('key', 'posted_deposit_ids').single(),
       supabase.from('settings').select('value').eq('key', 'posted_withdraw_ids').single(),
-      supabase.from('deposits').select('id').eq('status', 'approved').limit(100),
-      supabase.from('withdrawals').select('id').eq('status', 'approved').limit(100),
       supabase.from('pro_upgrade_requests').select('*', { count: 'exact', head: true }).eq('status', 'pending'),
     ]);
 
@@ -938,8 +936,10 @@ router.get('/stats', async (req, res) => {
       postedWithIds = [];
     }
 
-    const unpostedProofDeposits = (appDepsRes.data || []).filter(d => !postedDepIds.includes(d.id)).length;
-    const unpostedProofWithdrawals = (appWithsRes.data || []).filter(w => !postedWithIds.includes(w.id)).length;
+    const [unpostedProofDeposits, unpostedProofWithdrawals] = await Promise.all([
+      countUnpostedRealRows('deposits', postedDepIds),
+      countUnpostedRealRows('withdrawals', postedWithIds),
+    ]);
       
     res.json({ 
       pendingDeposits: depRes.count || 0,

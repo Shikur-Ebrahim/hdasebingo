@@ -71,6 +71,12 @@ export default function Admin() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'agent_withdrawals' }, () => {
         fetchStats();
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, (payload: any) => {
+        const key = payload?.new?.key || payload?.old?.key;
+        if (key === 'posted_deposit_ids' || key === 'posted_withdraw_ids') {
+          fetchStats();
+        }
+      })
       .subscribe();
 
     return () => {

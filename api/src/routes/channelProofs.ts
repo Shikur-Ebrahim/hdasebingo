@@ -221,6 +221,38 @@ export function interleaveProofs<T extends { created_at?: string; updated_at?: s
 }
 
 /**
+ * Counts all unposted approved real deposits or withdrawals accurately across all rows.
+ */
+export async function countUnpostedRealRows(
+  table: 'deposits' | 'withdrawals',
+  postedIds: string[]
+): Promise<number> {
+  const postedSet = new Set(postedIds.map(String));
+  const pageSize = 1000;
+  let offset = 0;
+  let count = 0;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from(table)
+      .select('id')
+      .eq('status', 'approved')
+      .range(offset, offset + pageSize - 1);
+
+    if (error || !data || data.length === 0) break;
+
+    for (const row of data as Array<{ id: string }>) {
+      if (!postedSet.has(String(row.id))) count++;
+    }
+
+    if (data.length < pageSize) break;
+    offset += pageSize;
+  }
+
+  return count;
+}
+
+/**
  * Fetches unposted approved real deposits or withdrawals in strict oldest-first (FIFO) order.
  * Paginates past already-posted historical rows so older unposted records always come at the top.
  */
@@ -439,6 +471,16 @@ router.get('/data', validateTelegramAuth, requireAdminOrWorker, async (req: Auth
       winnerBotsCount = count || 0;
     } catch {}
 
+    // Count exact real unposted totals if sample hit the 200-row preview cap
+    const [exactRealDepositsCount, exactRealWithdrawalsCount] = await Promise.all([
+      unpostedRealDeposits.length >= 200
+        ? countUnpostedRealRows('deposits', postedDepositIds)
+        : Promise.resolve(unpostedRealDeposits.length),
+      unpostedRealWithdrawals.length >= 200
+        ? countUnpostedRealRows('withdrawals', postedWithdrawIds)
+        : Promise.resolve(unpostedRealWithdrawals.length),
+    ]);
+
     res.json({
       settings: {
         depositThreshold,
@@ -451,11 +493,11 @@ router.get('/data', validateTelegramAuth, requireAdminOrWorker, async (req: Auth
         lastDepositImage: sMap.last_channel_post_deposit_image || null,
         lastWithdrawImage: sMap.last_channel_post_withdraw_image || null,
       },
-      unpostedDepositsCount: combinedDeposits.length,
-      unpostedWithdrawalsCount: combinedWithdrawals.length,
-      realDepositsCount: unpostedRealDeposits.length,
+      unpostedDepositsCount: exactRealDepositsCount + unpostedSysDeposits.length,
+      unpostedWithdrawalsCount: exactRealWithdrawalsCount + unpostedSysWithdrawals.length,
+      realDepositsCount: exactRealDepositsCount,
       systemDepositsCount: unpostedSysDeposits.length,
-      realWithdrawalsCount: unpostedRealWithdrawals.length,
+      realWithdrawalsCount: exactRealWithdrawalsCount,
       systemWithdrawalsCount: unpostedSysWithdrawals.length,
       unpostedDeposits: combinedDeposits,
       unpostedWithdrawals: combinedWithdrawals,
