@@ -84,7 +84,7 @@ export default function AdminAudit() {
 
   const [data, setData] = useState<AuditData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activePreset, setActivePreset] = useState('All Time');
+  const [activePreset, setActivePreset] = useState('Today');
   const [showCustom, setShowCustom] = useState(false);
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
@@ -191,7 +191,7 @@ export default function AdminAudit() {
         headers: getHeaders(),
         body: JSON.stringify({ action }),
       });
-      if (res.ok) fetchAudit('', '');
+      if (res.ok) refreshActiveFilter();
     } catch (e) { console.error(e); }
     finally { setReviewingId(null); }
   };
@@ -199,7 +199,7 @@ export default function AdminAudit() {
   const startOf = (d: Date) => { const c = new Date(d); c.setHours(0, 0, 0, 0); return c.toISOString(); };
   const endOf   = (d: Date) => { const c = new Date(d); c.setHours(23, 59, 59, 999); return c.toISOString(); };
 
-  const applyPreset = (preset: string) => {
+  const applyPreset = useCallback((preset: string) => {
     setActivePreset(preset);
     setShowCustom(false);
     const now = new Date();
@@ -209,7 +209,7 @@ export default function AdminAudit() {
     if (preset === '1 Month')   { const d = new Date(now); d.setMonth(d.getMonth() - 1); fetchAudit(startOf(d), endOf(now)); return; }
     if (preset === '3 Months')  { const d = new Date(now); d.setMonth(d.getMonth() - 3); fetchAudit(startOf(d), endOf(now)); return; }
     fetchAudit('', '');
-  };
+  }, [fetchAudit]);
 
   const applyCustom = () => {
     if (!customFrom || !customTo) return;
@@ -218,7 +218,15 @@ export default function AdminAudit() {
     fetchAudit(startOf(new Date(customFrom)), endOf(new Date(customTo)));
   };
 
-  useEffect(() => { fetchAudit('', ''); }, [fetchAudit]);
+  const refreshActiveFilter = () => {
+    if (activePreset === 'Custom' && customFrom && customTo) {
+      fetchAudit(startOf(new Date(customFrom)), endOf(new Date(customTo)));
+      return;
+    }
+    applyPreset(activePreset);
+  };
+
+  useEffect(() => { applyPreset('Today'); }, [applyPreset]);
 
   if (!user || user.role !== 'admin') return <Navigate to="/" replace />;
 
@@ -267,7 +275,7 @@ export default function AdminAudit() {
               <span>Accounts</span>
             </button>
             <button
-              onClick={() => fetchAudit('', '')}
+              onClick={refreshActiveFilter}
               className="w-9 h-9 rounded-xl bg-slate-100 active:bg-slate-200 flex items-center justify-center text-slate-600 active:scale-95 transition-all"
             >
               <RefreshCw size={16} className={loading ? 'animate-spin text-emerald-600' : ''} />
@@ -280,7 +288,7 @@ export default function AdminAudit() {
 
         {/* ── Date Presets ───────────────────────────────────────────── */}
         <div className="flex overflow-x-auto gap-1.5 pb-1 no-scrollbar snap-x">
-          {['Today', 'Yesterday', '7 Days', '1 Month', '3 Months', 'All Time'].map(p => (
+          {['All Time', 'Today', 'Yesterday', '7 Days', '1 Month', '3 Months'].map(p => (
             <button
               key={p}
               onClick={() => applyPreset(p)}
