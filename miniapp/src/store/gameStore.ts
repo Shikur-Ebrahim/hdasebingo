@@ -49,6 +49,7 @@ interface GameStore {
   isDarkMode: boolean;
   language: 'en' | 'am';
   rooms: Room[];
+  selectedRoomId: string | null;
   isAuthModalOpen: boolean;
   setAuthModalOpen: (isOpen: boolean) => void;
   loginPwa: (user: User, token: string) => void;
@@ -56,6 +57,7 @@ interface GameStore {
   setLanguage: (lang: 'en' | 'am') => void;
   setProfileOpen: (isOpen: boolean) => void;
   toggleDarkMode: () => void;
+  selectRoom: (roomId: string, persistManual?: boolean) => Promise<void>;
   fetchUser: () => Promise<void>;
   refreshBalance: () => Promise<void>;
   subscribeToBalance: () => () => void;
@@ -64,6 +66,15 @@ interface GameStore {
 }
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
+
+function getInitialSelectedRoomId(): string | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return localStorage.getItem('hdase_selected_room_id') || null;
+    }
+  } catch {}
+  return null;
+}
 
 export const useGameStore = create<GameStore>()(
   persist(
@@ -76,6 +87,7 @@ export const useGameStore = create<GameStore>()(
       isDarkMode: false,
       language: 'en',
       rooms: [],
+      selectedRoomId: getInitialSelectedRoomId(),
       isAuthModalOpen: false,
 
       setAuthModalOpen: (isOpen: boolean) => set({ isAuthModalOpen: isOpen }),
@@ -100,6 +112,54 @@ export const useGameStore = create<GameStore>()(
         return { isDarkMode: newMode };
       }),
 
+      selectRoom: async (roomId: string, persistManual = true) => {
+        if (!roomId) return;
+        try {
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('hdase_selected_room_id', roomId);
+            localStorage.setItem('hdase_invited_room_id', roomId);
+            sessionStorage.setItem('hdase_session_room', roomId);
+            if (persistManual) {
+              localStorage.setItem('hdase_manual_room_choice', '1');
+              const currentSp = (typeof WebApp !== 'undefined' && (WebApp.initDataUnsafe as any)?.start_param)
+                ? String((WebApp.initDataUnsafe as any).start_param)
+                : '';
+              const params = new URLSearchParams(window.location.search);
+              const urlSp = params.get('room') || params.get('startapp') || params.get('ref') || '';
+              localStorage.setItem('hdase_last_start_param', currentSp || urlSp);
+            }
+          }
+        } catch {}
+
+        set((state) => ({
+          selectedRoomId: roomId,
+          user: state.user ? { ...state.user, room_id: roomId } : state.user,
+        }));
+
+        try {
+          const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
+          const pwaToken = typeof window !== 'undefined'
+            ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
+            : null;
+          if (initData || pwaToken) {
+            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+            if (initData) headers['x-telegram-init-data'] = initData;
+            if (pwaToken) {
+              headers['x-pwa-token'] = pwaToken;
+              headers['x-pwa-auth'] = pwaToken;
+              headers['Authorization'] = `Bearer ${pwaToken}`;
+            }
+            await fetch(`${API_URL}/player/room/select`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({ room_id: roomId }),
+            });
+          }
+        } catch {}
+
+        get().fetchRooms();
+      },
+
       fetchRooms: async () => {
         try {
           let loadedRooms: Room[] | null = null;
@@ -109,22 +169,31 @@ export const useGameStore = create<GameStore>()(
             if (typeof WebApp !== 'undefined' && WebApp.initData) {
               initData = WebApp.initData;
             }
-            let userInvitedRoomId = '';
+            const pwaToken = typeof window !== 'undefined'
+              ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
+              : null;
+            const userSelectedRoom = get().selectedRoomId || (typeof window !== 'undefined' ? localStorage.getItem('hdase_selected_room_id') : null);
             const userDbRoom = (get().user as any)?.room_id;
             const storedRoom = typeof window !== 'undefined' && window.localStorage ? localStorage.getItem('hdase_invited_room_id') : null;
-            if (userDbRoom && userDbRoom !== 'd7c9114a-e112-426f-8f9b-13c00050279c') {
-              userInvitedRoomId = userDbRoom;
-            } else if (storedRoom && storedRoom !== 'd7c9114a-e112-426f-8f9b-13c00050279c') {
-              userInvitedRoomId = storedRoom;
-            } else {
-              userInvitedRoomId = userDbRoom || storedRoom || '';
+            let userInvitedRoomId = userSelectedRoom || '';
+            if (!userInvitedRoomId) {
+              if (userDbRoom && userDbRoom !== 'd7c9114a-e112-426f-8f9b-13c00050279c') {
+                userInvitedRoomId = userDbRoom;
+              } else if (storedRoom && storedRoom !== 'd7c9114a-e112-426f-8f9b-13c00050279c') {
+                userInvitedRoomId = storedRoom;
+              } else {
+                userInvitedRoomId = userDbRoom || storedRoom || '';
+              }
             }
             const queryParam = userInvitedRoomId ? `?invited_room_id=${encodeURIComponent(userInvitedRoomId)}` : '';
+            const roomHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+            if (initData) roomHeaders['x-telegram-init-data'] = initData;
+            if (pwaToken) {
+              roomHeaders['x-pwa-token'] = pwaToken;
+              roomHeaders['x-pwa-auth'] = pwaToken;
+            }
             const res = await fetch(`${API_URL}/player/rooms${queryParam}`, {
-              headers: {
-                'Content-Type': 'application/json',
-                'x-telegram-init-data': initData,
-              },
+              headers: roomHeaders,
             });
             if (res.ok) {
               const data = await res.json();
@@ -255,9 +324,13 @@ export const useGameStore = create<GameStore>()(
             initData = WebApp.initData;
           }
 
+          const hasManualRoom = typeof window !== 'undefined' && localStorage.getItem('hdase_manual_room_choice') === '1';
+          const manualSelectedRoom = typeof window !== 'undefined' ? localStorage.getItem('hdase_selected_room_id') : null;
           const rawInvitedRoom = typeof window !== 'undefined' ? localStorage.getItem('hdase_invited_room_id') : null;
-          // Only pass a specific agent room as invited room_id; never send generic default room to avoid overwriting user's DB room
-          const invitedRoomId = (rawInvitedRoom && rawInvitedRoom !== 'd7c9114a-e112-426f-8f9b-13c00050279c') ? rawInvitedRoom : null;
+          // Only pass a specific agent room as invited room_id if user hasn't manually picked a room
+          const invitedRoomId = (!hasManualRoom && rawInvitedRoom && rawInvitedRoom !== 'd7c9114a-e112-426f-8f9b-13c00050279c')
+            ? rawInvitedRoom
+            : null;
           const promoterRef = typeof window !== 'undefined' ? localStorage.getItem('hdase_promoter_ref') : null;
           const socialCode = typeof window !== 'undefined' ? localStorage.getItem('hdase_social_campaign') : null;
           
@@ -269,28 +342,48 @@ export const useGameStore = create<GameStore>()(
                 'Content-Type': 'application/json',
                 'x-telegram-init-data': initData,
               },
-              body: JSON.stringify({ room_id: invitedRoomId, promoter_ref: promoterRef, social_code: socialCode }),
+              body: JSON.stringify({
+                room_id: invitedRoomId,
+                promoter_ref: promoterRef,
+                social_code: socialCode,
+                preserve_manual_room: hasManualRoom,
+              }),
             });
 
             if (response.ok) {
               const data = await response.json();
-              set({ user: data.user, loading: false, isBlocked: false });
+              const resolvedSelected = (hasManualRoom && manualSelectedRoom)
+                ? manualSelectedRoom
+                : (get().selectedRoomId || data.user?.room_id || null);
+              const syncedUser = (data.user && resolvedSelected)
+                ? { ...data.user, room_id: resolvedSelected }
+                : data.user;
+              set({ user: syncedUser, selectedRoomId: resolvedSelected, loading: false, isBlocked: false });
             } else if (response.status === 403) {
               set({ loading: false, isBlocked: true, user: null });
             }
           } else {
             // Outside Telegram Mini App: check stored PWA token
-            const pwaToken = typeof window !== 'undefined' ? localStorage.getItem('hdase_pwa_token') : null;
+            const pwaToken = typeof window !== 'undefined'
+              ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
+              : null;
             if (pwaToken) {
               const response = await fetch(`${API_URL}/auth/me`, {
                 headers: {
                   'Content-Type': 'application/json',
                   'x-pwa-auth': pwaToken,
+                  'x-pwa-token': pwaToken,
                 },
               });
               if (response.ok) {
                 const data = await response.json();
-                set({ user: data.user, loading: false, isBlocked: false, isAuthModalOpen: false });
+                const resolvedSelected = (hasManualRoom && manualSelectedRoom)
+                  ? manualSelectedRoom
+                  : (get().selectedRoomId || data.user?.room_id || null);
+                const syncedUser = (data.user && resolvedSelected)
+                  ? { ...data.user, room_id: resolvedSelected }
+                  : data.user;
+                set({ user: syncedUser, selectedRoomId: resolvedSelected, loading: false, isBlocked: false, isAuthModalOpen: false });
               } else if (response.status === 403) {
                 set({ loading: false, isBlocked: true, user: null });
               } else {
@@ -442,6 +535,7 @@ export const useGameStore = create<GameStore>()(
       name: 'hdasebingo-v4',
       partialize: (state) => ({
         user: state.user,
+        selectedRoomId: state.selectedRoomId,
         language: state.language,
         isDarkMode: state.isDarkMode,
       }),

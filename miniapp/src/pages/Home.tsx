@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { t } from '../lib/translations';
-import { Gift, ArrowDownToLine, Share2, PlusCircle, Info, DoorOpen, Users, Gamepad2, RefreshCw, ChevronDown, Clapperboard, Play, X, Sparkles, Volume2, VolumeX, Headphones } from 'lucide-react';
+import { Gift, ArrowDownToLine, Share2, PlusCircle, Info, DoorOpen, Users, Gamepad2, RefreshCw, ChevronDown, Clapperboard, Play, X, Sparkles, Volume2, VolumeX, Headphones, Flame } from 'lucide-react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
@@ -30,7 +30,7 @@ const ROOM_GRADIENTS = [
 ];
 
 export default function Home() {
-  const { user, language, rooms, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
+  const { user, language, rooms, selectedRoomId: storeSelectedRoomId, selectRoom, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -148,10 +148,11 @@ export default function Home() {
     return sp.get('room') || sp.get('roomId');
   }, [location.search]);
 
-  // Read explicitly chosen room from Room Selection modal
-  const selectedRoomId = typeof window !== 'undefined' ? localStorage.getItem('hdase_selected_room_id') : null;
+  // Read explicitly chosen room from store / localStorage
+  const selectedRoomId = storeSelectedRoomId || (typeof window !== 'undefined' ? localStorage.getItem('hdase_selected_room_id') : null);
   // Read session room if user entered via a direct invite link this session
   const sessionRoomId = typeof window !== 'undefined' ? sessionStorage.getItem('hdase_session_room') : null;
+  const userDbRoomId = (user as any)?.room_id || null;
 
   const activeRoom = useMemo(() => {
     // 1. URL parameter explicitly passed in route
@@ -159,7 +160,7 @@ export default function Home() {
       const found = rooms.find(r => r.id === urlRoomId);
       if (found) return found;
     }
-    // 2. Explicitly selected room from Profile -> Room Selection
+    // 2. Explicitly selected room from Profile -> Room Selection or store
     if (selectedRoomId) {
       const found = rooms.find(r => r.id === selectedRoomId);
       if (found) return found;
@@ -169,7 +170,12 @@ export default function Home() {
       const found = rooms.find(r => r.id === sessionRoomId);
       if (found) return found;
     }
-    // 4. Default: Official HDASE BINGO room
+    // 4. User's stored room on backend
+    if (userDbRoomId) {
+      const found = rooms.find(r => r.id === userDbRoomId);
+      if (found) return found;
+    }
+    // 5. Default: Official HDASE BINGO room
     const official = rooms.find(r => r.id === HDASE_OFFICIAL_ROOM_ID || r.room_name?.trim().toUpperCase() === 'HDASE BINGO');
     if (official) return official;
 
@@ -177,10 +183,19 @@ export default function Home() {
     if (pinned) return pinned;
 
     return rooms[0] || null;
-  }, [rooms, urlRoomId, selectedRoomId, sessionRoomId]);
+  }, [rooms, urlRoomId, selectedRoomId, sessionRoomId, userDbRoomId]);
 
   const activeRoomId = activeRoom?.id || HDASE_OFFICIAL_ROOM_ID;
   const isOfficialHdase = !activeRoom || activeRoom.id === HDASE_OFFICIAL_ROOM_ID || activeRoom.room_name?.trim().toUpperCase().includes('HDASE');
+
+  const handleSwitchToOfficialHdase = async () => {
+    if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('medium');
+    const official = rooms.find(r => r.id === HDASE_OFFICIAL_ROOM_ID || r.room_name?.trim().toUpperCase().includes('HDASE'));
+    await selectRoom(official?.id || HDASE_OFFICIAL_ROOM_ID, true);
+    if (location.search) {
+      navigate('/', { replace: true });
+    }
+  };
   const activeStakes = useMemo(() => {
     if (activeRoom && Array.isArray(activeRoom.stakes) && activeRoom.stakes.length === 4) {
       return activeRoom.stakes.map(Number);
@@ -626,7 +641,34 @@ export default function Home() {
       </div>
 
       {/* HERO LIVE BINGO BANNER */}
-      <div className="px-4 shrink-0">
+      <div className="px-4 shrink-0 space-y-2">
+        {!isOfficialHdase && (
+          <button
+            type="button"
+            onClick={handleSwitchToOfficialHdase}
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-gradient-to-r from-orange-500 via-amber-500 to-orange-500 text-white shadow-[0_4px_14px_rgba(249,115,22,0.35)] border border-amber-300/60 active:scale-[0.98] transition-all cursor-pointer"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-6 h-6 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+                <Flame size={14} className="text-white fill-white/80 animate-pulse" />
+              </span>
+              <div className="text-left min-w-0">
+                <p className="text-[11px] font-black leading-tight truncate">
+                  {language === 'am' ? 'ወደ ኦፊሴላዊው HDASE BINGO ይግቡ' : 'Tap to HDASE Official Room'}
+                </p>
+                <p className="text-[9.5px] font-bold text-amber-100 leading-tight truncate">
+                  {language === 'am'
+                    ? `አሁን ያሉበት: ${activeRoom?.room_name || 'Room'} • ለመቀየር ይጫኑ`
+                    : `In ${activeRoom?.room_name || 'Room'} • Switch in 1 tap`}
+                </p>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-xl bg-white text-orange-600 text-[10px] font-black uppercase tracking-wide shrink-0 shadow-xs">
+              {language === 'am' ? 'HDASE ክፈት →' : 'Tap to HDASE →'}
+            </span>
+          </button>
+        )}
+
         <Link
           to={`/bingo/live?room=${activeRoomId}`}
           onClick={() => {

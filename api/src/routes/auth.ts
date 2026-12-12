@@ -484,7 +484,8 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
   if (existing) {
     const updatePayload: any = { username: user.username || user.first_name, first_name: user.first_name };
     const isOfficialHdase = effectiveInvitedRoomId === defaultRoomId || effectiveInvitedRoomId === 'd7c9114a-e112-426f-8f9b-13c00050279c';
-    if (effectiveInvitedRoomId && !isOfficialHdase) {
+    const preserveManualRoom = Boolean(req.body?.preserve_manual_room);
+    if (!preserveManualRoom && effectiveInvitedRoomId && !isOfficialHdase) {
       // User explicitly joined or scanned a SPECIFIC agent room (different from default)
       updatePayload.room_id = effectiveInvitedRoomId;
     } else if (!existing.room_id) {

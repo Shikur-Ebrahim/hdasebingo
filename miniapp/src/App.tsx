@@ -240,8 +240,10 @@ function App() {
     try {
       let detectedRoomId: string | null = null;
       let detectedPromoterRef: string | null = null;
+      let launchStartKey = '';
       if (typeof WebApp !== 'undefined' && WebApp.initDataUnsafe?.start_param) {
         const sp = String(WebApp.initDataUnsafe.start_param).trim();
+        launchStartKey = sp;
         if (sp.includes('ref_')) {
           const m = sp.match(/ref_([a-zA-Z0-9-]+)/);
           if (m) detectedPromoterRef = `ref_${m[1]}`;
@@ -271,6 +273,7 @@ function App() {
         let qStart = params.get('room') || params.get('startapp') || params.get('start') || params.get('tgWebAppStartParam') || params.get('ref');
         const qRef = params.get('ref') || params.get('promoter');
         const qRoom = params.get('room');
+        if (!launchStartKey) launchStartKey = qRoom || qStart || qRef || '';
         if (qRoom) {
           detectedRoomId = qRoom.replace('room_', '');
         }
@@ -283,6 +286,7 @@ function App() {
           qStart = hashParams.get('tgWebAppStartParam') || hashParams.get('room') || hashParams.get('startapp') || hashParams.get('start') || hashParams.get('ref');
           const hRef = hashParams.get('ref') || hashParams.get('promoter');
           const hRoom = hashParams.get('room');
+          if (!launchStartKey) launchStartKey = hRoom || qStart || hRef || '';
           if (hRoom) detectedRoomId = hRoom.replace('room_', '');
           if (hRef) detectedPromoterRef = hRef.startsWith('ref_') ? hRef : `ref_${hRef}`;
         }
@@ -296,25 +300,45 @@ function App() {
           }
         }
       }
-      if (detectedRoomId) {
-        sessionStorage.setItem('hdase_session_room', detectedRoomId);
-        localStorage.setItem('hdase_invited_room_id', detectedRoomId);
-        syncManifestWithRoom(detectedRoomId, detectedPromoterRef);
-      }
-      if (detectedPromoterRef) {
+
+      const lastStartKey = localStorage.getItem('hdase_last_start_param') || '';
+      const hasManualRoomChoice = localStorage.getItem('hdase_manual_room_choice') === '1';
+      const isFreshLink = Boolean(launchStartKey && launchStartKey !== lastStartKey);
+
+      if (detectedPromoterRef && (!hasManualRoomChoice || isFreshLink)) {
         localStorage.setItem('hdase_promoter_ref', detectedPromoterRef);
-        // Automatically resolve friend's room so user is automatically in friend's room
-        const apiUrl = import.meta.env.VITE_API_URL || '/api';
-        fetch(`${apiUrl}/player/resolve-invite?ref=${encodeURIComponent(detectedPromoterRef)}`)
-          .then(r => r.json())
-          .then(data => {
-            if (data?.room_id) {
-              sessionStorage.setItem('hdase_session_room', data.room_id);
-              localStorage.setItem('hdase_invited_room_id', data.room_id);
-              syncManifestWithRoom(data.room_id, detectedPromoterRef);
-            }
-          })
-          .catch(() => {});
+      }
+
+      if (!hasManualRoomChoice || isFreshLink) {
+        if (launchStartKey) {
+          localStorage.setItem('hdase_last_start_param', launchStartKey);
+        }
+        if (detectedRoomId) {
+          localStorage.removeItem('hdase_manual_room_choice');
+          localStorage.removeItem('hdase_selected_room_id');
+          useGameStore.setState({ selectedRoomId: detectedRoomId });
+          sessionStorage.setItem('hdase_session_room', detectedRoomId);
+          localStorage.setItem('hdase_invited_room_id', detectedRoomId);
+          syncManifestWithRoom(detectedRoomId, detectedPromoterRef);
+        }
+        if (detectedPromoterRef) {
+          localStorage.setItem('hdase_promoter_ref', detectedPromoterRef);
+          // Automatically resolve friend's room so user enters friend's room on first/fresh invite
+          const apiUrl = import.meta.env.VITE_API_URL || '/api';
+          fetch(`${apiUrl}/player/resolve-invite?ref=${encodeURIComponent(detectedPromoterRef)}`)
+            .then(r => r.json())
+            .then(data => {
+              if (data?.room_id) {
+                localStorage.removeItem('hdase_manual_room_choice');
+                localStorage.removeItem('hdase_selected_room_id');
+                useGameStore.setState({ selectedRoomId: data.room_id });
+                sessionStorage.setItem('hdase_session_room', data.room_id);
+                localStorage.setItem('hdase_invited_room_id', data.room_id);
+                syncManifestWithRoom(data.room_id, detectedPromoterRef);
+              }
+            })
+            .catch(() => {});
+        }
       }
     } catch {}
 
@@ -366,17 +390,21 @@ function App() {
   }, [fetchUser, fetchRooms]);
 
   useEffect(() => {
-    if (user?.room_id) {
+    const manualRoom = typeof window !== 'undefined' && localStorage.getItem('hdase_manual_room_choice') === '1'
+      ? localStorage.getItem('hdase_selected_room_id')
+      : null;
+    const effectiveRoom = manualRoom || user?.room_id;
+    if (effectiveRoom) {
       const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
-      if (user.room_id === HDASE_OFFICIAL_ROOM_ID) {
+      if (effectiveRoom === HDASE_OFFICIAL_ROOM_ID) {
         const currentSelected = typeof window !== 'undefined' ? localStorage.getItem('hdase_selected_room_id') : null;
-        if (!currentSelected) {
+        if (!currentSelected || manualRoom) {
           localStorage.setItem('hdase_invited_room_id', HDASE_OFFICIAL_ROOM_ID);
         }
       } else {
-        localStorage.setItem('hdase_invited_room_id', user.room_id);
+        localStorage.setItem('hdase_invited_room_id', effectiveRoom);
       }
-      syncManifestWithRoom(user.room_id, user.telegram_id || user.id);
+      syncManifestWithRoom(effectiveRoom, user?.telegram_id || user?.id);
     }
   }, [user?.room_id, user?.telegram_id, user?.id]);
 

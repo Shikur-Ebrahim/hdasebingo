@@ -15,7 +15,7 @@ import { triggerPWAInstall } from '../components/PWAInstallPrompt';
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 export default function Profile() {
-  const { user, isProfileOpen, setProfileOpen, isDarkMode, toggleDarkMode, language, setLanguage, logoutPwa, setAuthModalOpen, rooms, fetchRooms } = useGameStore();
+  const { user, isProfileOpen, setProfileOpen, isDarkMode, toggleDarkMode, language, setLanguage, logoutPwa, setAuthModalOpen, rooms, fetchRooms, selectedRoomId, selectRoom } = useGameStore();
   const [showLangDropdown, setShowLangDropdown] = useState(false);
   const [supportUsername, setSupportUsername] = useState('hdasebingo_admin');
   const [channelLink, setChannelLink] = useState('https://t.me/HdasebingoG');
@@ -28,7 +28,7 @@ export default function Profile() {
   const [selectingRoom, setSelectingRoom] = useState(false);
   const [roomSuccessMsg, setRoomSuccessMsg] = useState<string | null>(null);
 
-  const selectedRoomStored = typeof window !== 'undefined' ? localStorage.getItem('hdase_selected_room_id') : null;
+  const selectedRoomStored = selectedRoomId || (typeof window !== 'undefined' ? localStorage.getItem('hdase_selected_room_id') : null);
   const userRoomId = selectedRoomStored || (user as any)?.room_id || (typeof window !== 'undefined' ? localStorage.getItem('hdase_invited_room_id') : null);
   const currentRoom = rooms.find(r => r.id === userRoomId) || rooms.find(r => r.id === 'd7c9114a-e112-426f-8f9b-13c00050279c') || rooms.find(r => r.room_name?.toUpperCase().includes('HDASE')) || rooms.find(r => r.is_pinned) || rooms[0];
   const currentRoomName = currentRoom?.room_name || 'HDASE BINGO';
@@ -74,32 +74,15 @@ export default function Profile() {
     setSelectingRoom(true);
     try {
       if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('medium');
-      localStorage.setItem('hdase_selected_room_id', roomId);
-      localStorage.setItem('hdase_invited_room_id', roomId);
-      
-      const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-      const pwaToken = typeof window !== 'undefined' ? localStorage.getItem('hdase_pwa_token') : null;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (initData) headers['x-telegram-init-data'] = initData;
-      if (pwaToken) headers['x-pwa-token'] = pwaToken;
-
-      await fetch(`${API_URL}/player/room/select`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ room_id: roomId }),
-      }).catch(() => {});
-
-      if (user) {
-        useGameStore.setState({ user: { ...user, room_id: roomId } });
-      }
-      await fetchRooms();
-
+      // Immediately switch reactive room state & close modal + profile sidebar cleanly
       const selected = rooms.find(r => r.id === roomId);
-      setRoomSuccessMsg(selected?.room_name ? `Switched to ${selected.room_name}` : 'Room selected successfully');
-      setTimeout(() => {
-        setRoomSuccessMsg(null);
-        setShowRoomModal(false);
-      }, 700);
+      setRoomSuccessMsg(selected?.room_name ? `Switched to ${selected.room_name}` : 'Room selected');
+      const selectPromise = selectRoom(roomId, true);
+      setShowRoomModal(false);
+      setProfileOpen(false);
+      setRoomSuccessMsg(null);
+      navigate('/', { replace: true });
+      await selectPromise;
     } finally {
       setSelectingRoom(false);
     }

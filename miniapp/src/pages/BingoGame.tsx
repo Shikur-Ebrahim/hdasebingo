@@ -160,7 +160,7 @@ const getWinningPatternTitle = (matrix: number[][], called: number[]): string =>
 export default function BingoGame() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user, fetchUser: refreshUser, subscribeToBalance, language, rooms, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
+  const { user, fetchUser: refreshUser, subscribeToBalance, language, rooms, selectedRoomId: storeSelectedRoomId, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
 
   const urlStake = searchParams.get("stake");
   const urlRoom = searchParams.get("room");
@@ -170,15 +170,17 @@ export default function BingoGame() {
   const userRoomId = useMemo(() => {
     // 1. If room is in URL, ALWAYS respect it directly!
     if (urlRoom) return urlRoom;
-    // 2. Explicit user selection
-    const selected = typeof window !== 'undefined' ? localStorage.getItem('hdase_selected_room_id') : null;
+    // 2. Explicit user selection (store / localStorage)
+    const selected = storeSelectedRoomId || (typeof window !== 'undefined' ? localStorage.getItem('hdase_selected_room_id') : null);
     if (selected) return selected;
     // 3. Direct invite session room
     const sessionRoom = typeof window !== 'undefined' ? sessionStorage.getItem('hdase_session_room') : null;
     if (sessionRoom) return sessionRoom;
-    // 4. Default: official HDASE room
+    // 4. User DB room
+    if ((user as any)?.room_id) return (user as any).room_id;
+    // 5. Default: official HDASE room
     return HDASE_OFFICIAL_ROOM_ID;
-  }, [urlRoom]);
+  }, [urlRoom, storeSelectedRoomId, (user as any)?.room_id]);
 
   const defaultHdaseRoom = rooms.find(r => r.id === HDASE_OFFICIAL_ROOM_ID) || rooms.find(r => r.room_name?.toUpperCase().includes('HDASE')) || rooms.find(r => r.is_pinned) || rooms[0];
   const effectiveRoomId = userRoomId || defaultHdaseRoom?.id || HDASE_OFFICIAL_ROOM_ID;
