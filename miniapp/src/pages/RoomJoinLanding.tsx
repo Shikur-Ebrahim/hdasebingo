@@ -96,6 +96,13 @@ export default function RoomJoinLanding() {
         detectedRef = hp.get('ref') || hp.get('inviter') || '';
       }
     }
+    const smParam = searchParams.get('sm') || searchParams.get('campaign');
+    if (smParam) {
+      const cleanSm = smParam.replace(/^sm_/, '').trim();
+      if (/^\d+$/.test(cleanSm)) {
+        localStorage.setItem('hdase_social_campaign', cleanSm);
+      }
+    }
     if (detectedRef) {
       if (detectedRef.startsWith('ref_')) detectedRef = detectedRef.replace('ref_', '');
       localStorage.setItem('hdase_promoter_ref', detectedRef);

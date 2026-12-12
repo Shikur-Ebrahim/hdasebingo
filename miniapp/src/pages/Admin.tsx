@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useGameStore } from '../store/gameStore';
-import { Users, UserCog, ArrowDownToLine, ArrowUpFromLine, Landmark, CreditCard, Gamepad2, Settings2, Radio, Building2, Video, Megaphone, BadgeDollarSign, Percent, ShieldCheck, QrCode, Sparkles, Coins, Bot, Flame, Gift } from 'lucide-react';
+import { Users, UserCog, ArrowDownToLine, ArrowUpFromLine, Landmark, CreditCard, Gamepad2, Settings2, Radio, Building2, Video, Megaphone, BadgeDollarSign, Percent, ShieldCheck, QrCode, Sparkles, Coins, Bot, Flame, Gift, Share2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
@@ -116,6 +116,7 @@ export default function Admin() {
     { id: 'settings', title: 'Settings', icon: Settings2, color: 'text-slate-600', bg: 'bg-slate-100', show: isAdmin || perms.settings },
     { id: 'support_videos', title: 'Support Videos', icon: Video, color: 'text-violet-600', bg: 'bg-violet-100', show: isAdmin },
     { id: 'hdase_qr', title: 'HDASE QR Code', icon: QrCode, color: 'text-amber-600', bg: 'bg-amber-100', show: isAdmin },
+    { id: 'social_media', title: 'Social Media', icon: Share2, color: 'text-sky-600', bg: 'bg-sky-100', show: isAdmin },
   ].filter(m => m.show);
 
   return (
@@ -285,6 +286,7 @@ export default function Admin() {
             system_pro: '/admin/system-pro',
             hdase_bingo: '/admin/hdase-bingo',
             loyalty_rewards: '/admin/loyalty-rewards',
+            social_media: '/admin/social-media',
           };
           if (routeMap[mod.id]) {
             return (

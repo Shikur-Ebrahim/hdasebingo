@@ -22,6 +22,7 @@ import { agentWithdrawRouter, adminAgentWithdrawRouter } from './routes/agentWit
 import channelProofsRouter from './routes/channelProofs';
 import systemPlayersRouter from './routes/systemPlayers';
 import inviterRouter from './routes/inviter';
+import socialMediaRouter from './routes/socialMedia';
 import { systemPlayerService } from './services/systemPlayerService';
 import { supabase } from './services/supabase';
 
@@ -115,6 +116,7 @@ app.use('/api/admin/agent-withdrawals', adminAgentWithdrawRouter);
 app.use('/api/channel-proofs', channelProofsRouter);
 app.use('/api/system-proofs', channelProofsRouter);
 app.use('/api/inviter', inviterRouter);
+app.use('/api/admin/social-media', socialMediaRouter);
 
 app.listen(PORT, () => {
   console.log(`🚀 API running on port ${PORT}`);

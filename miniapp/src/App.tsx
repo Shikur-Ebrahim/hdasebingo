@@ -175,6 +175,7 @@ import AdminBroadcast from './pages/AdminBroadcast';
 import AdminAgents from './pages/AdminAgents';
 import AdminPromoters from './pages/AdminPromoters';
 import AdminSupportVideos from './pages/AdminSupportVideos';
+import AdminSocialMedia from './pages/AdminSocialMedia';
 import SupportVideos from './pages/SupportVideos';
 import Agent from './pages/Agent';
 import Promoter from './pages/Promoter';
@@ -245,11 +246,17 @@ function App() {
           const m = sp.match(/ref_([a-zA-Z0-9-]+)/);
           if (m) detectedPromoterRef = `ref_${m[1]}`;
         }
+        if (/^\d+$/.test(sp)) {
+          localStorage.setItem('hdase_social_campaign', sp);
+        } else if (sp.includes('sm_')) {
+          const smM = sp.match(/sm_(\d+)/);
+          if (smM) localStorage.setItem('hdase_social_campaign', smM[1]);
+        }
         if (sp.includes('room_')) {
           const m = sp.match(/room_([a-zA-Z0-9-]+)/);
           if (m) detectedRoomId = m[1];
         }
-        if (!detectedRoomId && !detectedPromoterRef) {
+        if (!detectedRoomId && !detectedPromoterRef && !/^\d+$/.test(sp) && !sp.includes('sm_')) {
           if (sp.startsWith('room_')) {
             detectedRoomId = sp.replace('room_', '');
           } else if (sp.startsWith('ref_')) {
@@ -567,6 +574,7 @@ function App() {
           <Route path="/admin/system-pro" element={<AdminSystemPro />} />
           <Route path="/admin/hdase-bingo" element={<AdminHdaseBingo />} />
           <Route path="/admin/loyalty-rewards" element={<AdminLoyaltyRewards />} />
+          <Route path="/admin/social-media" element={<AdminSocialMedia />} />
           <Route path="/help-videos" element={<SupportVideos />} />
           <Route path="/worker" element={<Worker />} />
           <Route path="/agent" element={<Agent />} />

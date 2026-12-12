@@ -3,7 +3,30 @@ import { User } from '../types';
 
 const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
 
-export async function upsertUser(telegramId: string, username: string, firstName: string, inviterId?: string, explicitRoomId?: string): Promise<User> {
+export async function upsertUser(
+  telegramId: string,
+  username: string,
+  firstName: string,
+  inviterId?: string,
+  explicitRoomId?: string,
+  socialCampaignCode?: number
+): Promise<User> {
+  // Increment social campaign click count best-effort if a campaign code was supplied
+  if (socialCampaignCode && socialCampaignCode > 0) {
+    try {
+      const { data: camp } = await supabase
+        .from('social_media_campaigns')
+        .select('id, clicks_count')
+        .eq('code', socialCampaignCode)
+        .maybeSingle();
+      if (camp) {
+        await supabase
+          .from('social_media_campaigns')
+          .update({ clicks_count: Number(camp.clicks_count || 0) + 1 })
+          .eq('id', camp.id);
+      }
+    } catch {}
+  }
   // Resolve inviter UUID if inviterId was provided (could be telegram_id or UUID)
   let resolvedInviterUuid: string | null = null;
   let resolvedRoomId: string | undefined = explicitRoomId;
@@ -52,6 +75,10 @@ export async function upsertUser(telegramId: string, username: string, firstName
       updatePayload.inviter_id = resolvedInviterUuid;
     }
 
+    if (!existing.social_campaign_code && socialCampaignCode && socialCampaignCode > 0) {
+      updatePayload.social_campaign_code = socialCampaignCode;
+    }
+
     const { data, error } = await supabase
       .from('users')
       .update(updatePayload)
@@ -59,6 +86,7 @@ export async function upsertUser(telegramId: string, username: string, firstName
       .select().single();
     if (error) {
       delete updatePayload.room_id;
+      delete updatePayload.social_campaign_code;
       const fb = await supabase.from('users').update(updatePayload).eq('telegram_id', telegramId).select().single();
       if (fb.error) throw fb.error;
       return fb.data as User;
@@ -79,6 +107,9 @@ export async function upsertUser(telegramId: string, username: string, firstName
       // If invited to a room, use that room; otherwise default to official HDASE BINGO room!
       room_id: resolvedRoomId || HDASE_OFFICIAL_ROOM_ID,
     };
+    if (socialCampaignCode && socialCampaignCode > 0) {
+      insertPayload.social_campaign_code = socialCampaignCode;
+    }
 
     const { data, error } = await supabase
       .from('users')
@@ -86,6 +117,7 @@ export async function upsertUser(telegramId: string, username: string, firstName
       .select().single();
     if (error) {
       delete insertPayload.room_id;
+      delete insertPayload.social_campaign_code;
       const fb = await supabase.from('users').insert(insertPayload).select().single();
       if (fb.error) throw fb.error;
       return fb.data as User;

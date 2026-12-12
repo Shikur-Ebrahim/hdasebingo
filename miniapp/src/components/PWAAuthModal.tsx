@@ -143,6 +143,7 @@ export function PWAAuthModal() {
     try {
       const invitedRoom = typeof window !== 'undefined' ? localStorage.getItem('hdase_invited_room_id') : null;
       const promoterRef = typeof window !== 'undefined' ? localStorage.getItem('hdase_promoter_ref') : null;
+      const socialCode = typeof window !== 'undefined' ? localStorage.getItem('hdase_social_campaign') : null;
       const res = await fetch(`${API_URL}/auth/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -152,6 +153,7 @@ export function PWAAuthModal() {
           password,
           room_id: invitedRoom || selectedRoomId || undefined,
           promoter_ref: promoterRef || undefined,
+          social_code: socialCode || undefined,
         }),
       });
 

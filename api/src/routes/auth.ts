@@ -43,7 +43,7 @@ router.get('/me', validateTelegramAuth, async (req: AuthRequest, res) => {
 // ── POST /api/auth/register — PWA & Web Visitor Registration ──────────────────
 router.post('/register', async (req, res) => {
   try {
-    const { first_name, phone_number, password, room_id, promoter_ref } = req.body || {};
+    const { first_name, phone_number, password, room_id, promoter_ref, social_code } = req.body || {};
 
     // 1. Validate full name
     const safeName = (first_name || '').toString().trim();
@@ -174,12 +174,23 @@ router.post('/register', async (req, res) => {
     };
     if (effectiveRoomId) insertPayload.room_id = effectiveRoomId;
     if (resolvedInviterUuid) insertPayload.inviter_id = resolvedInviterUuid;
+    const parsedSocialCode = parseInt(String(social_code || '').replace(/^sm_/, ''), 10);
+    if (!isNaN(parsedSocialCode) && parsedSocialCode > 0 && parsedSocialCode < 1000000) {
+      insertPayload.social_campaign_code = parsedSocialCode;
+    }
 
-    const { data: newUser, error: insertErr } = await supabase
+    let { data: newUser, error: insertErr } = await supabase
       .from('users')
       .insert(insertPayload)
       .select()
       .single();
+
+    if (insertErr && insertErr.message?.includes('social_campaign_code')) {
+      delete insertPayload.social_campaign_code;
+      const fb = await supabase.from('users').insert(insertPayload).select().single();
+      newUser = fb.data;
+      insertErr = fb.error;
+    }
 
     if (insertErr) {
       res.status(500).json({ error: insertErr.message });
@@ -395,9 +406,22 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
   const startParam = typeof req.body?.start_param === 'string' ? req.body.start_param.trim() : '';
   let explicitRoomId: string | null = null;
   let rawPromoterRef: string | null = req.body?.promoter_ref || null;
+  let socialCampaignCode: number | null = null;
 
-  // Extract both ref and room from startParam if present (e.g. ref_123_room_456 or room_456)
+  const bodySocial = parseInt(String(req.body?.social_code || '').replace(/^sm_/, ''), 10);
+  if (!isNaN(bodySocial) && bodySocial > 0 && bodySocial < 1000000) {
+    socialCampaignCode = bodySocial;
+  }
+
+  // Extract ref, social campaign (sm_1 or numeric 1), and room from startParam
   if (startParam) {
+    if (/^\d+$/.test(startParam)) {
+      const code = parseInt(startParam, 10);
+      if (code > 0 && code < 1000000) socialCampaignCode = code;
+    } else if (/sm_(\d+)/.test(startParam)) {
+      const m = startParam.match(/sm_(\d+)/);
+      if (m) socialCampaignCode = parseInt(m[1], 10);
+    }
     if (startParam.includes('ref_')) {
       const m = startParam.match(/ref_([a-zA-Z0-9-]+)/);
       if (m && !rawPromoterRef) rawPromoterRef = m[1];
@@ -405,7 +429,7 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
     if (startParam.includes('room_')) {
       const m = startParam.match(/room_([a-zA-Z0-9-]+)/);
       if (m) explicitRoomId = m[1];
-    } else if (!explicitRoomId && !startParam.includes('ref_')) {
+    } else if (!explicitRoomId && !startParam.includes('ref_') && !startParam.includes('sm_') && !/^\d+$/.test(startParam)) {
       explicitRoomId = startParam;
     }
   }
@@ -471,6 +495,10 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
     if (!existing.inviter_id && resolvedInviterUuid) {
       updatePayload.inviter_id = resolvedInviterUuid;
     }
+    // Only set social_campaign_code if not already set (first-time attribution)
+    if (!existing.social_campaign_code && socialCampaignCode) {
+      updatePayload.social_campaign_code = socialCampaignCode;
+    }
     const { data, error } = await supabase
       .from('users')
       .update(updatePayload)
@@ -503,6 +531,9 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
     if (resolvedInviterUuid) {
       insertPayload.inviter_id = resolvedInviterUuid; // Store promoter UUID!
     }
+    if (socialCampaignCode) {
+      insertPayload.social_campaign_code = socialCampaignCode;
+    }
     const { data, error } = await supabase
       .from('users')
       .insert(insertPayload)
@@ -510,6 +541,7 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
     if (error) {
       delete insertPayload.room_id;
       delete insertPayload.inviter_id;
+      delete insertPayload.social_campaign_code;
       const fallback = await supabase.from('users').insert(insertPayload).select().single();
       if (fallback.error) { res.status(500).json({ error: fallback.error.message }); return; }
       res.json({ user: fallback.data });

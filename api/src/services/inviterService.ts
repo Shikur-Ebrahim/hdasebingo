@@ -297,5 +297,41 @@ export async function recordInviterWagersForFinishedGame(
   const entries = Object.entries(totalsByUser);
   if (entries.length === 0) return;
 
-  await Promise.allSettled(entries.map(([tgId, amt]) => recordInviterWager(tgId, amt)));
+  await Promise.allSettled(
+    entries.map(async ([tgId, amt]) => {
+      await Promise.allSettled([
+        recordInviterWager(tgId, amt),
+        (async () => {
+          try {
+            const { data: uRow, error: uErr } = await supabase
+              .from('users')
+              .select('id, total_games, total_wagered')
+              .eq('telegram_id', tgId)
+              .maybeSingle();
+            if (!uErr && uRow) {
+              await supabase
+                .from('users')
+                .update({
+                  total_games: Number(uRow.total_games || 0) + 1,
+                  total_wagered: Number((Number(uRow.total_wagered || 0) + amt).toFixed(2)),
+                })
+                .eq('id', uRow.id);
+            } else if (uErr && uErr.message?.includes('total_wagered')) {
+              const { data: fbRow } = await supabase
+                .from('users')
+                .select('id, total_games')
+                .eq('telegram_id', tgId)
+                .maybeSingle();
+              if (fbRow) {
+                await supabase
+                  .from('users')
+                  .update({ total_games: Number(fbRow.total_games || 0) + 1 })
+                  .eq('id', fbRow.id);
+              }
+            }
+          } catch {}
+        })(),
+      ]);
+    })
+  );
 }

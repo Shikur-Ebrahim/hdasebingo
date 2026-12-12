@@ -259,6 +259,7 @@ export const useGameStore = create<GameStore>()(
           // Only pass a specific agent room as invited room_id; never send generic default room to avoid overwriting user's DB room
           const invitedRoomId = (rawInvitedRoom && rawInvitedRoom !== 'd7c9114a-e112-426f-8f9b-13c00050279c') ? rawInvitedRoom : null;
           const promoterRef = typeof window !== 'undefined' ? localStorage.getItem('hdase_promoter_ref') : null;
+          const socialCode = typeof window !== 'undefined' ? localStorage.getItem('hdase_social_campaign') : null;
           
           // Silently fetch real data in background
           if (initData) {
@@ -268,7 +269,7 @@ export const useGameStore = create<GameStore>()(
                 'Content-Type': 'application/json',
                 'x-telegram-init-data': initData,
               },
-              body: JSON.stringify({ room_id: invitedRoomId, promoter_ref: promoterRef }),
+              body: JSON.stringify({ room_id: invitedRoomId, promoter_ref: promoterRef, social_code: socialCode }),
             });
 
             if (response.ok) {

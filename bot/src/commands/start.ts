@@ -19,9 +19,10 @@ function escapeHtml(str: string): string {
 export async function startCommand(ctx: Context) {
   const user = ctx.from!;
   
-  // Extract inviter ID or room ID from start payload (e.g., /start ref_12345 or /start room_UUID or /start qr)
+  // Extract inviter ID, room ID, or social media campaign code (/start 1, /start sm_1, /start ref_..., /start room_...)
   let inviterId: string | undefined = undefined;
   let roomId: string | undefined = undefined;
+  let socialCampaignCode: number | undefined = undefined;
   let isFromQr = false;
   if (ctx.message?.text) {
     const parts = ctx.message.text.split(' ');
@@ -30,6 +31,13 @@ export async function startCommand(ctx: Context) {
       if (payload === 'qr' || payload === 'start' || payload === 'play') {
         isFromQr = true;
       } else {
+        if (/^\d+$/.test(payload)) {
+          const parsedCode = parseInt(payload, 10);
+          if (parsedCode > 0 && parsedCode < 1000000) socialCampaignCode = parsedCode;
+        } else if (payload.includes('sm_')) {
+          const m = payload.match(/sm_(\d+)/);
+          if (m) socialCampaignCode = parseInt(m[1], 10);
+        }
         if (payload.includes('ref_')) {
           const m = payload.match(/ref_([a-zA-Z0-9-]+)/);
           if (m) inviterId = m[1];
@@ -44,7 +52,7 @@ export async function startCommand(ctx: Context) {
 
   let userRecord: any = null;
   try {
-    userRecord = await upsertUser(user.id.toString(), user.username || user.first_name, user.first_name, inviterId, roomId);
+    userRecord = await upsertUser(user.id.toString(), user.username || user.first_name, user.first_name, inviterId, roomId, socialCampaignCode);
   } catch (e: any) {
     if (e.message === 'ACCOUNT_INACTIVE') {
       await ctx.reply('❌ Your account has been deactivated by the admin. You can no longer use this bot.');
