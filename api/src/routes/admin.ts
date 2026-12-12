@@ -186,20 +186,46 @@ router.get('/pending-counts', async (_req, res) => {
 
 // ─── DEPOSIT VERIFICATION ─────────────────────────────────────────────────────
 
-// Helper: compute ISO cutoff date for admin time filters
-function getTimeFilterCutoffIso(time?: string): string | null {
-  if (!time || time === 'all') return null;
-  const daysMap: Record<string, number> = {
-    today: 1,
-    week: 7,
-    month: 30,
-    '3months': 90,
-    '6months': 180,
-    year: 365,
-  };
-  const days = daysMap[time];
-  if (!days) return null;
-  return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+const EAT_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+/**
+ * Compute UTC ISO boundaries aligned to 00:00:00.000 Ethiopian Time (EAT / UTC+3)
+ * so "Today" and multi-day admin filters reset at midnight EAT instead of rolling 24h windows.
+ */
+export function getTimeFilterRangeIso(
+  time?: string,
+  nowMs: number = Date.now()
+): { from: string | null; to: string | null } {
+  if (!time || time === 'all') return { from: null, to: null };
+
+  const eatNow = new Date(nowMs + EAT_OFFSET_MS);
+  const y = eatNow.getUTCFullYear();
+  const m = eatNow.getUTCMonth();
+  const d = eatNow.getUTCDate();
+
+  const eatMidnightUtcIso = (year: number, month: number, day: number) =>
+    new Date(Date.UTC(year, month, day, 0, 0, 0, 0) - EAT_OFFSET_MS).toISOString();
+
+  switch (time) {
+    case 'today':
+      return { from: eatMidnightUtcIso(y, m, d), to: null };
+    case 'yesterday':
+      return { from: eatMidnightUtcIso(y, m, d - 1), to: eatMidnightUtcIso(y, m, d) };
+    case 'week':
+      return { from: eatMidnightUtcIso(y, m, d - 7), to: null };
+    case 'month':
+      return { from: eatMidnightUtcIso(y, m - 1, d), to: null };
+    case '3months':
+    case '3month':
+      return { from: eatMidnightUtcIso(y, m - 3, d), to: null };
+    case '6months':
+    case '6month':
+      return { from: eatMidnightUtcIso(y, m - 6, d), to: null };
+    case 'year':
+      return { from: eatMidnightUtcIso(y - 1, m, d), to: null };
+    default:
+      return { from: null, to: null };
+  }
 }
 
 // Helper: find matching telegram_ids in users table for fast search
@@ -241,7 +267,7 @@ router.get('/deposits', async (req, res) => {
     const from = (pageNum - 1) * limitNum;
     const to = from + limitNum - 1;
 
-    const cutoffIso = getTimeFilterCutoffIso(time);
+    const timeRange = getTimeFilterRangeIso(time);
     const matchedTids = search ? await findMatchingUserTelegramIds(search) : [];
     const cleanSearch = search.replace(/[,()]/g, '').trim();
 
@@ -253,8 +279,11 @@ router.get('/deposits', async (req, res) => {
       if (status && status !== 'all') {
         q = q.eq('status', status);
       }
-      if (cutoffIso) {
-        q = q.gte('created_at', cutoffIso);
+      if (timeRange.from) {
+        q = q.gte('created_at', timeRange.from);
+      }
+      if (timeRange.to) {
+        q = q.lt('created_at', timeRange.to);
       }
       if (cleanSearch) {
         const orParts: string[] = [
@@ -1029,7 +1058,7 @@ router.get('/withdrawals', async (req, res) => {
     const from = (pageNum - 1) * limitNum;
     const to = from + limitNum - 1;
 
-    const cutoffIso = getTimeFilterCutoffIso(time);
+    const timeRange = getTimeFilterRangeIso(time);
     const matchedTids = search ? await findMatchingUserTelegramIds(search) : [];
     const cleanSearch = search.replace(/[,()]/g, '').trim();
 
@@ -1040,8 +1069,11 @@ router.get('/withdrawals', async (req, res) => {
     if (isPaginated && status && status !== 'all') {
       wQuery = wQuery.eq('status', status);
     }
-    if (cutoffIso) {
-      wQuery = wQuery.gte('created_at', cutoffIso);
+    if (timeRange.from) {
+      wQuery = wQuery.gte('created_at', timeRange.from);
+    }
+    if (timeRange.to) {
+      wQuery = wQuery.lt('created_at', timeRange.to);
     }
     if (cleanSearch) {
       const orParts: string[] = [
@@ -1683,69 +1715,30 @@ router.post('/purge-finished-games', validateTelegramAuth, requireAdmin, async (
 
 // GET /admin/bingo-report — advanced report with time filters
 router.get('/bingo-report', validateTelegramAuth, requireAdmin, async (req, res) => {
-  const period = req.query.period as string || 'today';
-  
-  let startDate = new Date();
-  startDate.setHours(0,0,0,0); // Start of today
-
-  let endDate = new Date();
-  endDate.setHours(23,59,59,999); // End of today
-
-  const now = new Date();
-
-  switch(period) {
-    case 'yesterday':
-      startDate.setDate(startDate.getDate() - 1);
-      endDate.setDate(endDate.getDate() - 1);
-      break;
-    case 'week':
-      startDate.setDate(now.getDate() - 7);
-      endDate = now;
-      break;
-    case 'month':
-      startDate.setMonth(now.getMonth() - 1);
-      endDate = now;
-      break;
-    case '3month':
-      startDate.setMonth(now.getMonth() - 3);
-      endDate = now;
-      break;
-    case '6month':
-      startDate.setMonth(now.getMonth() - 6);
-      endDate = now;
-      break;
-    case 'year':
-      startDate.setFullYear(now.getFullYear() - 1);
-      endDate = now;
-      break;
-    case 'all':
-      startDate = new Date(0); // 1970
-      endDate = now;
-      break;
-    case 'today':
-    default:
-      // already set
-      break;
-  }
+  const period = (req.query.period as string) || 'today';
+  const timeRange = getTimeFilterRangeIso(period);
 
   // Fetch games
-  const { data: games, error } = await supabase
+  let gamesQuery = supabase
     .from('bingo_games')
-    .select('id, stake, status, winner_prize, winner_first_name, winner_cartela, created_at, finished_at')
-    .gte('created_at', startDate.toISOString())
-    .lte('created_at', endDate.toISOString())
-    .order('created_at', { ascending: false });
+    .select('id, stake, status, winner_prize, winner_first_name, winner_cartela, created_at, finished_at');
+  if (timeRange.from) gamesQuery = gamesQuery.gte('created_at', timeRange.from);
+  if (timeRange.to) gamesQuery = gamesQuery.lt('created_at', timeRange.to);
+
+  const { data: games, error } = await gamesQuery.order('created_at', { ascending: false });
 
   if (error) {
     return res.status(500).json({ error: error.message });
   }
 
   // Fetch all players in date range to calculate collected stakes accurately
-  const { data: players } = await supabase
+  let playersQuery = supabase
     .from('bingo_players')
-    .select('game_id')
-    .gte('created_at', startDate.toISOString())
-    .lte('created_at', endDate.toISOString());
+    .select('game_id');
+  if (timeRange.from) playersQuery = playersQuery.gte('created_at', timeRange.from);
+  if (timeRange.to) playersQuery = playersQuery.lt('created_at', timeRange.to);
+
+  const { data: players } = await playersQuery;
 
   const playerCounts: Record<string, number> = {};
   (players || []).forEach(p => {

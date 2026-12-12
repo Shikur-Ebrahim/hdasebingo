@@ -39,6 +39,7 @@ const typeBadgeColors: Record<string, string> = {
 const timeFilters = [
   { id: 'all', label: 'All Time' },
   { id: 'today', label: 'Today' },
+  { id: 'yesterday', label: 'Yesterday' },
   { id: 'week', label: 'This Week' },
   { id: 'month', label: 'This Month' },
   { id: '3months', label: '3 Months' },
