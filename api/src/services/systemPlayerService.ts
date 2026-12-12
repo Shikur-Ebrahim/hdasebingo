@@ -974,8 +974,8 @@ export class SystemPlayerService {
 
     if (chosenBots.length === 0) return;
 
-    // Find available seats (1 to 300)
-    const maxSeat = Math.min(300, cfg.max_players || 300);
+    // Find available seats across the full configured cartela range (1 to cfg.max_players)
+    const maxSeat = Math.max(10, Number(cfg.max_players || 300));
     const availableSeats: number[] = [];
     for (let s = 1; s <= maxSeat; s++) {
       if (!takenSeats.has(s)) {
