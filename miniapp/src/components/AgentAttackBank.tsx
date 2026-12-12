@@ -162,8 +162,10 @@ const haptic = (style: 'light' | 'medium' | 'heavy' = 'light') => {
 
 export default function AgentAttackBank({ onClose }: Props) {
   const { user } = useGameStore();
-  const isPromoter = (user?.role || '').toLowerCase() === 'promoter';
-  const roleTitle = isPromoter ? 'Promoter' : 'Agent';
+  const userRole = (user?.role || '').toLowerCase();
+  const isPromoter = userRole === 'promoter';
+  const isInviter = userRole === 'inviter';
+  const roleTitle = isPromoter ? 'Promoter' : isInviter ? 'Inviter' : 'Agent';
 
   const [step, setStep] = useState<Step>('loading');
   const [banks, setBanks] = useState<BankItem[]>(VERIFIED_BANKS);

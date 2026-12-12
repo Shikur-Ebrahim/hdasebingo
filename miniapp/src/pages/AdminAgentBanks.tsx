@@ -416,16 +416,19 @@ export default function AdminAgentBanks() {
                         {(() => {
                           const userRole = (acc.users?.role || '').toLowerCase();
                           const isPromoter = userRole === 'promoter';
-                          const roleTitle = isPromoter ? 'PROMOTER' : 'AGENT';
+                          const isInviter = userRole === 'inviter';
+                          const roleTitle = isPromoter ? 'PROMOTER' : isInviter ? 'INVITER' : 'AGENT';
                           return (
                             <>
                               <div className="flex items-center space-x-1.5">
                                 <p className="text-sm font-black text-slate-900 leading-tight">
-                                  {acc.users?.first_name || (isPromoter ? 'Promoter' : 'Agent')}
+                                  {acc.users?.first_name || (isPromoter ? 'Promoter' : isInviter ? 'Inviter' : 'Agent')}
                                 </p>
                                 <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-md border ${
                                   isPromoter
                                     ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                    : isInviter
+                                    ? 'bg-teal-50 text-teal-700 border-teal-200'
                                     : 'bg-amber-50 text-amber-700 border-amber-200'
                                 }`}>
                                   {roleTitle}

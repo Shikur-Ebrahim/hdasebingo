@@ -217,6 +217,10 @@ export default function Profile() {
   const row = "w-full flex items-center px-2 py-[7px] hover:bg-slate-50 dark:hover:bg-slate-800 rounded-lg transition-colors active:bg-slate-100 text-left";
   const icon = (color: string) => `w-6 h-6 rounded-full ${color} flex items-center justify-center mr-2 shrink-0`;
 
+  if (user?.role === 'inviter') {
+    return null;
+  }
+
   return (
     <>
       {/* OVERLAY */}

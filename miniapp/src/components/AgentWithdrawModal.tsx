@@ -81,9 +81,19 @@ interface AgentWithdrawalRecord {
 
 type Step = 'loading' | 'no_bank' | 'amount' | 'pin' | 'done' | 'history';
 
+interface UserFeeSettings {
+  is_enabled: boolean;
+  tier1_max_amount: number;
+  tier1_fee_percent: number;
+  tier2_max_amount: number;
+  tier2_fee_percent: number;
+  tier3_fee_percent: number;
+}
+
 interface Props {
   onClose: () => void;
   onOpenAttackBank: () => void;
+  initialStep?: 'amount' | 'history';
 }
 
 const haptic = (style: 'light' | 'medium' | 'heavy' = 'light') => {
@@ -98,12 +108,14 @@ const formatAmt = (num: number | string | undefined | null): string => {
   return val.toLocaleString('en-US');
 };
 
-export default function AgentWithdrawModal({ onClose, onOpenAttackBank }: Props) {
+export default function AgentWithdrawModal({ onClose, onOpenAttackBank, initialStep }: Props) {
   const { user, fetchUser } = useGameStore();
-  const isPromoter = (user?.role || '').toLowerCase() === 'promoter';
-  const roleTitle = isPromoter ? 'Promoter' : 'Agent';
+  const userRole = (user?.role || '').toLowerCase();
+  const isPromoter = userRole === 'promoter';
+  const isInviter = userRole === 'inviter';
+  const roleTitle = isPromoter ? 'Promoter' : isInviter ? 'Inviter' : 'Agent';
 
-  const [step, setStep] = useState<Step>('loading');
+  const [step, setStep] = useState<Step>(initialStep === 'history' ? 'history' : 'loading');
   const [savedBank, setSavedBank] = useState<SavedBank | null>(null);
   const [banks, setBanks] = useState<BankItem[]>(VERIFIED_BANKS);
   const [showAccountNumber, setShowAccountNumber] = useState(false);
@@ -114,12 +126,38 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank }: Props)
   const [history, setHistory] = useState<AgentWithdrawalRecord[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [successRecord, setSuccessRecord] = useState<AgentWithdrawalRecord | null>(null);
+  const [feeMode, setFeeMode] = useState<'agency' | 'user'>(isInviter ? 'user' : 'agency');
   const [feeSettings, setFeeSettings] = useState<AgencyFeeSettings>(DEFAULT_AGENCY_FEE);
+  const [userFeeSettings, setUserFeeSettings] = useState<UserFeeSettings>({
+    is_enabled: true,
+    tier1_max_amount: 2000,
+    tier1_fee_percent: 3,
+    tier2_max_amount: 10000,
+    tier2_fee_percent: 2,
+    tier3_fee_percent: 1,
+  });
 
   const mainBalance = Number(user?.main_balance || 0);
 
   const calculateFee = (amtNum: number) => {
-    if (!feeSettings.is_enabled || amtNum <= 0) {
+    if (amtNum <= 0) {
+      return { feePercent: 0, feeAmount: 0, netAmount: amtNum };
+    }
+    if (feeMode === 'user') {
+      if (!userFeeSettings.is_enabled) {
+        return { feePercent: 0, feeAmount: 0, netAmount: amtNum };
+      }
+      let pct = Number(userFeeSettings.tier3_fee_percent || 0);
+      if (amtNum <= userFeeSettings.tier1_max_amount) {
+        pct = Number(userFeeSettings.tier1_fee_percent || 0);
+      } else if (amtNum <= userFeeSettings.tier2_max_amount) {
+        pct = Number(userFeeSettings.tier2_fee_percent || 0);
+      }
+      const feeAmount = Math.round(((amtNum * pct) / 100) * 100) / 100;
+      const netAmount = Math.max(0, Math.round((amtNum - feeAmount) * 100) / 100);
+      return { feePercent: pct, feeAmount, netAmount };
+    }
+    if (!feeSettings.is_enabled) {
       return { feePercent: 0, feeAmount: 0, netAmount: amtNum };
     }
     let pct = 0;
@@ -152,12 +190,18 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank }: Props)
         const res = await fetch(`${API}/agent-bank/saved`, { headers });
         const data = await res.json();
 
-        // Fetch live agency fee settings
+        // Fetch live withdrawal fee settings (agency tiers for Agent/Promoter, user tiers for Inviter)
         fetch(`${API}/agent-withdraw/fee-settings`, { headers })
           .then(r => r.ok ? r.json() : null)
           .then(d => {
             if (isMounted && d?.settings) {
-              setFeeSettings(d.settings);
+              if (d.fee_mode === 'user') {
+                setFeeMode('user');
+                setUserFeeSettings(d.settings);
+              } else {
+                setFeeMode('agency');
+                setFeeSettings(d.settings);
+              }
             }
           })
           .catch(() => {});
@@ -188,6 +232,11 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank }: Props)
         if (isMounted) {
           if (data && data.id) {
             setSavedBank(data);
+          }
+          if (initialStep === 'history') {
+            setStep('history');
+            loadHistory();
+          } else if (data && data.id) {
             setStep('amount');
           } else {
             setStep('no_bank');
@@ -542,7 +591,7 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank }: Props)
                     <div className="flex justify-between items-center">
                       <span className="text-purple-800 font-bold text-[11px] flex items-center gap-1.5">
                         <Coins size={13} className="text-purple-600" />
-                        Server Fee ({currentFee.feePercent}%):
+                        {feeMode === 'user' ? 'Withdrawal Fee' : 'Server Fee'} ({currentFee.feePercent}%):
                       </span>
                       <span className="font-black text-rose-600">
                         {currentFee.feeAmount > 0 ? `-${formatAmt(currentFee.feeAmount)} ETB` : '0 ETB (0%)'}

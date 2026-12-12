@@ -181,10 +181,10 @@ export default function AdminAgentWithdrawals() {
             </Link>
             <div>
               <h1 className="text-base font-black text-slate-900 leading-tight">
-                Agent & Promoter Withdrawals
+                Agent, Promoter & Inviter Withdrawals
               </h1>
               <p className="text-[10px] font-bold text-slate-400">
-                Official Agent & Promoter commission payouts
+                Official Agent, Promoter & Inviter payouts
               </p>
             </div>
           </div>
@@ -244,7 +244,8 @@ export default function AdminAgentWithdrawals() {
               const isRejected = w.status === 'rejected';
               const userRole = (w.users?.role || '').toLowerCase();
               const isPromoter = userRole === 'promoter';
-              const roleTitle = isPromoter ? 'PROMOTER' : 'AGENT';
+              const isInviter = userRole === 'inviter';
+              const roleTitle = isPromoter ? 'PROMOTER' : isInviter ? 'INVITER' : 'AGENT';
 
               return (
                 <div
@@ -257,18 +258,22 @@ export default function AdminAgentWithdrawals() {
                       <div className={`w-10 h-10 rounded-2xl ${
                         isPromoter
                           ? 'bg-gradient-to-tr from-purple-500 to-indigo-500'
+                          : isInviter
+                          ? 'bg-gradient-to-tr from-teal-500 to-emerald-500'
                           : 'bg-gradient-to-tr from-amber-500 to-orange-500'
                       } text-white flex items-center justify-center font-black text-sm shadow-xs`}>
-                        {(w.users?.first_name || (isPromoter ? 'P' : 'A')).charAt(0).toUpperCase()}
+                        {(w.users?.first_name || (isPromoter ? 'P' : isInviter ? 'I' : 'A')).charAt(0).toUpperCase()}
                       </div>
                       <div>
                         <div className="flex items-center space-x-1.5">
                           <p className="text-sm font-black text-slate-900 leading-tight">
-                            {w.users?.first_name || (isPromoter ? 'Promoter' : 'Agent')}
+                            {w.users?.first_name || (isPromoter ? 'Promoter' : isInviter ? 'Inviter' : 'Agent')}
                           </p>
                           <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-md border ${
                             isPromoter
                               ? 'bg-purple-50 text-purple-700 border-purple-200'
+                              : isInviter
+                              ? 'bg-teal-50 text-teal-700 border-teal-200'
                               : 'bg-amber-50 text-amber-700 border-amber-200'
                           }`}>
                             {roleTitle}

@@ -27,8 +27,8 @@ const requireAgent = async (
     .select('role')
     .eq('telegram_id', telegramId)
     .single();
-  if (!data || (data.role !== 'agent' && data.role !== 'promoter')) {
-    res.status(403).json({ error: 'Agent or Promoter access only.' });
+  if (!data || (data.role !== 'agent' && data.role !== 'promoter' && data.role !== 'inviter')) {
+    res.status(403).json({ error: 'Agent, Promoter, or Inviter access only.' });
     return;
   }
   next();

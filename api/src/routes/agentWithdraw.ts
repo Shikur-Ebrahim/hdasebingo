@@ -17,6 +17,7 @@ import crypto from 'crypto';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
 import { getAgencyWithdrawalFeeSettings, calculateAgencyWithdrawalFee } from '../services/agencyWithdrawalFee';
+import { getWithdrawalFeeSettings, calculateWithdrawalFee } from '../services/withdrawalFee';
 
 // ── Agent Router ──
 export const agentWithdrawRouter = Router();
@@ -32,7 +33,7 @@ const hashPin = (pin: string, salt: string): string =>
 const verifyPin = (inputPin: string, storedHash: string, storedSalt: string): boolean =>
   hashPin(inputPin, storedSalt) === storedHash;
 
-// Middleware: Require Agent or Promoter
+// Middleware: Require Agent, Promoter, or Inviter
 const requireAgent = async (
   req: AuthRequest,
   res: Response,
@@ -44,8 +45,8 @@ const requireAgent = async (
     .select('role')
     .eq('telegram_id', telegramId)
     .single();
-  if (!data || (data.role !== 'agent' && data.role !== 'promoter')) {
-    res.status(403).json({ error: 'Agent or Promoter access only.' });
+  if (!data || (data.role !== 'agent' && data.role !== 'promoter' && data.role !== 'inviter')) {
+    res.status(403).json({ error: 'Agent, Promoter, or Inviter access only.' });
     return;
   }
   next();
@@ -73,10 +74,23 @@ const requireAdmin = async (
 // ─────────────────────────────────────────────
 // AGENT: GET /api/agent-withdraw/fee-settings
 // ─────────────────────────────────────────────
-agentWithdrawRouter.get('/fee-settings', requireAgent, async (_req: AuthRequest, res: Response) => {
+agentWithdrawRouter.get('/fee-settings', requireAgent, async (req: AuthRequest, res: Response) => {
   try {
+    const telegramId = req.telegramUser!.id.toString();
+    const { data: user } = await supabase
+      .from('users')
+      .select('role')
+      .eq('telegram_id', telegramId)
+      .maybeSingle();
+
+    if ((user?.role || '').toLowerCase() === 'inviter') {
+      const userFee = await getWithdrawalFeeSettings();
+      res.json({ ok: true, fee_mode: 'user', settings: userFee });
+      return;
+    }
+
     const settings = await getAgencyWithdrawalFeeSettings();
-    res.json({ ok: true, settings });
+    res.json({ ok: true, fee_mode: 'agency', settings });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -132,9 +146,13 @@ agentWithdrawRouter.post('/request', requireAgent, async (req: AuthRequest, res:
     return;
   }
 
-  // Calculate Server Fee for agency / promoter
-  const feeSettings = await getAgencyWithdrawalFeeSettings();
-  const feeCalc = calculateAgencyWithdrawalFee(numAmount, feeSettings);
+  // Calculate fee based on role:
+  // - Inviters pay standard User Withdrawal Fee rules
+  // - Agents & Promoters pay Agency Withdrawal Fee rules
+  const userRole = (user.role || '').toLowerCase();
+  const feeCalc = userRole === 'inviter'
+    ? calculateWithdrawalFee(numAmount, 'inviter', await getWithdrawalFeeSettings())
+    : calculateAgencyWithdrawalFee(numAmount, await getAgencyWithdrawalFeeSettings());
 
   // 5. Atomically deduct balance
   const currentBal = Number(user.main_balance);
@@ -199,7 +217,7 @@ agentWithdrawRouter.post('/request', requireAgent, async (req: AuthRequest, res:
     const botToken = process.env.BOT_TOKEN;
     if (botToken && admins && admins.length > 0) {
       const userRole = (user.role || '').toLowerCase();
-      const roleTitle = userRole === 'promoter' ? 'Promoter' : 'Agent';
+      const roleTitle = userRole === 'promoter' ? 'Promoter' : userRole === 'inviter' ? 'Inviter' : 'Agent';
       const safeAgentName = (user.username ? `@${user.username}` : user.first_name || roleTitle).replace(/[_*[\]]/g, '\\$&');
       const safeBank = bankAccount.bank_name.replace(/[_*[\]]/g, '\\$&');
       const safeHolder = bankAccount.account_holder_name.replace(/[_*[\]]/g, '\\$&');
@@ -290,31 +308,46 @@ agentWithdrawRouter.get('/history', requireAgent, async (req: AuthRequest, res: 
 adminAgentWithdrawRouter.get('/list', requireAdmin, async (req: AuthRequest, res: Response) => {
   const status = (req.query.status as string) || 'all';
 
-  let query = supabase
-    .from('agent_withdrawals')
-    .select(`
-      id, telegram_id, bank_name, account_holder_name, account_number,
-      amount, status, admin_note, created_at, processed_at,
-      users!agent_withdrawals_telegram_id_fkey(first_name, username, role, main_balance)
-    `)
-    .order('created_at', { ascending: false })
-    .limit(100);
+  const buildQuery = (withFeeCols: boolean) => {
+    let q = supabase
+      .from('agent_withdrawals')
+      .select(
+        withFeeCols
+          ? `id, telegram_id, bank_name, account_holder_name, account_number,
+             amount, fee_percent, fee_amount, net_amount, status, admin_note, created_at, processed_at,
+             users!agent_withdrawals_telegram_id_fkey(first_name, username, role, main_balance)`
+          : `id, telegram_id, bank_name, account_holder_name, account_number,
+             amount, status, admin_note, created_at, processed_at,
+             users!agent_withdrawals_telegram_id_fkey(first_name, username, role, main_balance)`
+      )
+      .order('created_at', { ascending: false })
+      .limit(100);
+    if (status !== 'all') q = q.eq('status', status);
+    return q;
+  };
 
-  if (status !== 'all') {
-    query = query.eq('status', status);
+  let { data, error } = await buildQuery(true);
+  if (error && (error.message?.includes('fee_') || error.message?.includes('net_amount'))) {
+    const fb = await buildQuery(false);
+    data = fb.data;
+    error = fb.error;
   }
-
-  const { data, error } = await query;
   if (error) { res.status(500).json({ error: error.message }); return; }
 
-  const feeSettings = await getAgencyWithdrawalFeeSettings();
+  const [agencyFeeSettings, userFeeSettings] = await Promise.all([
+    getAgencyWithdrawalFeeSettings(),
+    getWithdrawalFeeSettings(),
+  ]);
   const enriched = (data || []).map((w: any) => {
     let fee_percent = w.fee_percent;
     let fee_amount = w.fee_amount;
     let net_amount = w.net_amount;
 
     if (fee_percent === undefined || fee_percent === null || net_amount === undefined || net_amount === null) {
-      const calc = calculateAgencyWithdrawalFee(w.amount, feeSettings);
+      const wRole = (w.users?.role || '').toLowerCase();
+      const calc = wRole === 'inviter'
+        ? calculateWithdrawalFee(w.amount, 'inviter', userFeeSettings)
+        : calculateAgencyWithdrawalFee(w.amount, agencyFeeSettings);
       fee_percent = calc.fee_percent;
       fee_amount = calc.fee_amount;
       net_amount = calc.net_amount;
@@ -351,11 +384,20 @@ adminAgentWithdrawRouter.post('/approve', requireAdmin, async (req: AuthRequest,
   const { id } = req.body;
   if (!id) { res.status(400).json({ error: 'id required' }); return; }
 
-  const { data: record } = await supabase
+  let { data: record, error: recErr } = await supabase
     .from('agent_withdrawals')
-    .select('id, status, amount, bank_name, telegram_id')
+    .select('id, status, amount, fee_percent, fee_amount, net_amount, bank_name, telegram_id')
     .eq('id', id)
     .single();
+
+  if (recErr && (recErr.message?.includes('fee_') || recErr.message?.includes('net_amount'))) {
+    const fb = await supabase
+      .from('agent_withdrawals')
+      .select('id, status, amount, bank_name, telegram_id')
+      .eq('id', id)
+      .single();
+    record = fb.data as any;
+  }
 
   if (!record) { res.status(404).json({ error: 'Withdrawal not found.' }); return; }
   if (record.status !== 'pending') {
@@ -373,7 +415,7 @@ adminAgentWithdrawRouter.post('/approve', requireAdmin, async (req: AuthRequest,
 
   if (error) { res.status(500).json({ error: error.message }); return; }
 
-  // Notify agent / promoter
+  // Notify agent / promoter / inviter
   try {
     const { data: recipientUser } = await supabase
       .from('users')
@@ -381,11 +423,23 @@ adminAgentWithdrawRouter.post('/approve', requireAdmin, async (req: AuthRequest,
       .eq('telegram_id', record.telegram_id)
       .maybeSingle();
 
-    const isPromoter = (recipientUser?.role || '').toLowerCase() === 'promoter';
-    const roleTitle = isPromoter ? 'Promoter' : 'Agent';
+    const rRole = (recipientUser?.role || '').toLowerCase();
+    const isPromoter = rRole === 'promoter';
+    const isInviter = rRole === 'inviter';
+    const roleTitle = isPromoter ? 'Promoter' : isInviter ? 'Inviter' : 'Agent';
 
-    const feeSettings = await getAgencyWithdrawalFeeSettings();
-    const feeCalc = calculateAgencyWithdrawalFee(record.amount, feeSettings);
+    let feeCalc: { fee_percent: number; fee_amount: number; net_amount: number };
+    if (record.fee_percent !== undefined && record.fee_percent !== null && record.net_amount !== undefined && record.net_amount !== null) {
+      feeCalc = {
+        fee_percent: Number(record.fee_percent) || 0,
+        fee_amount: Number(record.fee_amount) || 0,
+        net_amount: Number(record.net_amount) || Number(record.amount),
+      };
+    } else if (isInviter) {
+      feeCalc = calculateWithdrawalFee(record.amount, 'inviter', await getWithdrawalFeeSettings());
+    } else {
+      feeCalc = calculateAgencyWithdrawalFee(record.amount, await getAgencyWithdrawalFeeSettings());
+    }
 
     const botToken = process.env.BOT_TOKEN;
     if (botToken && record.telegram_id) {
@@ -438,8 +492,8 @@ adminAgentWithdrawRouter.post('/reject', requireAdmin, async (req: AuthRequest, 
     .eq('telegram_id', record.telegram_id)
     .single();
 
-  const isPromoter = (agentUser?.role || '').toLowerCase() === 'promoter';
-  const roleTitle = isPromoter ? 'Promoter' : 'Agent';
+  const rRole = (agentUser?.role || '').toLowerCase();
+  const roleTitle = rRole === 'promoter' ? 'Promoter' : rRole === 'inviter' ? 'Inviter' : 'Agent';
 
   if (agentUser) {
     const refundedBalance = Number(agentUser.main_balance || 0) + Number(record.amount);

@@ -22,12 +22,17 @@ import {
   Link2,
   Send,
   Coins,
-  Building2,
+  Landmark,
+  Globe,
 } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
+import AgentAttackBank from '../components/AgentAttackBank';
+import AgentWithdrawModal from '../components/AgentWithdrawModal';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
+
+type InviterLang = 'en' | 'am';
 
 interface CommissionRecord {
   id: string;
@@ -84,22 +89,131 @@ interface InviterDashboardResponse {
   };
   commissions: CommissionRecord[];
   invited_users: InvitedUserRecord[];
-  recent_withdrawals: Array<{
-    id: string;
-    amount: number;
-    net_amount?: number;
-    status: string;
-    created_at: string;
-    withdrawal_methods?: { type?: string };
-  }>;
 }
 
-function fmtEtb(val: number | undefined | null): string {
+const INVITER_I18N = {
+  en: {
+    badge: 'INVITER',
+    perDepositSuffix: 'Per Deposit',
+    loading: 'Loading Inviter Portal...',
+    mainBalance: 'Withdrawable Main Balance',
+    withdraw: 'Withdraw',
+    bank: 'Bank',
+    history: 'History',
+    pendingPlay: 'Pending (85% Play)',
+    totalReleased: 'Total Unlocked',
+    totalInvited: 'Total Invited',
+    activeDepositors: (n: number) => `${n} depositor${n === 1 ? '' : 's'}`,
+    totalDeposits: 'Total Deposits',
+    depositedByInvitees: 'Invitee deposits',
+    unlocked: (r: number) => `Unlocked (${r}%)`,
+    paidToMain: (n: number) => `${n} paid to Main`,
+    pendingUnlock: 'Pending Unlock',
+    awaitingPlay: (n: number) => `${n} awaiting 85% play`,
+    ruleTitle: (r: number) => `${r}% Per Deposit Rule:`,
+    ruleBody: (r: number) =>
+      `Every deposit from players invited with your link earns ${r}% into your Main Balance once they play at least 85% of that deposit in cartelas.`,
+    tabCommissions: 'Commissions',
+    tabInvited: (n: number) => `Invited (${n})`,
+    tabLink: 'Invite Link',
+    filterAll: (n: number) => `All (${n})`,
+    filterUnlocked: (n: number) => `Unlocked ✓ (${n})`,
+    filterPending: (n: number) => `Pending ⏳ (${n})`,
+    noCommTitle: 'No deposit commissions yet',
+    noCommDesc: (r: number) =>
+      `Share your link from the Invite Link tab to earn ${r}% on every deposit!`,
+    depositLabel: 'Deposit',
+    rewardLabel: (r: number) => `${r}% reward`,
+    cartelaPlay: 'Cartela Play',
+    unlockedAt: 'Unlocked to Main Balance',
+    needsMorePlay: (amt: string) => `Needs ${amt} ETB more play to unlock`,
+    searchPlaceholder: 'Search by name, @username, or ID...',
+    noUsersMatch: 'No matching invited players',
+    noUsersYet: 'No invited players yet',
+    depositsLabel: 'Deposits',
+    pendingWord: 'pending',
+    playedWord: 'Played',
+    botLinkTitle: 'Telegram Bot Invite Link',
+    botLinkDesc: (r: number) =>
+      `Players starting the bot from this link earn you ${r}% on every deposit (unlocked after 85% cartela play).`,
+    copyBotLink: 'Copy Bot Link',
+    copied: 'Copied!',
+    shareTelegram: 'Share in Telegram',
+    webLinkTitle: 'Direct Web / App Link',
+    copyWebLink: 'Copy Web Link',
+    webCopied: 'Web Link Copied!',
+    qrTitle: 'Your Inviter QR Code',
+    qrDesc: 'Players scanning this QR code start HDASE BINGO linked directly to your account.',
+  },
+  am: {
+    badge: 'ጋባዥ',
+    perDepositSuffix: 'በእያንዳንዱ ዲፖዚት',
+    loading: 'የጋባዥ ገጽ በመጫን ላይ...',
+    mainBalance: 'ሊወጣ የሚችል ዋና ሂሳብ',
+    withdraw: 'ገንዘብ አውጣ',
+    bank: 'ባንክ',
+    history: 'ታሪክ',
+    pendingPlay: 'በመጠባበቅ (85% ጨዋታ)',
+    totalReleased: 'ጠቅላላ የተለቀቀ',
+    totalInvited: 'ጠቅላላ የተጋበዙ',
+    activeDepositors: (n: number) => `${n} ገንዘብ ያስገቡ`,
+    totalDeposits: 'ጠቅላላ ዲፖዚት',
+    depositedByInvitees: 'በተጋበዙ የገባ',
+    unlocked: (r: number) => `የተለቀቀ (${r}%)`,
+    paidToMain: (n: number) => `${n} ወደ ዋና ሂሳብ`,
+    pendingUnlock: 'ለመለቀቅ የሚጠብቅ',
+    awaitingPlay: (n: number) => `${n} 85% ጨዋታ የሚጠብቅ`,
+    ruleTitle: (r: number) => `የ${r}% ኮሚሽን መመሪያ:`,
+    ruleBody: (r: number) =>
+      `በእርስዎ ሊንክ የገባ ተጫዋች ገንዘብ አስገብቶ ቢያንስ 85% ካርቴላ ሲጫወት ${r}% ኮሚሽን ወደ ዋና ሂሳብዎ በቀጥታ ይገባል።`,
+    tabCommissions: 'ኮሚሽኖች',
+    tabInvited: (n: number) => `ተጋባዦች (${n})`,
+    tabLink: 'መጋበዣ ሊንክ',
+    filterAll: (n: number) => `ሁሉም (${n})`,
+    filterUnlocked: (n: number) => `የተለቀቀ ✓ (${n})`,
+    filterPending: (n: number) => `በመጠባበቅ ⏳ (${n})`,
+    noCommTitle: 'እስካሁን ምንም ኮሚሽን የለም',
+    noCommDesc: (r: number) =>
+      `ከእያንዳንዱ ዲፖዚት ${r}% ለማግኘት ከመጋበዣ ሊንክ ክፍል ሊንክዎን ያጋሩ!`,
+    depositLabel: 'ዲፖዚት',
+    rewardLabel: (r: number) => `${r}% ሽልማት`,
+    cartelaPlay: 'የካርቴላ ጨዋታ',
+    unlockedAt: 'ወደ ዋና ሂሳብ ተለቋል',
+    needsMorePlay: (amt: string) => `ለመለቀቅ ${amt} ብር ተጨማሪ ጨዋታ ይቀራል`,
+    searchPlaceholder: 'በስም፣ @username ወይም ID ይፈልጉ...',
+    noUsersMatch: 'የሚዛመድ ተጋባዥ አልተገኘም',
+    noUsersYet: 'እስካሁን የተጋበዘ ተጫዋች የለም',
+    depositsLabel: 'ዲፖዚት',
+    pendingWord: 'በመጠባበቅ',
+    playedWord: 'የተጫወተው',
+    botLinkTitle: 'የቴሌግራም ቦት መጋበዣ ሊንክ',
+    botLinkDesc: (r: number) =>
+      `በዚህ ሊንክ ቦቱን የጀመረ ተጫዋች ገንዘብ ሲያስገባና 85% ሲጫወት ከእያንዳንዱ ዲፖዚት ${r}% ያገኛሉ።`,
+    copyBotLink: 'ሊንክ ቅዳ',
+    copied: 'ተቀድቷል!',
+    shareTelegram: 'በቴሌግራም አጋራ',
+    webLinkTitle: 'የዌብ / አፕ መጋበዣ ሊንክ',
+    copyWebLink: 'የዌብ ሊንክ ቅዳ',
+    webCopied: 'የዌብ ሊንክ ተቀድቷል!',
+    qrTitle: 'የእርስዎ የጋባዥ QR ኮድ',
+    qrDesc: 'ይህን QR ኮድ የቃኙ ተጫዋቾች በቀጥታ በእርስዎ ስም ይመዘገባሉ።',
+  },
+} as const;
+
+/**
+ * Compact monetary formatter:
+ * 1,000 -> 1k | 1,500 -> 1.5k | 1,000,000 -> 1M | 1,000,000,000 -> 1B
+ */
+export function formatCompactEtb(val: number | undefined | null): string {
   const num = Number(val || 0);
-  return num.toLocaleString('en-US', {
-    minimumFractionDigits: num % 1 === 0 ? 0 : 2,
-    maximumFractionDigits: 2,
-  });
+  if (!Number.isFinite(num)) return '0';
+  const abs = Math.abs(num);
+  const trim = (n: number) => parseFloat(n.toFixed(2)).toString();
+
+  if (abs >= 1_000_000_000) return `${trim(num / 1_000_000_000)}B`;
+  if (abs >= 1_000_000) return `${trim(num / 1_000_000)}M`;
+  if (abs >= 1_000) return `${trim(num / 1_000)}k`;
+  return num % 1 === 0 ? String(num) : trim(num);
 }
 
 function fmtDate(iso?: string | null): string {
@@ -129,8 +243,12 @@ function getAuthHeaders(): Record<string, string> {
 }
 
 export default function Inviter() {
-  const { user, fetchUser } = useGameStore();
+  const { user, fetchUser, setProfileOpen } = useGameStore();
   const navigate = useNavigate();
+
+  // Default strictly to English ('en'); user can switch seamlessly to Amharic ('am')
+  const [lang, setLang] = useState<InviterLang>('en');
+  const txt = INVITER_I18N[lang];
 
   const [data, setData] = useState<InviterDashboardResponse | null>(() => {
     try {
@@ -147,6 +265,10 @@ export default function Inviter() {
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedBot, setCopiedBot] = useState(false);
   const [copiedWeb, setCopiedWeb] = useState(false);
+
+  // Dedicated Agent/Promoter/Inviter Bank + Withdrawal modals
+  const [showAttackBank, setShowAttackBank] = useState(false);
+  const [withdrawModalStep, setWithdrawModalStep] = useState<'amount' | 'history' | null>(null);
 
   const loadDashboard = useCallback(async (isSilent = false) => {
     if (!isSilent && !data) setLoading(true);
@@ -169,8 +291,9 @@ export default function Inviter() {
   }, []);
 
   useEffect(() => {
+    setProfileOpen(false);
     loadDashboard();
-  }, [loadDashboard]);
+  }, [loadDashboard, setProfileOpen]);
 
   // Role guard: only 'inviter' (or 'admin' previewing) may stay on /inviter
   if (user && user.role !== 'inviter' && user.role !== 'admin') {
@@ -232,7 +355,10 @@ export default function Inviter() {
   };
 
   const handleTelegramShare = () => {
-    const shareText = `🎉 Join Official HDASE BINGO & win live every round!`;
+    const shareText =
+      lang === 'am'
+        ? `🎉 ህዳሴ ቢንጎን ይቀላቀሉና በየዙሩ ይሸለሙ!`
+        : `🎉 Join Official HDASE BINGO & win live every round!`;
     const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(botInviteLink)}&text=${encodeURIComponent(shareText)}`;
     if (typeof WebApp !== 'undefined' && WebApp.openTelegramLink) {
       WebApp.openTelegramLink(shareUrl);
@@ -250,248 +376,264 @@ export default function Inviter() {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 space-y-3">
         <div className="w-10 h-10 border-4 border-teal-500 border-t-transparent rounded-full animate-spin" />
-        <p className="text-xs font-black text-slate-500 uppercase tracking-wider">Loading Inviter Portal...</p>
+        <p className="text-xs font-black text-slate-500 uppercase tracking-wider">{txt.loading}</p>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-10">
-      {/* ─── TOP HEADER ─── */}
-      <div className="bg-gradient-to-br from-slate-900 via-teal-950 to-emerald-950 text-white px-4 pt-5 pb-6 rounded-b-3xl shadow-lg">
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-teal-400 to-emerald-500 flex items-center justify-center font-black text-lg text-slate-950 shadow-md shrink-0">
+    <div className="min-h-screen bg-slate-50 pb-8 max-w-md mx-auto">
+      {/* ─── TOP HEADER (Mobile-first compact) ─── */}
+      <div className="bg-gradient-to-br from-slate-900 via-teal-950 to-emerald-950 text-white px-3.5 pt-4 pb-5 rounded-b-3xl shadow-lg">
+        <div className="flex items-center justify-between gap-2 mb-3.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-teal-400 to-emerald-500 flex items-center justify-center font-black text-base text-slate-950 shadow-md shrink-0">
               {(user?.first_name || data?.inviter?.first_name || 'I').charAt(0).toUpperCase()}
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <h1 className="font-black text-base tracking-tight truncate">
+              <div className="flex items-center gap-1.5">
+                <h1 className="font-black text-sm tracking-tight truncate">
                   {user?.first_name || data?.inviter?.first_name || 'Inviter'}
                 </h1>
-                <span className="px-2 py-0.5 rounded-full bg-teal-400/20 border border-teal-300/30 text-teal-200 text-[9px] font-black uppercase tracking-wider">
-                  Inviter
+                <span className="px-1.5 py-0.5 rounded-full bg-teal-400/20 border border-teal-300/30 text-teal-200 text-[9px] font-black uppercase tracking-wider shrink-0">
+                  {txt.badge}
                 </span>
               </div>
-              <div className="flex items-center gap-2 mt-0.5 text-[11px] text-teal-200/80 font-semibold">
-                <span className="flex items-center gap-1">
-                  <Sparkles size={11} className="text-amber-300" />
-                  {commissionRate}% Per Deposit
-                </span>
-                <span>•</span>
-                <span className="flex items-center gap-1 truncate">
-                  <Building2 size={11} className="text-emerald-300" />
-                  Official HDASE Room
-                </span>
+              <div className="flex items-center gap-1 mt-0.5 text-[11px] font-bold text-amber-300 whitespace-nowrap">
+                <Sparkles size={11} className="text-amber-300 shrink-0" />
+                <span>{commissionRate}% {txt.perDepositSuffix}</span>
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {/* EN / AM Language Toggle (Default EN) */}
+            <button
+              type="button"
+              onClick={() => setLang(l => (l === 'en' ? 'am' : 'en'))}
+              className="h-8 px-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 flex items-center gap-1 text-[10px] font-black text-white active:scale-95 transition-all cursor-pointer"
+              title="Switch Language"
+            >
+              <Globe size={12} className="text-teal-300" />
+              <span>{lang === 'en' ? 'EN' : 'አማ'}</span>
+            </button>
             <button
               type="button"
               onClick={handleRefreshAll}
-              className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-all active:scale-95 cursor-pointer"
+              className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-all active:scale-95 cursor-pointer"
               title="Refresh"
             >
-              <RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />
+              <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
             </button>
             <button
               type="button"
               onClick={() => navigate('/support')}
-              className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-all active:scale-95 cursor-pointer"
+              className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-all active:scale-95 cursor-pointer"
               title="Support"
             >
-              <Headphones size={16} />
+              <Headphones size={14} />
             </button>
           </div>
         </div>
 
-        {/* ─── MAIN BALANCE & WITHDRAW CARD ─── */}
-        <div className="bg-white/10 backdrop-blur-md border border-white/15 rounded-2xl p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-teal-200/80 flex items-center gap-1">
-                <Wallet size={11} />
-                Withdrawable Main Balance
+        {/* ─── MAIN BALANCE & DEDICATED WITHDRAWAL CARD ─── */}
+        <div className="bg-white/10 backdrop-blur-md border border-white/15 rounded-2xl p-3.5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[9.5px] font-bold uppercase tracking-wider text-teal-200/80 flex items-center gap-1">
+                <Wallet size={10} />
+                <span>{txt.mainBalance}</span>
               </p>
-              <p className="text-3xl font-black tracking-tight text-white mt-0.5">
-                {fmtEtb(mainBalance)} <span className="text-sm font-bold text-teal-300">ETB</span>
+              <p className="text-2xl font-black tracking-tight text-white mt-0.5 truncate">
+                {formatCompactEtb(mainBalance)} <span className="text-xs font-bold text-teal-300">ETB</span>
               </p>
             </div>
-            <div className="flex items-center gap-1.5">
+
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => navigate('/withdraw-history')}
-                className="px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
+                onClick={() => setShowAttackBank(true)}
+                className="px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-[10.5px] font-bold flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
               >
-                <History size={13} />
-                <span>History</span>
+                <Landmark size={12} />
+                <span>{txt.bank}</span>
               </button>
               <button
                 type="button"
-                onClick={() => navigate('/withdraw')}
-                className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer"
+                onClick={() => setWithdrawModalStep('history')}
+                className="px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-[10.5px] font-bold flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
               >
-                <ArrowUpFromLine size={14} />
-                <span>Withdraw</span>
+                <History size={12} />
+                <span>{txt.history}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setWithdrawModalStep('amount')}
+                className="px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 text-[11px] font-black flex items-center gap-1 shadow-md active:scale-95 transition-all cursor-pointer"
+              >
+                <ArrowUpFromLine size={13} />
+                <span>{txt.withdraw}</span>
               </button>
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/10">
-            <div className="bg-black/20 rounded-xl px-3 py-2">
-              <p className="text-[9.5px] font-bold text-amber-200/80 uppercase">Pending Unlock (85% Play)</p>
-              <p className="text-sm font-black text-amber-300">{fmtEtb(stats.total_pending_commission)} ETB</p>
+            <div className="bg-black/20 rounded-xl px-2.5 py-1.5">
+              <p className="text-[9px] font-bold text-amber-200/80 uppercase">{txt.pendingPlay}</p>
+              <p className="text-xs font-black text-amber-300 mt-0.5">
+                {formatCompactEtb(stats.total_pending_commission)} ETB
+              </p>
             </div>
-            <div className="bg-black/20 rounded-xl px-3 py-2">
-              <p className="text-[9.5px] font-bold text-emerald-200/80 uppercase">Total Released Earned</p>
-              <p className="text-sm font-black text-emerald-300">{fmtEtb(stats.total_released_commission)} ETB</p>
+            <div className="bg-black/20 rounded-xl px-2.5 py-1.5">
+              <p className="text-[9px] font-bold text-emerald-200/80 uppercase">{txt.totalReleased}</p>
+              <p className="text-xs font-black text-emerald-300 mt-0.5">
+                {formatCompactEtb(stats.total_released_commission)} ETB
+              </p>
             </div>
           </div>
         </div>
       </div>
 
       {/* ─── MAIN CONTENT ─── */}
-      <div className="px-4 -mt-3 space-y-4">
+      <div className="px-3.5 -mt-2.5 space-y-3">
         {/* 4 KPI Summary Cards */}
-        <div className="grid grid-cols-2 gap-2.5">
-          <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-xs">
+        <div className="grid grid-cols-2 gap-2">
+          <div className="bg-white rounded-2xl p-3 border border-slate-200/80 shadow-xs">
             <div className="flex items-center justify-between mb-1">
-              <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Total Invited</span>
-              <div className="w-7 h-7 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-                <Users size={14} />
+              <span className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider">{txt.totalInvited}</span>
+              <div className="w-6 h-6 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                <Users size={13} />
               </div>
             </div>
-            <p className="text-2xl font-black text-slate-800">{stats.total_invited}</p>
-            <p className="text-[10px] font-semibold text-slate-400 mt-0.5">
-              {stats.deposited_invited_count} active depositor{stats.deposited_invited_count === 1 ? '' : 's'}
+            <p className="text-xl font-black text-slate-800">{formatCompactEtb(stats.total_invited)}</p>
+            <p className="text-[9.5px] font-semibold text-slate-400 mt-0.5">
+              {txt.activeDepositors(stats.deposited_invited_count)}
             </p>
           </div>
 
-          <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-xs">
+          <div className="bg-white rounded-2xl p-3 border border-slate-200/80 shadow-xs">
             <div className="flex items-center justify-between mb-1">
-              <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Total Deposits</span>
-              <div className="w-7 h-7 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-                <TrendingUp size={14} />
+              <span className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider">{txt.totalDeposits}</span>
+              <div className="w-6 h-6 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
+                <TrendingUp size={13} />
               </div>
             </div>
-            <p className="text-2xl font-black text-slate-800">{fmtEtb(stats.total_invitee_deposits)}</p>
-            <p className="text-[10px] font-semibold text-slate-400 mt-0.5">ETB deposited by invitees</p>
+            <p className="text-xl font-black text-slate-800">
+              {formatCompactEtb(stats.total_invitee_deposits)} <span className="text-[10px] font-bold text-slate-400">ETB</span>
+            </p>
+            <p className="text-[9.5px] font-semibold text-slate-400 mt-0.5">{txt.depositedByInvitees}</p>
           </div>
 
-          <div className="bg-white rounded-2xl p-3.5 border border-emerald-200/80 shadow-xs">
+          <div className="bg-white rounded-2xl p-3 border border-emerald-200/80 shadow-xs">
             <div className="flex items-center justify-between mb-1">
-              <span className="text-[10px] font-black text-emerald-600 uppercase tracking-wider">Unlocked ({commissionRate}%)</span>
-              <div className="w-7 h-7 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-                <Coins size={14} />
+              <span className="text-[9.5px] font-black text-emerald-600 uppercase tracking-wider">
+                {txt.unlocked(commissionRate)}
+              </span>
+              <div className="w-6 h-6 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                <Coins size={13} />
               </div>
             </div>
-            <p className="text-2xl font-black text-emerald-700">{fmtEtb(stats.total_released_commission)}</p>
-            <p className="text-[10px] font-semibold text-emerald-600/80 mt-0.5">
-              {stats.released_count} deposit{stats.released_count === 1 ? '' : 's'} paid to Main
+            <p className="text-xl font-black text-emerald-700">
+              {formatCompactEtb(stats.total_released_commission)} <span className="text-[10px] font-bold text-emerald-500">ETB</span>
+            </p>
+            <p className="text-[9.5px] font-semibold text-emerald-600/80 mt-0.5">
+              {txt.paidToMain(stats.released_count)}
             </p>
           </div>
 
-          <div className="bg-white rounded-2xl p-3.5 border border-amber-200/80 shadow-xs">
+          <div className="bg-white rounded-2xl p-3 border border-amber-200/80 shadow-xs">
             <div className="flex items-center justify-between mb-1">
-              <span className="text-[10px] font-black text-amber-600 uppercase tracking-wider">Pending Unlock</span>
-              <div className="w-7 h-7 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-                <Clock size={14} />
+              <span className="text-[9.5px] font-black text-amber-600 uppercase tracking-wider">{txt.pendingUnlock}</span>
+              <div className="w-6 h-6 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
+                <Clock size={13} />
               </div>
             </div>
-            <p className="text-2xl font-black text-amber-700">{fmtEtb(stats.total_pending_commission)}</p>
-            <p className="text-[10px] font-semibold text-amber-600/80 mt-0.5">
-              {stats.pending_count} awaiting 85% cartela play
+            <p className="text-xl font-black text-amber-700">
+              {formatCompactEtb(stats.total_pending_commission)} <span className="text-[10px] font-bold text-amber-500">ETB</span>
+            </p>
+            <p className="text-[9.5px] font-semibold text-amber-600/80 mt-0.5">
+              {txt.awaitingPlay(stats.pending_count)}
             </p>
           </div>
         </div>
 
         {/* Playthrough Rule Banner */}
-        <div className="p-3 rounded-2xl bg-teal-50 border border-teal-200/80 flex items-start gap-2.5 text-[11px] text-teal-950">
-          <ShieldCheck size={16} className="text-teal-600 shrink-0 mt-0.5" />
+        <div className="p-2.5 rounded-2xl bg-teal-50 border border-teal-200/80 flex items-start gap-2 text-[10.5px] text-teal-950">
+          <ShieldCheck size={15} className="text-teal-600 shrink-0 mt-0.5" />
           <p className="leading-relaxed font-medium">
-            <b>{commissionRate}% Per Deposit Rule:</b> Users joining from your link open the <b>Official HDASE BINGO Room</b>. When an invited player deposits and plays at least <b>85%</b> of that deposit amount in cartelas, your <b>{commissionRate}% commission</b> unlocks automatically into your <b>Main Balance</b> for withdrawal.
+            <b>{txt.ruleTitle(commissionRate)}</b> {txt.ruleBody(commissionRate)}
           </p>
         </div>
 
         {/* ─── TAB NAVIGATION ─── */}
-        <div className="bg-white p-1.5 rounded-2xl border border-slate-200 grid grid-cols-3 gap-1 shadow-2xs">
+        <div className="bg-white p-1 rounded-2xl border border-slate-200 grid grid-cols-3 gap-1 shadow-2xs">
           <button
             type="button"
             onClick={() => setActiveTab('commissions')}
-            className={`py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
-              activeTab === 'commissions'
-                ? 'bg-slate-900 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-50'
+            className={`py-2 rounded-xl text-[11px] font-black transition-all cursor-pointer ${
+              activeTab === 'commissions' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-50'
             }`}
           >
-            💰 Commissions
+            💰 {txt.tabCommissions}
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('users')}
-            className={`py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
-              activeTab === 'users'
-                ? 'bg-slate-900 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-50'
+            className={`py-2 rounded-xl text-[11px] font-black transition-all cursor-pointer ${
+              activeTab === 'users' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-50'
             }`}
           >
-            👥 Invited ({stats.total_invited})
+            👥 {txt.tabInvited(stats.total_invited)}
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('share')}
-            className={`py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
-              activeTab === 'share'
-                ? 'bg-slate-900 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-50'
+            className={`py-2 rounded-xl text-[11px] font-black transition-all cursor-pointer ${
+              activeTab === 'share' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-50'
             }`}
           >
-            🔗 Invite Link
+            🔗 {txt.tabLink}
           </button>
         </div>
 
         {/* ─── TAB 1: PER-DEPOSIT COMMISSIONS ─── */}
         {activeTab === 'commissions' && (
-          <div className="space-y-3">
-            <div className="flex items-center gap-1.5">
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               {(['all', 'released', 'pending'] as const).map(f => (
                 <button
                   key={f}
                   type="button"
                   onClick={() => setCommFilter(f)}
-                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black border transition-all cursor-pointer ${
+                  className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-black border transition-all cursor-pointer ${
                     commFilter === f
                       ? 'bg-teal-600 text-white border-teal-600 shadow-2xs'
                       : 'bg-white text-slate-600 border-slate-200'
                   }`}
                 >
                   {f === 'all'
-                    ? `All (${data?.commissions?.length || 0})`
+                    ? txt.filterAll(data?.commissions?.length || 0)
                     : f === 'released'
-                      ? `Unlocked ✓ (${stats.released_count})`
-                      : `Pending ⏳ (${stats.pending_count})`}
+                      ? txt.filterUnlocked(stats.released_count)
+                      : txt.filterPending(stats.pending_count)}
                 </button>
               ))}
             </div>
 
             {filteredCommissions.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-2">
-                <Gift size={28} className="text-slate-300 mx-auto" />
-                <p className="text-xs font-black text-slate-600">No deposit commissions tracked yet</p>
-                <p className="text-[11px] text-slate-400">
-                  Share your link from the Invite Link tab to start earning {commissionRate}% on every deposit!
-                </p>
+              <div className="bg-white rounded-2xl border border-slate-200 p-7 text-center space-y-2">
+                <Gift size={26} className="text-slate-300 mx-auto" />
+                <p className="text-xs font-black text-slate-600">{txt.noCommTitle}</p>
+                <p className="text-[11px] text-slate-400">{txt.noCommDesc(commissionRate)}</p>
               </div>
             ) : (
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 {filteredCommissions.map(c => {
                   const isUnlocked = c.status === 'released';
                   return (
                     <div
                       key={c.id}
-                      className={`bg-white rounded-2xl p-3.5 border shadow-2xs space-y-2.5 ${
+                      className={`bg-white rounded-2xl p-3 border shadow-2xs space-y-2 ${
                         isUnlocked ? 'border-emerald-200/80' : 'border-amber-200/80'
                       }`}
                     >
@@ -508,7 +650,7 @@ export default function Inviter() {
                             )}
                           </div>
                           <p className="text-[10px] text-slate-400 font-medium mt-0.5">
-                            Deposit: <b className="text-slate-600">{fmtEtb(c.deposit_amount)} ETB</b> • {fmtDate(c.created_at)}
+                            {txt.depositLabel}: <b className="text-slate-600">{formatCompactEtb(c.deposit_amount)} ETB</b> • {fmtDate(c.created_at)}
                           </p>
                         </div>
 
@@ -518,10 +660,10 @@ export default function Inviter() {
                               isUnlocked ? 'text-emerald-600' : 'text-amber-600'
                             }`}
                           >
-                            +{fmtEtb(c.commission_amount)} ETB
+                            +{formatCompactEtb(c.commission_amount)} ETB
                           </span>
-                          <span className="text-[9.5px] font-bold text-slate-400">
-                            {c.commission_rate}% reward
+                          <span className="text-[9px] font-bold text-slate-400">
+                            {txt.rewardLabel(c.commission_rate)}
                           </span>
                         </div>
                       </div>
@@ -530,7 +672,7 @@ export default function Inviter() {
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[10px] font-bold">
                           <span className="text-slate-500">
-                            Cartela Play: <b className="text-slate-700">{fmtEtb(c.wagered_amount)}</b> / {fmtEtb(c.required_wager)} ETB (85%)
+                            {txt.cartelaPlay}: <b className="text-slate-700">{formatCompactEtb(c.wagered_amount)}</b> / {formatCompactEtb(c.required_wager)} ETB (85%)
                           </span>
                           <span className={isUnlocked ? 'text-emerald-600 font-black' : 'text-amber-600 font-black'}>
                             {c.progress_percent}%
@@ -550,12 +692,12 @@ export default function Inviter() {
                         {isUnlocked ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
                             <CheckCircle2 size={11} />
-                            Unlocked to Main Balance {c.released_at ? `• ${fmtDate(c.released_at)}` : ''}
+                            {txt.unlockedAt} {c.released_at ? `• ${fmtDate(c.released_at)}` : ''}
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 text-[10px] font-black text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
                             <Clock size={11} />
-                            Needs {fmtEtb(c.remaining_wager)} ETB more play to unlock
+                            {txt.needsMorePlay(formatCompactEtb(c.remaining_wager))}
                           </span>
                         )}
                       </div>
@@ -569,12 +711,12 @@ export default function Inviter() {
 
         {/* ─── TAB 2: INVITED USERS ─── */}
         {activeTab === 'users' && (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             <div className="relative">
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="Search invited players by name, @username, or ID..."
+                placeholder={txt.searchPlaceholder}
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
                 className="w-full bg-white border border-slate-200 rounded-xl pl-8 pr-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-teal-500"
@@ -582,10 +724,10 @@ export default function Inviter() {
             </div>
 
             {filteredUsers.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-2">
-                <Users size={28} className="text-slate-300 mx-auto" />
+              <div className="bg-white rounded-2xl border border-slate-200 p-7 text-center space-y-2">
+                <Users size={26} className="text-slate-300 mx-auto" />
                 <p className="text-xs font-black text-slate-600">
-                  {searchQuery ? 'No matching invited players' : 'No invited players yet'}
+                  {searchQuery ? txt.noUsersMatch : txt.noUsersYet}
                 </p>
               </div>
             ) : (
@@ -593,10 +735,10 @@ export default function Inviter() {
                 {filteredUsers.map(u => (
                   <div
                     key={u.id}
-                    className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-2xs flex items-center justify-between gap-3"
+                    className="bg-white rounded-2xl p-3 border border-slate-200/80 shadow-2xs flex items-center justify-between gap-2.5"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-10 h-10 rounded-full bg-teal-500 text-white font-black text-sm flex items-center justify-center shrink-0">
+                      <div className="w-9 h-9 rounded-full bg-teal-500 text-white font-black text-sm flex items-center justify-center shrink-0">
                         {(u.first_name || u.username || '?').charAt(0).toUpperCase()}
                       </div>
                       <div className="min-w-0">
@@ -605,20 +747,20 @@ export default function Inviter() {
                           {u.username ? `@${u.username} • ` : ''}ID {u.telegram_id}
                         </p>
                         <p className="text-[10px] font-bold text-slate-500 mt-0.5">
-                          Deposits: <span className="text-blue-600">{fmtEtb(u.total_deposited)} ETB</span> ({u.deposit_count}x)
+                          {txt.depositsLabel}: <span className="text-blue-600">{formatCompactEtb(u.total_deposited)} ETB</span> ({u.deposit_count}x)
                         </p>
                       </div>
                     </div>
 
                     <div className="text-right shrink-0">
-                      <p className="text-xs font-black text-emerald-600">+{fmtEtb(u.unlocked_commission)} ETB</p>
+                      <p className="text-xs font-black text-emerald-600">+{formatCompactEtb(u.unlocked_commission)} ETB</p>
                       {u.pending_commission > 0 && (
                         <p className="text-[10px] font-bold text-amber-600">
-                          ⏳ {fmtEtb(u.pending_commission)} ETB pending
+                          ⏳ {formatCompactEtb(u.pending_commission)} ETB {txt.pendingWord}
                         </p>
                       )}
                       <p className="text-[9.5px] text-slate-400 mt-0.5">
-                        Played: {fmtEtb(u.total_wagered)} ETB
+                        {txt.playedWord}: {formatCompactEtb(u.total_wagered)} ETB
                       </p>
                     </div>
                   </div>
@@ -630,76 +772,86 @@ export default function Inviter() {
 
         {/* ─── TAB 3: INVITE LINK & QR ─── */}
         {activeTab === 'share' && (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {/* Telegram Bot Start Link */}
-            <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <Send size={14} className="text-sky-600" />
-                  <h3 className="text-xs font-black text-slate-800">Telegram Bot Invite Link</h3>
-                </div>
-                <span className="text-[9.5px] font-black px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 border border-teal-200">
-                  Official HDASE Room
-                </span>
+            <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-2xs space-y-2.5">
+              <div className="flex items-center gap-1.5">
+                <Send size={14} className="text-sky-600" />
+                <h3 className="text-xs font-black text-slate-800">{txt.botLinkTitle}</h3>
               </div>
-              <p className="text-[10.5px] text-slate-500 font-medium">
-                Anyone who starts the Telegram bot with this link automatically opens the Official HDASE Room and earns you {commissionRate}% on every deposit (unlocked at 85% cartela play).
-              </p>
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-mono text-slate-700 break-all">
+              <p className="text-[10.5px] text-slate-500 font-medium">{txt.botLinkDesc(commissionRate)}</p>
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[10.5px] font-mono text-slate-700 break-all">
                 {botInviteLink}
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => handleCopy(botInviteLink, 'bot')}
-                  className="py-2.5 rounded-xl bg-slate-900 text-white text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                  className="py-2.5 rounded-xl bg-slate-900 text-white text-[11px] font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
                 >
                   {copiedBot ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
-                  <span>{copiedBot ? 'Copied!' : 'Copy Bot Link'}</span>
+                  <span>{copiedBot ? txt.copied : txt.copyBotLink}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleTelegramShare}
-                  className="py-2.5 rounded-xl bg-sky-600 text-white text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                  className="py-2.5 rounded-xl bg-sky-600 text-white text-[11px] font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
                 >
                   <Share2 size={14} />
-                  <span>Share in Telegram</span>
+                  <span>{txt.shareTelegram}</span>
                 </button>
               </div>
             </div>
 
             {/* Web / App Link */}
-            <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-2.5">
+            <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-2xs space-y-2.5">
               <div className="flex items-center gap-1.5">
                 <Link2 size={14} className="text-indigo-600" />
-                <h3 className="text-xs font-black text-slate-800">Direct Web / App Join Link</h3>
+                <h3 className="text-xs font-black text-slate-800">{txt.webLinkTitle}</h3>
               </div>
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-mono text-slate-700 break-all">
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[10.5px] font-mono text-slate-700 break-all">
                 {webInviteLink}
               </div>
               <button
                 type="button"
                 onClick={() => handleCopy(webInviteLink, 'web')}
-                className="w-full py-2.5 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                className="w-full py-2.5 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
               >
                 {copiedWeb ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
-                <span>{copiedWeb ? 'Web Link Copied!' : 'Copy Direct Web Link'}</span>
+                <span>{copiedWeb ? txt.webCopied : txt.copyWebLink}</span>
               </button>
             </div>
 
             {/* Scannable QR Code */}
-            <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs flex flex-col items-center text-center space-y-3">
-              <span className="text-xs font-black text-slate-800">Your Official Inviter QR Code</span>
+            <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs flex flex-col items-center text-center space-y-2.5">
+              <span className="text-xs font-black text-slate-800">{txt.qrTitle}</span>
               <div className="p-3 bg-white rounded-2xl border-2 border-teal-200 shadow-sm">
-                <QRCodeCanvas value={botInviteLink} size={180} level="M" includeMargin={false} />
+                <QRCodeCanvas value={botInviteLink} size={170} level="M" includeMargin={false} />
               </div>
-              <p className="text-[10.5px] text-slate-500 font-medium max-w-xs">
-                Players scanning this QR code start HDASE BINGO linked directly to your Inviter account.
-              </p>
+              <p className="text-[10.5px] text-slate-500 font-medium max-w-xs">{txt.qrDesc}</p>
             </div>
           </div>
         )}
       </div>
+
+      {/* ─── BANK / PIN SETUP MODAL ─── */}
+      {showAttackBank && <AgentAttackBank onClose={() => setShowAttackBank(false)} />}
+
+      {/* ─── DEDICATED INVITER WITHDRAWAL & HISTORY MODAL (User Fee Rule) ─── */}
+      {withdrawModalStep && (
+        <AgentWithdrawModal
+          initialStep={withdrawModalStep}
+          onClose={() => {
+            setWithdrawModalStep(null);
+            fetchUser();
+            loadDashboard(true);
+          }}
+          onOpenAttackBank={() => {
+            setWithdrawModalStep(null);
+            setShowAttackBank(true);
+          }}
+        />
+      )}
     </div>
   );
 }
