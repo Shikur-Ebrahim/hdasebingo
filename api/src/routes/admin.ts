@@ -4,7 +4,7 @@ import { supabase } from '../services/supabase';
 import { getWithdrawalFeeSettings, saveWithdrawalFeeSettings, calculateWithdrawalFee } from '../services/withdrawalFee';
 import { getAgencyWithdrawalFeeSettings, saveAgencyWithdrawalFeeSettings, calculateAgencyWithdrawalFee } from '../services/agencyWithdrawalFee';
 import { checkAndAutoPostProofs } from './channelProofs';
-import { systemPlayerService, normalizeStakeConfigs } from '../services/systemPlayerService';
+import { systemPlayerService, normalizeStakeConfigs, normalizeScheduleEnd } from '../services/systemPlayerService';
 import { invalidatePoolsCache } from './bingo';
 import { removeBotNotificationButtons, deleteBotNotificationMessages } from '../services/botNotifications';
 import { getAllLoyaltyRewards, createLoyaltyReward, revokeLoyaltyReward } from '../services/loyaltyService';
@@ -3406,11 +3406,7 @@ router.put('/hdase-room', requireAdmin, async (req: AuthRequest, res: Response) 
       updates.system_players_schedule_start = s;
     }
     if (system_players_schedule_end !== undefined) {
-      let e = String(system_players_schedule_end || '24:00').trim();
-      if (e === '00:00' || e > '24:00') {
-        e = '24:00';
-      }
-      updates.system_players_schedule_end = e;
+      updates.system_players_schedule_end = normalizeScheduleEnd(system_players_schedule_end);
     }
     if (system_players_stake_configs !== undefined) {
       updates.system_players_stake_configs = normalizeStakeConfigs(system_players_stake_configs);

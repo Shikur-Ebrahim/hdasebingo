@@ -1,7 +1,7 @@
 import { Router, Response } from 'express';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
-import { systemPlayerService, DEFAULT_STAKE_CONFIGS, DEFAULT_WAITER_STAKE_CONFIGS, normalizeStakeConfigs } from '../services/systemPlayerService';
+import { systemPlayerService, DEFAULT_STAKE_CONFIGS, DEFAULT_WAITER_STAKE_CONFIGS, normalizeStakeConfigs, normalizeScheduleEnd } from '../services/systemPlayerService';
 import { invalidatePoolsCache } from './bingo';
 
 const router = Router();
@@ -109,7 +109,7 @@ router.get('/status', validateTelegramAuth, async (req: AuthRequest, res: Respon
       is_pro_active: isPro,
       days_remaining: daysRemaining,
       schedule_start: room.system_players_schedule_start || '06:00',
-      schedule_end: room.system_players_schedule_end || '24:00',
+      schedule_end: normalizeScheduleEnd(room.system_players_schedule_end),
       night_unlocked: Boolean(room.system_players_night_unlocked),
       stake_configs: mergedStakeConfigs,
       waiter_stake_configs: mergedWaiterConfigs,
@@ -429,11 +429,7 @@ router.post('/settings', validateTelegramAuth, async (req: AuthRequest, res: Res
       updates.system_players_schedule_start = s;
     }
     if (schedule_end !== undefined) {
-      let e = String(schedule_end || '24:00').trim();
-      if (e === '00:00' || e > '24:00') {
-        e = '24:00';
-      }
-      updates.system_players_schedule_end = e;
+      updates.system_players_schedule_end = normalizeScheduleEnd(schedule_end);
     }
     if (stake_configs !== undefined) updates.system_players_stake_configs = normalizeStakeConfigs(stake_configs);
     if (risk_percent !== undefined) updates.system_players_risk_percent = Number(risk_percent);

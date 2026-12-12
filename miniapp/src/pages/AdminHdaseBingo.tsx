@@ -2,6 +2,12 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import {
+  SCHEDULE_EXTENSION_HOURS,
+  normalizeScheduleEndClient,
+  getScheduleExtraHours,
+  formatScheduleEndLabel,
+} from '../utils/scheduleTime';
+import {
   ArrowLeft,
   Bot,
   Sparkles,
@@ -214,14 +220,13 @@ export default function AdminHdaseBingo() {
           setSystemEnabled(r.system_players_enabled !== undefined ? Boolean(r.system_players_enabled) : true);
           setNightUnlocked(Boolean(r.system_players_night_unlocked));
           const rawStart = (r.system_players_schedule_start || '06:00').trim();
-          let rawEnd = (r.system_players_schedule_end || '24:00').trim();
-          if (rawEnd === '00:00' || rawEnd > '24:00') rawEnd = '24:00';
+          const rawEnd = normalizeScheduleEndClient(r.system_players_schedule_end);
           let parsedStart = rawStart || '06:00';
           if (!r.system_players_night_unlocked && parsedStart < '06:00') {
             parsedStart = '06:00';
           }
           setScheduleStart(parsedStart);
-          setScheduleEnd(rawEnd || '24:00');
+          setScheduleEnd(rawEnd);
           setRiskPercent(Number(r.system_players_risk_percent ?? 0));
 
           const rawConfigs = r.system_players_stake_configs || {};
@@ -456,7 +461,7 @@ export default function AdminHdaseBingo() {
           setSystemEnabled(updatedRoom.system_players_enabled !== undefined ? Boolean(updatedRoom.system_players_enabled) : true);
           setNightUnlocked(Boolean(updatedRoom.system_players_night_unlocked));
           setScheduleStart(updatedRoom.system_players_schedule_start || '06:00');
-          setScheduleEnd(updatedRoom.system_players_schedule_end || '24:00');
+          setScheduleEnd(normalizeScheduleEndClient(updatedRoom.system_players_schedule_end));
           setRiskPercent(Number(updatedRoom.system_players_risk_percent ?? 0));
 
           const rawConfigs = updatedRoom.system_players_stake_configs || {};
@@ -953,26 +958,39 @@ export default function AdminHdaseBingo() {
                   </div>
 
                   {/* Night Rest Indicator & Admin Unlock Toggle */}
-                  <div className="p-2.5 rounded-xl bg-amber-50/90 border border-amber-200/90 text-[11px] text-amber-950 font-medium flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-sm">🌙</span>
-                      <div>
-                        <p className="font-bold leading-tight">Night Rest (00:00 – 05:59): System Players OFF</p>
-                        <p className="text-[10px] text-amber-800/80 leading-tight">Waiter bots remain active 24/7 for real players continuously.</p>
+                  {(() => {
+                    const extraHours = getScheduleExtraHours(scheduleEnd);
+                    return (
+                      <div className="p-2.5 rounded-xl bg-amber-50/90 border border-amber-200/90 text-[11px] text-amber-950 font-medium flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm">🌙</span>
+                          <div>
+                            {extraHours > 0 ? (
+                              <p className="font-bold leading-tight">
+                                Extended Close (+{extraHours}h): System Players active until 0{extraHours}:00 AM
+                              </p>
+                            ) : (
+                              <p className="font-bold leading-tight">
+                                Night Rest (00:00 – 05:59): System Players OFF unless extended past 24:00
+                              </p>
+                            )}
+                            <p className="text-[10px] text-amber-800/80 leading-tight">Waiter bots remain active 24/7 for real players continuously.</p>
+                          </div>
+                        </div>
+                        <label className="flex items-center gap-2 cursor-pointer self-start sm:self-auto shrink-0 bg-white/80 px-2 py-1 rounded-lg border border-amber-300/80 shadow-2xs">
+                          <input
+                            type="checkbox"
+                            checked={nightUnlocked}
+                            onChange={(e) => setNightUnlocked(e.target.checked)}
+                            className="rounded text-amber-600 focus:ring-amber-500 w-3.5 h-3.5 cursor-pointer"
+                          />
+                          <span className="text-[10px] font-black text-slate-800">
+                            {nightUnlocked ? 'Night Unlocked 🔓' : 'Unlock Night (Admin)'}
+                          </span>
+                        </label>
                       </div>
-                    </div>
-                    <label className="flex items-center gap-2 cursor-pointer self-start sm:self-auto shrink-0 bg-white/80 px-2 py-1 rounded-lg border border-amber-300/80 shadow-2xs">
-                      <input
-                        type="checkbox"
-                        checked={nightUnlocked}
-                        onChange={(e) => setNightUnlocked(e.target.checked)}
-                        className="rounded text-amber-600 focus:ring-amber-500 w-3.5 h-3.5 cursor-pointer"
-                      />
-                      <span className="text-[10px] font-black text-slate-800">
-                        {nightUnlocked ? 'Night Unlocked 🔓' : 'Unlock Night (Admin)'}
-                      </span>
-                    </label>
-                  </div>
+                    );
+                  })()}
 
                   {/* 24-Hour Military Format Selectors */}
                   <div className="grid grid-cols-2 gap-2.5">
@@ -1006,14 +1024,22 @@ export default function AdminHdaseBingo() {
 
                     <div>
                       <span className="text-[9px] font-black text-slate-500 uppercase tracking-wider block mb-1">
-                        End Time (Max: 24:00)
+                        End Time (Default: 24:00)
                       </span>
                       <select
                         value={scheduleEnd}
                         onChange={(e) => setScheduleEnd(e.target.value)}
                         className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-black text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400 cursor-pointer"
                       >
-                        <option value="24:00">24:00 (Midnight Close / All Day)</option>
+                        <option value="24:00">24:00 (Default Midnight)</option>
+                        {[1, 2, 3, 4, 5].map((extra) => {
+                          const val = `${24 + extra}:00`;
+                          return (
+                            <option key={val} value={val}>
+                              +{extra}h → 0{extra}:00 AM (24:00 +{extra}h)
+                            </option>
+                          );
+                        })}
                         {Array.from({ length: 18 }).map((_, i) => {
                           const h = i + 6;
                           const val = `${h.toString().padStart(2, '0')}:00`;
@@ -1027,11 +1053,77 @@ export default function AdminHdaseBingo() {
                     </div>
                   </div>
 
+                  {/* Extend Past 24:00 (+1h, +2h...) Controls */}
+                  {(() => {
+                    const extraHours = getScheduleExtraHours(scheduleEnd);
+                    return (
+                      <div className="p-2.5 rounded-xl bg-white border border-slate-200 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <span className="text-[10px] font-black text-slate-700 block">
+                              Extend After 24:00 (Midnight)
+                            </span>
+                            <span className="text-[9.5px] font-medium text-slate-500">
+                              Default is 24:00 — add +1h, +2h... past midnight if needed
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={extraHours <= 0}
+                              onClick={() => {
+                                const next = Math.max(0, extraHours - 1);
+                                setScheduleEnd(`${24 + next}:00`);
+                              }}
+                              className="w-7 h-7 rounded-lg bg-slate-100 border border-slate-300 text-xs font-black text-slate-700 disabled:opacity-40 cursor-pointer"
+                            >
+                              -1
+                            </button>
+                            <span className="min-w-[44px] text-center text-[11px] font-black text-amber-700">
+                              {extraHours > 0 ? `+${extraHours}h` : '24:00'}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={extraHours >= 5}
+                              onClick={() => {
+                                const next = Math.min(5, extraHours + 1);
+                                setScheduleEnd(`${24 + next}:00`);
+                              }}
+                              className="w-7 h-7 rounded-lg bg-amber-600 text-white text-xs font-black disabled:opacity-40 cursor-pointer"
+                            >
+                              +1
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {SCHEDULE_EXTENSION_HOURS.map((extra) => {
+                            const targetVal = `${24 + extra}:00`;
+                            const isSelected = scheduleEnd === targetVal;
+                            return (
+                              <button
+                                key={targetVal}
+                                type="button"
+                                onClick={() => setScheduleEnd(targetVal)}
+                                className={`px-2 py-1 rounded-lg text-[10px] font-black border transition-all cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-amber-50'
+                                }`}
+                              >
+                                {extra === 0 ? '24:00 (Default)' : `+${extra}h (0${extra}:00)`}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {/* 24-Hour Active Indicator Banner */}
                   <div className="p-2.5 rounded-xl bg-amber-50/80 border border-amber-200/90 text-[10.5px] text-amber-950 font-medium">
                     <span className="flex items-center gap-1.5 text-slate-700">
                       <Clock size={13} className="text-amber-600 shrink-0" />
-                      <span>System Players active: <strong>{scheduleStart}</strong> to <strong>{scheduleEnd}</strong>. (Waiter bots work 24/7).</span>
+                      <span>System Players active: <strong>{scheduleStart}</strong> to <strong>{formatScheduleEndLabel(scheduleEnd)}</strong>. (Waiter bots work 24/7).</span>
                     </span>
                   </div>
                 </div>

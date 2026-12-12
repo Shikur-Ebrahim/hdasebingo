@@ -1,6 +1,12 @@
 import { useState, useEffect } from 'react';
 import WebApp from '@twa-dev/sdk';
 import {
+  SCHEDULE_EXTENSION_HOURS,
+  normalizeScheduleEndClient,
+  getScheduleExtraHours,
+  formatScheduleEndLabel,
+} from '../utils/scheduleTime';
+import {
   X,
   Bot,
   Zap,
@@ -177,7 +183,7 @@ export default function AgentSystemPlayerModal({
         parsedStart = '06:00';
       }
       setScheduleStart(parsedStart);
-      setScheduleEnd(rawEnd === '24:00' || rawEnd === '23:59' || rawEnd === '00:00' ? '24:00' : (rawEnd.includes(':') ? `${rawEnd.split(':')[0].padStart(2, '0')}:00` : '24:00'));
+      setScheduleEnd(normalizeScheduleEndClient(rawEnd));
       setRiskPercent(Number(data.risk_percent ?? 0));
       setMonthlyPrice(Number(data.monthly_price ?? 1000));
       setAgentBalance(Number(data.agent_balance || 0));
@@ -715,30 +721,43 @@ export default function AgentSystemPlayerModal({
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5">
                   <Clock size={15} className="text-indigo-600" />
-                  <h4 className="text-xs font-black text-slate-800">Operating Schedule (06:00 – 24:00)</h4>
+                  <h4 className="text-xs font-black text-slate-800">Operating Schedule (Default: 06:00 – 24:00)</h4>
                 </div>
                 <span className="text-[10px] text-slate-400 font-bold">Ethiopia Time (UTC+3)</span>
               </div>
               <p className="text-[10px] text-slate-500 font-medium leading-relaxed">
-                System players only join waiting games during this interval. Default: <b>06:00 to 24:00 (18h continuous)</b>.
+                Default ends at <b>24:00</b>. You can extend after midnight by <b>+1h, +2h...</b> (up to +5h / 05:00 AM) if bots are needed late.
               </p>
 
-              {/* Night Rest Indicator */}
-              <div className="p-2.5 rounded-xl bg-indigo-50/70 border border-indigo-200/60 text-[10.5px] text-indigo-950 font-medium flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <span>🌙</span>
-                  <span><b>Night Rest (00:00 – 05:59):</b> System players are <b>OFF</b> during overnight rest.</span>
-                </div>
-                {nightUnlocked ? (
-                  <span className="text-[9px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-full font-black">
-                    Admin Unlocked ✓
-                  </span>
-                ) : (
-                  <span className="text-[9px] bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 rounded-full font-bold">
-                    Admin Protected
-                  </span>
-                )}
-              </div>
+              {/* Night Rest / Extension Status Indicator */}
+              {(() => {
+                const extraHours = getScheduleExtraHours(scheduleEnd);
+                return (
+                  <div className="p-2.5 rounded-xl bg-indigo-50/70 border border-indigo-200/60 text-[10.5px] text-indigo-950 font-medium flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span>🌙</span>
+                      {extraHours > 0 ? (
+                        <span>
+                          <b>Extended Close (+{extraHours}h):</b> Active until <b>0{extraHours}:00 AM</b> past 24:00, then rests until 06:00.
+                        </span>
+                      ) : (
+                        <span>
+                          <b>Night Rest (00:00 – 05:59):</b> System players are <b>OFF</b> unless extended past 24:00.
+                        </span>
+                      )}
+                    </div>
+                    {nightUnlocked ? (
+                      <span className="text-[9px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-full font-black shrink-0">
+                        Admin Unlocked ✓
+                      </span>
+                    ) : (
+                      <span className="text-[9px] bg-slate-100 text-slate-600 border border-slate-200 px-2 py-0.5 rounded-full font-bold shrink-0">
+                        Admin Protected
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* 24-Hour Format Selectors */}
               <div className="grid grid-cols-2 gap-2.5">
@@ -772,14 +791,22 @@ export default function AgentSystemPlayerModal({
 
                 <div>
                   <span className="text-[9px] font-black text-slate-500 uppercase tracking-wider block mb-1">
-                    End Time (Max: 24:00)
+                    End Time (Default: 24:00)
                   </span>
                   <select
                     value={scheduleEnd}
                     onChange={(e) => setScheduleEnd(e.target.value)}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-black text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-400 cursor-pointer"
                   >
-                    <option value="24:00">24:00 (Midnight Close / All Day)</option>
+                    <option value="24:00">24:00 (Default Midnight)</option>
+                    {[1, 2, 3, 4, 5].map((extra) => {
+                      const val = `${24 + extra}:00`;
+                      return (
+                        <option key={val} value={val}>
+                          +{extra}h → 0{extra}:00 AM (24:00 +{extra}h)
+                        </option>
+                      );
+                    })}
                     {Array.from({ length: 18 }).map((_, i) => {
                       const h = i + 6; // from 06:00 to 23:00
                       const val = `${h.toString().padStart(2, '0')}:00`;
@@ -792,6 +819,78 @@ export default function AgentSystemPlayerModal({
                   </select>
                 </div>
               </div>
+
+              {/* Extend Past 24:00 (+1h, +2h...) Controls */}
+              {(() => {
+                const extraHours = getScheduleExtraHours(scheduleEnd);
+                return (
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-[10px] font-black text-slate-700 block">
+                          Extend After 24:00 (Midnight)
+                        </span>
+                        <span className="text-[9.5px] font-semibold text-slate-500">
+                          Active window: <b className="text-indigo-700">{scheduleStart} → {formatScheduleEndLabel(scheduleEnd)}</b>
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={extraHours <= 0}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            const next = Math.max(0, extraHours - 1);
+                            setScheduleEnd(`${24 + next}:00`);
+                          }}
+                          className="w-7 h-7 rounded-lg bg-white border border-slate-300 text-xs font-black text-slate-700 disabled:opacity-40 active:scale-95 transition-all cursor-pointer"
+                        >
+                          -1
+                        </button>
+                        <span className="min-w-[44px] text-center text-[11px] font-black text-indigo-700">
+                          {extraHours > 0 ? `+${extraHours}h` : '24:00'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={extraHours >= 5}
+                          onClick={() => {
+                            triggerHaptic('light');
+                            const next = Math.min(5, extraHours + 1);
+                            setScheduleEnd(`${24 + next}:00`);
+                          }}
+                          className="w-7 h-7 rounded-lg bg-indigo-600 text-white text-xs font-black disabled:opacity-40 active:scale-95 transition-all cursor-pointer"
+                        >
+                          +1
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {SCHEDULE_EXTENSION_HOURS.map((extra) => {
+                        const targetVal = `${24 + extra}:00`;
+                        const isSelected = scheduleEnd === targetVal;
+                        return (
+                          <button
+                            key={targetVal}
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic('light');
+                              setScheduleEnd(targetVal);
+                            }}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-black border transition-all cursor-pointer active:scale-95 ${
+                              isSelected
+                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-indigo-50'
+                            }`}
+                          >
+                            {extra === 0 ? '24:00 (Default)' : `+${extra}h (0${extra}:00)`}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Schedule Presets */}
               <div className="flex items-center gap-1.5 flex-wrap pt-1">

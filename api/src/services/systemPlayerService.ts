@@ -29,6 +29,39 @@ export function normalizeStakeConfigs(rawConfigs: any): Record<string, { min: nu
   return result;
 }
 
+/**
+ * Sanitize and normalize schedule end time.
+ * Default is '24:00' (Midnight). Supports optional post-midnight extensions
+ * from '+1' ('25:00' / 01:00 AM) up to '+5' ('29:00' / 05:00 AM).
+ */
+export function normalizeScheduleEnd(raw?: string | null): string {
+  const s = String(raw || '24:00').trim();
+  if (!s || s === '00:00' || s === '23:59') return '24:00';
+
+  const plusMatch = s.match(/^\+(\d+)$/);
+  if (plusMatch) {
+    const extra = Math.max(0, Math.min(5, parseInt(plusMatch[1], 10) || 0));
+    return `${24 + extra}:00`;
+  }
+
+  const [hPart, mPart] = s.split(':');
+  let h = parseInt(hPart, 10);
+  if (isNaN(h)) return '24:00';
+  const m = Math.max(0, Math.min(59, parseInt(mPart || '0', 10) || 0));
+
+  if (h === 0) {
+    h = 24;
+  } else if (h >= 1 && h <= 5) {
+    // 01:00..05:xx represents +1h..+5h past 24:00
+    h += 24;
+  }
+
+  if (h < 6) return '06:00';
+  if (h > 29 || (h === 29 && m > 0)) return '29:00';
+
+  return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
+}
+
 // Default Waiter Player configs: all stakes default OFF, 1-2 bots each, 1 cartela each (backed by Agent Balance)
 export const DEFAULT_WAITER_STAKE_CONFIGS = {
   stake_1: { enabled: false, min: 1, max: 2 },
@@ -498,10 +531,25 @@ export class SystemPlayerService {
     elapsedMinutes: number;
   } {
     const rawStart = (scheduleStart || '06:00').trim();
-    const rawEnd = (scheduleEnd || '24:00').trim();
-
     let start = rawStart || '06:00';
-    let end = rawEnd || '24:00';
+
+    const isNightUnlocked = Boolean(room?.system_players_night_unlocked);
+
+    // Unless unlocked by Admin, start time cannot be before 06:00
+    if (!isNightUnlocked) {
+      const [sH] = start.split(':').map(Number);
+      if (sH === undefined || isNaN(sH) || sH < 6) {
+        start = '06:00';
+      }
+    }
+
+    const end = normalizeScheduleEnd(scheduleEnd);
+
+    const [sH, sM] = start.split(':').map(Number);
+    const startMinutes = (sH || 0) * 60 + (sM || 0);
+
+    const [eH, eM] = end.split(':').map(Number);
+    const endMinutes = (eH || 24) * 60 + (eM || 0);
 
     const now = new Date();
     // UTC+3 for Ethiopian local time
@@ -510,12 +558,13 @@ export class SystemPlayerService {
     const currentMinutes = etHour * 60 + etMinute;
 
     // Platform Night Rest: 00:00 - 05:59 (minutes 0 to 359).
-    // System players are strictly OFF during this interval across all rooms,
-    // unless explicitly unlocked by Admin.
-    const isNightRestInterval = currentMinutes >= 0 && currentMinutes < 6 * 60; // 00:00 to 05:59
-    const isNightUnlocked = Boolean(room?.system_players_night_unlocked);
+    // Allowed during night hours if within a configured post-24:00 extension
+    // (e.g. 25:00 = +1h until 01:00, 26:00 = +2h until 02:00) OR explicitly admin-unlocked.
+    const isNightRestInterval = currentMinutes >= 0 && currentMinutes < 6 * 60;
+    const extendedCurrentMinutes = 24 * 60 + currentMinutes;
+    const isWithinExtendedEnd = endMinutes > 24 * 60 && extendedCurrentMinutes <= endMinutes;
 
-    if (isNightRestInterval && !isNightUnlocked) {
+    if (isNightRestInterval && !isNightUnlocked && !isWithinExtendedEnd) {
       return {
         isActive: false,
         is24h: false,
@@ -526,38 +575,21 @@ export class SystemPlayerService {
       };
     }
 
-    // Unless unlocked by Admin, start time cannot be before 06:00
-    if (!isNightUnlocked) {
-      const [sH] = start.split(':').map(Number);
-      if (sH === undefined || sH < 6) {
-        start = '06:00';
-      }
-    }
-
-    // End time cannot exceed 24:00
-    if (end === '00:00' || end > '24:00') {
-      end = '24:00';
-    }
-
-    const [sH, sM] = start.split(':').map(Number);
-    const startMinutes = (sH || 0) * 60 + (sM || 0);
-
-    let endMinutes = 24 * 60;
-    if (end !== '24:00') {
-      const [eH, eM] = end.split(':').map(Number);
-      endMinutes = (eH || 0) * 60 + (eM || 0);
-    }
+    const effectiveMinutes =
+      isNightRestInterval && isWithinExtendedEnd && startMinutes <= endMinutes
+        ? extendedCurrentMinutes
+        : currentMinutes;
 
     let isActive = false;
     let elapsedMinutes = 0;
     let remainingMinutes = 0;
 
     if (startMinutes <= endMinutes) {
-      // Normal operating window e.g. 06:00 to 24:00, or 07:00 to 22:00
-      isActive = currentMinutes >= startMinutes && currentMinutes <= endMinutes;
+      // Normal or extended-past-24:00 operating window (e.g. 06:00 to 24:00, or 06:00 to 26:00)
+      isActive = effectiveMinutes >= startMinutes && effectiveMinutes <= endMinutes;
       if (isActive) {
-        elapsedMinutes = currentMinutes - startMinutes;
-        remainingMinutes = endMinutes - currentMinutes;
+        elapsedMinutes = effectiveMinutes - startMinutes;
+        remainingMinutes = endMinutes - effectiveMinutes;
       }
     } else {
       // Overnight window (only active if night hours are admin-unlocked)
