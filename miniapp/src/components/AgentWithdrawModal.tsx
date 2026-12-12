@@ -285,10 +285,12 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank, initialS
     setStep('pin');
   };
 
-  // Step 2: Submit with 6-Digit PIN
-  const handlePinSubmit = async () => {
+  // Step 2: Submit automatically once valid 6-digit PIN is entered
+  const handlePinSubmit = async (overridePin?: string) => {
+    if (loading) return;
+    const candidatePin = overridePin ?? pin;
     setError('');
-    if (!/^\d{6}$/.test(pin)) {
+    if (!/^\d{6}$/.test(candidatePin)) {
       setError('PIN must be exactly 6 digits.');
       return;
     }
@@ -305,37 +307,49 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank, initialS
         },
         body: JSON.stringify({
           amount: Number(amount),
-          pin,
+          pin: candidatePin,
         }),
       });
 
       const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Failed to submit withdrawal request.');
+        setError(data.error || 'Incorrect PIN or failed withdrawal request.');
+        setPin('');
+        if (typeof WebApp !== 'undefined' && WebApp.HapticFeedback) {
+          WebApp.HapticFeedback.notificationOccurred('error');
+        }
         return;
       }
 
       setSuccessRecord(data.withdrawal);
       setStep('done');
-      fetchUser(); // Refresh agent balance in store
+      fetchUser(); // Refresh balance in store
 
       if (typeof WebApp !== 'undefined' && WebApp.HapticFeedback) {
         WebApp.HapticFeedback.notificationOccurred('success');
       }
     } catch {
       setError('Network error. Please check your connection.');
+      setPin('');
     } finally {
       setLoading(false);
     }
   };
 
-  // Keypad click handler
+  // Keypad click handler — automatically submits on 6th digit
   const handleKeyPad = (val: string) => {
+    if (loading) return;
+    setError('');
     haptic('light');
     if (val === '⌫') {
       setPin(p => p.slice(0, -1));
-    } else if (pin.length < 6) {
-      setPin(p => p + val);
+      return;
+    }
+    if (pin.length >= 6) return;
+    const nextPin = pin + val;
+    setPin(nextPin);
+    if (nextPin.length === 6) {
+      void handlePinSubmit(nextPin);
     }
   };
 
@@ -633,7 +647,7 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank, initialS
                   </p>
                   {currentFee.feeAmount > 0 && (
                     <p className="text-[11px] text-purple-700 font-bold">
-                      Server Fee ({currentFee.feePercent}%): -{formatAmt(currentFee.feeAmount)} ETB • You Receive: <strong className="text-emerald-600 font-black">{formatAmt(currentFee.netAmount)} ETB</strong>
+                      {feeMode === 'user' ? 'Withdrawal Fee' : 'Server Fee'} ({currentFee.feePercent}%): -{formatAmt(currentFee.feeAmount)} ETB • You Receive: <strong className="text-emerald-600 font-black">{formatAmt(currentFee.netAmount)} ETB</strong>
                     </p>
                   )}
                 </div>
@@ -645,7 +659,9 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank, initialS
                   <div
                     key={i}
                     className={`w-3.5 h-3.5 rounded-full border-2 transition-all ${
-                      i < pin.length
+                      loading
+                        ? 'bg-amber-400 border-amber-400 animate-pulse scale-110'
+                        : i < pin.length
                         ? 'bg-amber-500 border-amber-500 scale-110'
                         : 'bg-white border-slate-300'
                     }`}
@@ -664,8 +680,8 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank, initialS
                       e.stopPropagation();
                       if (k !== '') handleKeyPad(k);
                     }}
-                    disabled={k === ''}
-                    className={`h-13 rounded-2xl font-black text-lg transition-all active:scale-90 ${
+                    disabled={k === '' || loading}
+                    className={`h-13 rounded-2xl font-black text-lg transition-all active:scale-90 disabled:opacity-50 ${
                       k === '⌫'
                         ? 'bg-rose-50 border border-rose-100 text-rose-500'
                         : k === ''
@@ -678,22 +694,17 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank, initialS
                 ))}
               </div>
 
-              <button
-                type="button"
-                onClick={handlePinSubmit}
-                disabled={loading || pin.length !== 6}
-                className={`w-full py-4 rounded-2xl font-black text-sm shadow-md active:scale-95 transition-all flex items-center justify-center gap-2 ${
-                  pin.length === 6
-                    ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-[0_4px_16px_rgba(249,115,22,0.35)]'
-                    : 'bg-slate-100 text-slate-300 cursor-not-allowed'
-                }`}
-              >
+              <div className={`w-full py-3.5 rounded-2xl text-xs font-black flex items-center justify-center gap-2 transition-all ${
+                loading
+                  ? 'bg-amber-50 border border-amber-200 text-amber-700'
+                  : 'bg-slate-50 border border-slate-200/80 text-slate-500'
+              }`}>
                 {loading ? (
-                  <><Loader2 size={16} className="animate-spin" /> Submitting Request...</>
+                  <><Loader2 size={15} className="animate-spin text-amber-600" /> Verifying PIN & submitting withdrawal...</>
                 ) : (
-                  <>Submit Withdrawal ({formatAmt(amount)} ETB)</>
+                  <><ShieldCheck size={15} className="text-emerald-600" /> Auto-submits immediately when correct 6-digit PIN is entered</>
                 )}
-              </button>
+              </div>
             </div>
           )}
 
@@ -725,7 +736,9 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank, initialS
                 {Number(successRecord.fee_amount || 0) > 0 && (
                   <>
                     <div className="flex justify-between items-center text-xs">
-                      <span className="text-purple-700 font-bold">Server Fee ({successRecord.fee_percent || 0}%)</span>
+                      <span className="text-purple-700 font-bold">
+                        {feeMode === 'user' ? 'Withdrawal Fee' : 'Server Fee'} ({successRecord.fee_percent || 0}%)
+                      </span>
                       <span className="text-rose-600 font-black">
                         -{formatAmt(successRecord.fee_amount)} ETB
                       </span>

@@ -438,46 +438,51 @@ export default function Inviter() {
 
         {/* ─── MAIN BALANCE & DEDICATED WITHDRAWAL CARD ─── */}
         <div className="bg-white/10 backdrop-blur-md border border-white/15 rounded-2xl p-3.5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
+          {/* Top Horizontal Action Row: Bank | History | Withdraw */}
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAttackBank(true)}
+              className="py-2 px-2 rounded-xl bg-white/12 hover:bg-white/20 border border-white/10 text-white text-[11px] font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+            >
+              <Landmark size={13} className="text-teal-300 shrink-0" />
+              <span className="truncate">{txt.bank}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setWithdrawModalStep('history')}
+              className="py-2 px-2 rounded-xl bg-white/12 hover:bg-white/20 border border-white/10 text-white text-[11px] font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+            >
+              <History size={13} className="text-sky-300 shrink-0" />
+              <span className="truncate">{txt.history}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setWithdrawModalStep('amount')}
+              className="py-2 px-2 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 text-[11px] font-black flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer"
+            >
+              <ArrowUpFromLine size={13} className="shrink-0" />
+              <span className="truncate">{txt.withdraw}</span>
+            </button>
+          </div>
+
+          {/* Main Balance Display Below Actions */}
+          <div className="bg-black/20 border border-white/10 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <div>
               <p className="text-[9.5px] font-bold uppercase tracking-wider text-teal-200/80 flex items-center gap-1">
                 <Wallet size={10} />
                 <span>{txt.mainBalance}</span>
               </p>
-              <p className="text-2xl font-black tracking-tight text-white mt-0.5 truncate">
-                {formatCompactEtb(mainBalance)} <span className="text-xs font-bold text-teal-300">ETB</span>
+              <p className="text-3xl font-black tracking-tight text-white mt-0.5 leading-none">
+                {formatCompactEtb(mainBalance)} <span className="text-sm font-bold text-teal-300">ETB</span>
               </p>
             </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowAttackBank(true)}
-                className="px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-[10.5px] font-bold flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
-              >
-                <Landmark size={12} />
-                <span>{txt.bank}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setWithdrawModalStep('history')}
-                className="px-2.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-[10.5px] font-bold flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
-              >
-                <History size={12} />
-                <span>{txt.history}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setWithdrawModalStep('amount')}
-                className="px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 text-[11px] font-black flex items-center gap-1 shadow-md active:scale-95 transition-all cursor-pointer"
-              >
-                <ArrowUpFromLine size={13} />
-                <span>{txt.withdraw}</span>
-              </button>
+            <div className="w-10 h-10 rounded-2xl bg-emerald-400/15 border border-emerald-300/25 flex items-center justify-center shrink-0">
+              <Coins size={20} className="text-emerald-300" />
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/10">
+          <div className="grid grid-cols-2 gap-2">
             <div className="bg-black/20 rounded-xl px-2.5 py-1.5">
               <p className="text-[9px] font-bold text-amber-200/80 uppercase">{txt.pendingPlay}</p>
               <p className="text-xs font-black text-amber-300 mt-0.5">
