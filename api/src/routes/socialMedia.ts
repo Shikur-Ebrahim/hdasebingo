@@ -1,6 +1,7 @@
 import { Router, Response, NextFunction } from 'express';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
+import { getTimeFilterRangeIso } from './admin';
 
 const router = Router();
 router.use(validateTelegramAuth);
@@ -22,29 +23,101 @@ const requireAdmin = async (req: AuthRequest, res: Response, next: NextFunction)
 
 const VALID_PLATFORMS = ['facebook', 'tiktok', 'telegram', 'youtube', 'instagram', 'other'] as const;
 
-function getPeriodCutoffIso(period?: string): string | null {
-  const p = (period || 'all').toLowerCase();
-  const now = new Date();
-  const EAT_OFFSET_MS = 3 * 60 * 60 * 1000;
-  if (p === 'today') {
-    const eat = new Date(now.getTime() + EAT_OFFSET_MS);
-    const startUtc = new Date(Date.UTC(eat.getUTCFullYear(), eat.getUTCMonth(), eat.getUTCDate(), 0, 0, 0, 0) - EAT_OFFSET_MS);
-    return startUtc.toISOString();
+function normalizeSocialPeriod(period?: string): string {
+  const p = (period || 'today').toLowerCase();
+  if (p === '7d') return 'week';
+  if (p === '30d') return 'month';
+  return p;
+}
+
+/**
+ * Fetch period-scoped games played & total stake per telegram_id from bingo_players.
+ * Used whenever a bounded time window is selected (today, yesterday, 7d, 30d, etc.).
+ */
+async function fetchPeriodPlaysByTg(
+  tgIds: string[],
+  timeRange: { from: string | null; to: string | null }
+): Promise<Record<string, { games: number; wagered: number }>> {
+  const result: Record<string, { games: number; wagered: number }> = {};
+  if (tgIds.length === 0) return result;
+
+  for (let i = 0; i < tgIds.length; i += 400) {
+    const chunk = tgIds.slice(i, i + 400);
+    let q = supabase
+      .from('bingo_players')
+      .select('telegram_id, bingo_games(stake, status)')
+      .in('telegram_id', chunk);
+
+    if (timeRange.from) q = q.gte('created_at', timeRange.from);
+    if (timeRange.to) q = q.lt('created_at', timeRange.to);
+
+    const { data: plays } = await q;
+    for (const p of plays || []) {
+      const bg: any = (p as any).bingo_games;
+      if (bg && bg.status === 'cancelled') continue;
+      const tid = p.telegram_id;
+      if (!tid) continue;
+      if (!result[tid]) result[tid] = { games: 0, wagered: 0 };
+      result[tid].games += 1;
+      result[tid].wagered += Number(bg?.stake || 0);
+    }
   }
-  if (p === '7d') {
-    return new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
+
+  return result;
+}
+
+/**
+ * Fetch approved deposits grouped by telegram_id within an optional EAT time range.
+ */
+async function fetchDepositsByTg(
+  tgIds: string[],
+  timeRange: { from: string | null; to: string | null }
+): Promise<Record<string, { amount: number; count: number; last_at: string | null }>> {
+  const result: Record<string, { amount: number; count: number; last_at: string | null }> = {};
+  if (tgIds.length === 0) return result;
+
+  for (let i = 0; i < tgIds.length; i += 400) {
+    const chunk = tgIds.slice(i, i + 400);
+    let q = supabase
+      .from('deposits')
+      .select('telegram_id, amount, created_at')
+      .in('telegram_id', chunk)
+      .eq('status', 'approved')
+      .order('created_at', { ascending: false });
+
+    if (timeRange.from) q = q.gte('created_at', timeRange.from);
+    if (timeRange.to) q = q.lt('created_at', timeRange.to);
+
+    const { data: deps } = await q;
+    for (const d of deps || []) {
+      const tid = d.telegram_id;
+      if (!tid) continue;
+      if (!result[tid]) {
+        result[tid] = { amount: 0, count: 0, last_at: d.created_at };
+      }
+      result[tid].amount += Number(d.amount || 0);
+      result[tid].count += 1;
+    }
   }
-  if (p === '30d') {
-    return new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
-  }
-  return null;
+
+  return result;
+}
+
+function isInTimeRange(iso: string | null | undefined, timeRange: { from: string | null; to: string | null }): boolean {
+  if (!timeRange.from && !timeRange.to) return true;
+  if (!iso) return false;
+  if (timeRange.from && iso < timeRange.from) return false;
+  if (timeRange.to && iso >= timeRange.to) return false;
+  return true;
 }
 
 // ── GET /api/admin/social-media/campaigns ─────────────────────────────────────
 router.get('/campaigns', requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
-    const period = String(req.query.period || 'all');
-    const cutoffIso = getPeriodCutoffIso(period);
+    const rawPeriod = String(req.query.period || 'today');
+    const normalizedPeriod = normalizeSocialPeriod(rawPeriod);
+    const timeRange = getTimeFilterRangeIso(normalizedPeriod);
+    const isPeriodFiltered = Boolean(timeRange.from || timeRange.to);
     const botUsername = process.env.BOT_USERNAME || process.env.VITE_BOT_USERNAME || 'hdasebingo_bot';
 
     const { data: campaigns, error: campErr } = await supabase
@@ -94,32 +167,11 @@ router.get('/campaigns', requireAdmin, async (req: AuthRequest, res: Response) =
       attributedUsers = fb.data || [];
     }
 
-    // Fetch approved deposits for attributed users
     const allTgIds = attributedUsers.map(u => u.telegram_id).filter(Boolean);
-    const depositsByTg: Record<string, Array<{ amount: number; created_at: string }>> = {};
-
-    if (allTgIds.length > 0) {
-      // Chunk in groups of 500 to avoid PostgREST IN list URL limits
-      for (let i = 0; i < allTgIds.length; i += 500) {
-        const chunk = allTgIds.slice(i, i + 500);
-        let depQuery = supabase
-          .from('deposits')
-          .select('telegram_id, amount, created_at')
-          .in('telegram_id', chunk)
-          .eq('status', 'approved');
-        if (cutoffIso) {
-          depQuery = depQuery.gte('created_at', cutoffIso);
-        }
-        const { data: deps } = await depQuery;
-        for (const d of deps || []) {
-          if (!depositsByTg[d.telegram_id]) depositsByTg[d.telegram_id] = [];
-          depositsByTg[d.telegram_id].push({
-            amount: Number(d.amount || 0),
-            created_at: d.created_at,
-          });
-        }
-      }
-    }
+    const [depositsByTg, playsByTg] = await Promise.all([
+      fetchDepositsByTg(allTgIds, timeRange),
+      isPeriodFiltered ? fetchPeriodPlaysByTg(allTgIds, timeRange) : Promise.resolve(null),
+    ]);
 
     const summary = {
       total_campaigns: list.length,
@@ -134,8 +186,8 @@ router.get('/campaigns', requireAdmin, async (req: AuthRequest, res: Response) =
 
     const enriched = list.map((c: any) => {
       const campUsersAll = attributedUsers.filter(u => Number(u.social_campaign_code) === Number(c.code));
-      const campUsersPeriod = cutoffIso
-        ? campUsersAll.filter(u => u.created_at && u.created_at >= cutoffIso)
+      const campUsersPeriod = isPeriodFiltered
+        ? campUsersAll.filter(u => isInTimeRange(u.created_at, timeRange))
         : campUsersAll;
 
       let depositedUsers = 0;
@@ -147,16 +199,20 @@ router.get('/campaigns', requireAdmin, async (req: AuthRequest, res: Response) =
       let totalWagered = 0;
 
       for (const u of campUsersAll) {
-        const userDeps = depositsByTg[u.telegram_id] || [];
-        const hasDeposited = userDeps.length > 0;
-        const gamesCount = Number(u.total_games || 0);
-        const wageredAmt = Number(u.total_wagered || 0);
+        const depStat = depositsByTg[u.telegram_id];
+        const hasDeposited = Boolean(depStat && depStat.count > 0);
+        const gamesCount = playsByTg
+          ? (playsByTg[u.telegram_id]?.games || 0)
+          : Number(u.total_games || 0);
+        const wageredAmt = playsByTg
+          ? (playsByTg[u.telegram_id]?.wagered || 0)
+          : Number(u.total_wagered || 0);
         const hasPlayed = gamesCount > 0 || wageredAmt > 0;
 
-        if (hasDeposited) {
+        if (hasDeposited && depStat) {
           depositedUsers += 1;
-          depositCount += userDeps.length;
-          totalDepositAmount += userDeps.reduce((s, d) => s + d.amount, 0);
+          depositCount += depStat.count;
+          totalDepositAmount += depStat.amount;
         }
         if (hasPlayed) {
           playedUsers += 1;
@@ -171,7 +227,8 @@ router.get('/campaigns', requireAdmin, async (req: AuthRequest, res: Response) =
       const startedUsers = campUsersPeriod.length;
       const allTimeStarted = campUsersAll.length;
       const clicksCount = Math.max(Number(c.clicks_count || 0), allTimeStarted);
-      const conversionRate = allTimeStarted > 0 ? Math.round((depositedUsers / allTimeStarted) * 100) : 0;
+      const baseStarted = isPeriodFiltered ? Math.max(startedUsers, depositedUsers) : allTimeStarted;
+      const conversionRate = baseStarted > 0 ? Math.min(100, Math.round((depositedUsers / baseStarted) * 100)) : 0;
 
       summary.total_clicks += clicksCount;
       summary.total_started += startedUsers;
@@ -205,7 +262,8 @@ router.get('/campaigns', requireAdmin, async (req: AuthRequest, res: Response) =
 
     res.json({
       bot_username: botUsername,
-      period,
+      period: rawPeriod,
+      time_range: timeRange,
       campaigns: enriched,
       summary,
     });
@@ -224,12 +282,17 @@ router.get('/campaigns/:code/users', requireAdmin, async (req: AuthRequest, res:
       return;
     }
 
+    const rawPeriod = String(req.query.period || 'today');
+    const normalizedPeriod = normalizeSocialPeriod(rawPeriod);
+    const timeRange = getTimeFilterRangeIso(normalizedPeriod);
+    const isPeriodFiltered = Boolean(timeRange.from || timeRange.to);
+
     let { data: usersRaw, error: uErr } = await supabase
       .from('users')
       .select('id, telegram_id, first_name, username, main_balance, total_games, total_wins, total_wagered, created_at')
       .eq('social_campaign_code', codeNum)
       .order('created_at', { ascending: false })
-      .limit(300);
+      .limit(500);
 
     if (uErr && uErr.message?.includes('total_wagered')) {
       const fb = await supabase
@@ -237,7 +300,7 @@ router.get('/campaigns/:code/users', requireAdmin, async (req: AuthRequest, res:
         .select('id, telegram_id, first_name, username, main_balance, total_games, total_wins, created_at')
         .eq('social_campaign_code', codeNum)
         .order('created_at', { ascending: false })
-        .limit(300);
+        .limit(500);
       usersRaw = fb.data as any;
       uErr = fb.error;
     }
@@ -247,38 +310,39 @@ router.get('/campaigns/:code/users', requireAdmin, async (req: AuthRequest, res:
       return;
     }
 
-    const users = usersRaw || [];
-    const tgIds = users.map(u => u.telegram_id).filter(Boolean);
-    const depMap: Record<string, { amount: number; count: number; last_at: string | null }> = {};
+    const allUsers = usersRaw || [];
+    const tgIds = allUsers.map(u => u.telegram_id).filter(Boolean);
+    const [depMap, playsMap] = await Promise.all([
+      fetchDepositsByTg(tgIds, timeRange),
+      isPeriodFiltered ? fetchPeriodPlaysByTg(tgIds, timeRange) : Promise.resolve(null),
+    ]);
 
-    if (tgIds.length > 0) {
-      const { data: deps } = await supabase
-        .from('deposits')
-        .select('telegram_id, amount, created_at')
-        .in('telegram_id', tgIds)
-        .eq('status', 'approved')
-        .order('created_at', { ascending: false });
+    const enriched = allUsers
+      .map((u: any) => {
+        const dep = depMap[u.telegram_id];
+        const depositAmount = Number((dep?.amount || 0).toFixed(2));
+        const depositCount = dep?.count || 0;
+        const gamesCount = playsMap ? (playsMap[u.telegram_id]?.games || 0) : Number(u.total_games || 0);
+        const wageredAmt = playsMap ? (playsMap[u.telegram_id]?.wagered || 0) : Number(u.total_wagered || 0);
+        const joinedInPeriod = isInTimeRange(u.created_at, timeRange);
 
-      for (const d of deps || []) {
-        if (!depMap[d.telegram_id]) {
-          depMap[d.telegram_id] = { amount: 0, count: 0, last_at: d.created_at };
-        }
-        depMap[d.telegram_id].amount += Number(d.amount || 0);
-        depMap[d.telegram_id].count += 1;
-      }
-    }
+        return {
+          ...u,
+          deposit_amount: depositAmount,
+          deposit_count: depositCount,
+          last_deposit_at: dep?.last_at || null,
+          total_games: gamesCount,
+          total_wagered: Number(wageredAmt.toFixed(2)),
+          main_balance: Number(u.main_balance || 0),
+          joined_in_period: joinedInPeriod,
+        };
+      })
+      // In a period view, include users who joined, deposited, or played in that period
+      .filter((u: any) =>
+        !isPeriodFiltered || u.joined_in_period || u.deposit_count > 0 || u.total_games > 0
+      );
 
-    const enriched = users.map((u: any) => ({
-      ...u,
-      deposit_amount: Number((depMap[u.telegram_id]?.amount || 0).toFixed(2)),
-      deposit_count: depMap[u.telegram_id]?.count || 0,
-      last_deposit_at: depMap[u.telegram_id]?.last_at || null,
-      total_games: Number(u.total_games || 0),
-      total_wagered: Number(u.total_wagered || 0),
-      main_balance: Number(u.main_balance || 0),
-    }));
-
-    res.json({ code: codeNum, users: enriched });
+    res.json({ code: codeNum, period: rawPeriod, users: enriched });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Server error' });
   }
