@@ -20,6 +20,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
 import { t } from '../lib/translations';
+import WithdrawalLockedModal from '../components/WithdrawalLockedModal';
 
 interface SupportVideo {
   id: string;
@@ -143,6 +144,7 @@ export default function Withdraw() {
   const [accountNumber, setAccountNumber] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [withdrawalLocked, setWithdrawalLocked] = useState(Boolean(user?.withdrawal_locked));
 
   const getHeaders = () => {
     const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
@@ -276,6 +278,9 @@ export default function Withdraw() {
       if (feeRes.ok) {
         const raw = await feeRes.json();
         const s = raw.settings || raw;
+        if (raw.withdrawal_locked) {
+          setWithdrawalLocked(true);
+        }
         setFeeSettings({
           enabled: (s.is_enabled !== undefined ? s.is_enabled : s.enabled) ?? true,
           tier1_max: Number(s.tier1_max_amount ?? s.tier1_max ?? 2000),
@@ -357,6 +362,10 @@ export default function Withdraw() {
 
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 403 && data?.code === 'WITHDRAWAL_LOCKED') {
+          setWithdrawalLocked(true);
+          return;
+        }
         setError(data.error || 'Failed to submit.');
         return;
       }
@@ -1036,6 +1045,16 @@ export default function Withdraw() {
           )}
         </div>
       </div>
+
+      <WithdrawalLockedModal
+        isOpen={withdrawalLocked}
+        onClose={() => {
+          setWithdrawalLocked(false);
+          navigate('/');
+        }}
+        supportUsername={supportContact}
+        language={language}
+      />
     </div>
   );
 }

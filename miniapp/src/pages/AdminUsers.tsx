@@ -13,6 +13,7 @@ interface User {
   first_name: string;
   role: string;
   status: string;
+  withdrawal_locked?: boolean;
   main_balance: number;
   bonus_balance: number;
   total_wins: number;
@@ -26,6 +27,7 @@ interface UserDetail extends User {
   withdrawals: any[];
   totalDeposited: number;
   totalWithdrawn: number;
+  withdrawal_locked?: boolean;
   inviter_commission_rate?: number;
   inviterStats?: {
     totalInvited: number;
@@ -278,6 +280,30 @@ export default function AdminUsers() {
     finally { setStatusSaving(false); }
   };
 
+  const [withdrawLockSaving, setWithdrawLockSaving] = useState(false);
+  const toggleWithdrawalLock = async (locked: boolean) => {
+    if (!selected) return;
+    setWithdrawLockSaving(true);
+    try {
+      const res = await fetch(`${API_URL}/admin/users/${selected.telegram_id}/withdrawal-lock`, {
+        method: 'PUT',
+        headers: getHeaders(),
+        body: JSON.stringify({ withdrawal_locked: locked }),
+      });
+      const d = await res.json();
+      if (res.ok) {
+        showToast('success', locked ? 'Withdrawals locked (OFF)' : 'Withdrawals enabled (ON)');
+        setSelected(prev => (prev ? { ...prev, withdrawal_locked: locked } : prev));
+        setUsers(prev =>
+          prev.map(u => (u.telegram_id === selected.telegram_id ? { ...u, withdrawal_locked: locked } : u))
+        );
+      } else {
+        showToast('error', d.error || 'Failed');
+      }
+    } catch { showToast('error', 'Network error'); }
+    finally { setWithdrawLockSaving(false); }
+  };
+
   const handleResetPassword = async () => {
     if (!selected) return;
     const clean = resetPassValue.trim();
@@ -401,10 +427,11 @@ export default function AdminUsers() {
               {initial(u)}
             </div>
             <div className="flex-1 min-w-0">
-              <div className="flex items-center space-x-1.5 mb-0.5">
+              <div className="flex items-center space-x-1.5 mb-0.5 flex-wrap">
                 <span className="font-black text-[13px] text-slate-800 truncate">{u.first_name}</span>
                 <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-full ${ROLE_COLORS[u.role] || ROLE_COLORS['user']}`}>{u.role}</span>
                 {u.status === 'inactive' && <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700">Inactive</span>}
+                {u.withdrawal_locked && <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800">🔒 No Withdraw</span>}
               </div>
               <p className="text-[10px] text-slate-400 font-medium truncate">@{u.username} · ID {u.telegram_id}</p>
               <div className="flex items-center space-x-3 mt-1">
@@ -609,6 +636,46 @@ export default function AdminUsers() {
                     <button onClick={() => changeStatus('inactive')} disabled={statusSaving || selected.status === 'inactive'}
                       className={`flex-1 py-1.5 rounded-xl text-[10px] font-black border transition-all disabled:opacity-50 ${selected.status === 'inactive' ? 'bg-rose-50 text-rose-600 border-rose-200' : 'bg-white text-slate-600 border-slate-200 active:scale-95'}`}>
                       🚫 Inactive
+                    </button>
+                  </div>
+                </div>
+
+                {/* ─── WITHDRAWAL LOCK CONTROL (Default: ON) ─── */}
+                <div className="bg-white border border-slate-200 rounded-2xl p-3 mb-3">
+                  <div className="flex items-center justify-between mb-2">
+                    <p className="text-[11px] font-black text-slate-700">💸 Withdrawal Access</p>
+                    <span className={`text-[9px] font-black px-2 py-0.5 rounded-full border ${
+                      selected.withdrawal_locked
+                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    }`}>
+                      {selected.withdrawal_locked ? '🔒 Locked (OFF)' : '✅ Allowed (Default ON)'}
+                    </span>
+                  </div>
+                  <div className="flex space-x-1.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleWithdrawalLock(false)}
+                      disabled={withdrawLockSaving || !selected.withdrawal_locked}
+                      className={`flex-1 py-1.5 rounded-xl text-[10px] font-black border transition-all disabled:opacity-50 ${
+                        !selected.withdrawal_locked
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : 'bg-white text-slate-600 border-slate-200 active:scale-95'
+                      }`}
+                    >
+                      ✅ Withdrawal ON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleWithdrawalLock(true)}
+                      disabled={withdrawLockSaving || Boolean(selected.withdrawal_locked)}
+                      className={`flex-1 py-1.5 rounded-xl text-[10px] font-black border transition-all disabled:opacity-50 ${
+                        selected.withdrawal_locked
+                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : 'bg-white text-slate-600 border-slate-200 active:scale-95'
+                      }`}
+                    >
+                      🔒 Lock Withdraw (OFF)
                     </button>
                   </div>
                 </div>

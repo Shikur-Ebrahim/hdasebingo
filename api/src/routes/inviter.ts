@@ -16,17 +16,17 @@ router.get('/dashboard', validateTelegramAuth, async (req: AuthRequest, res) => 
 
     let { data: inviter, error: userErr } = await supabase
       .from('users')
-      .select('id, telegram_id, username, first_name, role, main_balance, bonus_balance, inviter_commission_rate, created_at')
+      .select('id, telegram_id, username, first_name, role, main_balance, bonus_balance, inviter_commission_rate, withdrawal_locked, password_hash, created_at')
       .eq('telegram_id', telegramId)
       .maybeSingle();
 
-    if (userErr && userErr.message?.includes('inviter_commission_rate')) {
+    if (userErr && (userErr.message?.includes('inviter_commission_rate') || userErr.message?.includes('withdrawal_locked') || userErr.message?.includes('password_hash'))) {
       const fb = await supabase
         .from('users')
         .select('id, telegram_id, username, first_name, role, main_balance, bonus_balance, created_at')
         .eq('telegram_id', telegramId)
         .maybeSingle();
-      inviter = fb.data ? { ...fb.data, inviter_commission_rate: DEFAULT_INVITER_RATE_PCT } : null;
+      inviter = fb.data ? { ...fb.data, inviter_commission_rate: DEFAULT_INVITER_RATE_PCT, withdrawal_locked: false, password_hash: null } : null;
     }
 
     if (!inviter) {
@@ -205,6 +205,8 @@ router.get('/dashboard', validateTelegramAuth, async (req: AuthRequest, res) => 
         main_balance: Number(inviter.main_balance || 0),
         bonus_balance: Number(inviter.bonus_balance || 0),
         commission_rate: commissionRate,
+        withdrawal_locked: Boolean((inviter as any).withdrawal_locked),
+        has_password: Boolean((inviter as any).password_hash),
         official_room_id: HDASE_OFFICIAL_ROOM_ID,
         bot_invite_link: `https://t.me/${botUsername}?start=ref_${inviter.telegram_id}_room_${HDASE_OFFICIAL_ROOM_ID}`,
       },

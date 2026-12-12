@@ -77,20 +77,27 @@ const requireAdmin = async (
 agentWithdrawRouter.get('/fee-settings', requireAgent, async (req: AuthRequest, res: Response) => {
   try {
     const telegramId = req.telegramUser!.id.toString();
-    const { data: user } = await supabase
+    let { data: user, error: uErr } = await supabase
       .from('users')
-      .select('role')
+      .select('role, withdrawal_locked')
       .eq('telegram_id', telegramId)
       .maybeSingle();
 
+    if (uErr && uErr.message?.includes('withdrawal_locked')) {
+      const fb = await supabase.from('users').select('role').eq('telegram_id', telegramId).maybeSingle();
+      user = fb.data ? { ...fb.data, withdrawal_locked: false } : null;
+    }
+
+    const withdrawalLocked = Boolean((user as any)?.withdrawal_locked);
+
     if ((user?.role || '').toLowerCase() === 'inviter') {
       const userFee = await getWithdrawalFeeSettings();
-      res.json({ ok: true, fee_mode: 'user', settings: userFee });
+      res.json({ ok: true, fee_mode: 'user', settings: userFee, withdrawal_locked: withdrawalLocked });
       return;
     }
 
     const settings = await getAgencyWithdrawalFeeSettings();
-    res.json({ ok: true, fee_mode: 'agency', settings });
+    res.json({ ok: true, fee_mode: 'agency', settings, withdrawal_locked: withdrawalLocked });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -132,12 +139,29 @@ agentWithdrawRouter.post('/request', requireAgent, async (req: AuthRequest, res:
     return;
   }
 
-  // 4. Check user's main balance & role
-  const { data: user } = await supabase
+  // 4. Check user's main balance, role, and withdrawal lock status
+  let { data: user, error: uErr } = await supabase
     .from('users')
-    .select('main_balance, first_name, username, role')
+    .select('main_balance, first_name, username, role, withdrawal_locked')
     .eq('telegram_id', telegramId)
     .single();
+
+  if (uErr && uErr.message?.includes('withdrawal_locked')) {
+    const fb = await supabase
+      .from('users')
+      .select('main_balance, first_name, username, role')
+      .eq('telegram_id', telegramId)
+      .single();
+    user = fb.data ? { ...fb.data, withdrawal_locked: false } : null;
+  }
+
+  if (user && (user as any).withdrawal_locked) {
+    res.status(403).json({
+      code: 'WITHDRAWAL_LOCKED',
+      error: 'Withdrawals are currently locked on your account. Please contact Admin.',
+    });
+    return;
+  }
 
   if (!user || Number(user.main_balance || 0) < numAmount) {
     res.status(400).json({

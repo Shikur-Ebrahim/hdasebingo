@@ -1354,23 +1354,36 @@ router.get('/users', async (req, res) => {
   const limitNum = Math.min(50, parseInt(limit as string));
   const offset = (pageNum - 1) * limitNum;
 
-  let query = supabase
-    .from('users')
-    .select('id, telegram_id, username, first_name, role, status, main_balance, bonus_balance, total_wins, created_at', { count: 'exact' });
+  const buildUsersQuery = (withLockCol: boolean) => {
+    let query = supabase
+      .from('users')
+      .select(
+        withLockCol
+          ? 'id, telegram_id, username, first_name, role, status, withdrawal_locked, main_balance, bonus_balance, total_wins, created_at'
+          : 'id, telegram_id, username, first_name, role, status, main_balance, bonus_balance, total_wins, created_at',
+        { count: 'exact' }
+      );
 
-  if (role && role !== 'all' && ['user', 'agent', 'worker', 'promoter', 'inviter', 'admin'].includes(role as string)) {
-    query = query.eq('role', role);
+    if (role && role !== 'all' && ['user', 'agent', 'worker', 'promoter', 'inviter', 'admin'].includes(role as string)) {
+      query = query.eq('role', role);
+    }
+
+    if (search) {
+      query = query.or(`username.ilike.%${search}%,first_name.ilike.%${search}%,telegram_id.eq.${search}`);
+    }
+
+    return query
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limitNum - 1);
+  };
+
+  let { data, error, count } = await buildUsersQuery(true);
+  if (error && error.message?.includes('withdrawal_locked')) {
+    const fb = await buildUsersQuery(false);
+    data = fb.data as any;
+    error = fb.error;
+    count = fb.count;
   }
-
-  if (search) {
-    query = query.or(`username.ilike.%${search}%,first_name.ilike.%${search}%,telegram_id.eq.${search}`);
-  }
-
-  query = query
-    .order('created_at', { ascending: false })
-    .range(offset, offset + limitNum - 1);
-
-  const { data, error, count } = await query;
   if (error) { res.status(500).json({ error: error.message }); return; }
 
   const telegramIds = (data || []).map((u: any) => u.telegram_id);
@@ -1516,6 +1529,16 @@ router.put('/users/:telegramId/status', async (req, res) => {
   const { error } = await supabase.from('users').update({ status }).eq('telegram_id', req.params.telegramId);
   if (error) { res.status(500).json({ error: error.message }); return; }
   res.json({ success: true });
+});
+
+router.put('/users/:telegramId/withdrawal-lock', async (req, res) => {
+  const locked = Boolean(req.body?.withdrawal_locked);
+  const { error } = await supabase
+    .from('users')
+    .update({ withdrawal_locked: locked })
+    .eq('telegram_id', req.params.telegramId);
+  if (error) { res.status(500).json({ error: error.message }); return; }
+  res.json({ success: true, withdrawal_locked: locked });
 });
 
 router.put('/users/:telegramId/reset-password', async (req, res) => {

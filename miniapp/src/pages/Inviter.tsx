@@ -24,10 +24,17 @@ import {
   Coins,
   Landmark,
   Globe,
+  KeyRound,
+  Eye,
+  EyeOff,
+  X,
+  AlertCircle,
+  Lock,
 } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
 import AgentAttackBank from '../components/AgentAttackBank';
 import AgentWithdrawModal from '../components/AgentWithdrawModal';
+import WithdrawalLockedModal from '../components/WithdrawalLockedModal';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
@@ -75,6 +82,8 @@ interface InviterDashboardResponse {
     main_balance: number;
     bonus_balance: number;
     commission_rate: number;
+    withdrawal_locked?: boolean;
+    has_password?: boolean;
     official_room_id: string;
     bot_invite_link: string;
   };
@@ -144,6 +153,25 @@ const INVITER_I18N = {
     webCopied: 'Web Link Copied!',
     qrTitle: 'Your Inviter QR Code',
     qrDesc: 'Players scanning this QR code start HDASE BINGO linked directly to your account.',
+    profileTitle: 'Inviter Profile & PWA Login',
+    telegramIdLabel: 'Your Telegram ID',
+    copyId: 'Copy ID',
+    idCopied: 'Copied!',
+    pwaHint: 'Use this Telegram ID and your password below to log in on the PWA app.',
+    withdrawStatusLabel: 'Withdrawal Access',
+    withdrawOpen: 'Allowed (ON)',
+    withdrawLocked: 'Locked by Admin',
+    passwordTitle: 'PWA App Password',
+    passwordDesc: 'Set or change your password for logging in on the browser / PWA app.',
+    currPassPlaceholder: 'Current Password',
+    newPassPlaceholder: 'New Password (min 4 chars)',
+    confirmPassPlaceholder: 'Confirm New Password',
+    savePassword: 'Save Password',
+    savingPassword: 'Saving...',
+    passMinErr: 'Password must be at least 4 characters',
+    passMatchErr: 'Passwords do not match',
+    currPassErr: 'Please enter your current password',
+    passSavedMsg: 'Password saved! You can now sign in on PWA with your Telegram ID.',
   },
   am: {
     badge: 'ጋባዥ',
@@ -197,6 +225,25 @@ const INVITER_I18N = {
     webCopied: 'የዌብ ሊንክ ተቀድቷል!',
     qrTitle: 'የእርስዎ የጋባዥ QR ኮድ',
     qrDesc: 'ይህን QR ኮድ የቃኙ ተጫዋቾች በቀጥታ በእርስዎ ስም ይመዘገባሉ።',
+    profileTitle: 'የጋባዥ መገለጫ እና PWA መግቢያ',
+    telegramIdLabel: 'የእርስዎ ቴሌግራም ID',
+    copyId: 'ID ቅዳ',
+    idCopied: 'ተቀድቷል!',
+    pwaHint: 'በPWA አፕ ለመግባት ይህን የቴሌግራም ID እና የይለፍ ቃልዎን ይጠቀሙ።',
+    withdrawStatusLabel: 'ገንዘብ ማውጣት ሁኔታ',
+    withdrawOpen: 'ክፍት ነው (ON)',
+    withdrawLocked: 'በአድሚን ታግዷል',
+    passwordTitle: 'የPWA መግቢያ ይለፍ ቃል',
+    passwordDesc: 'በብራውዘር / PWA አፕ ለመግባት የይለፍ ቃልዎን ያዘጋጁ ወይም ይቀይሩ።',
+    currPassPlaceholder: 'የአሁኑ ይለፍ ቃል',
+    newPassPlaceholder: 'አዲስ ይለፍ ቃል (ቢያንስ 4 ፊደል)',
+    confirmPassPlaceholder: 'አዲሱን ይለፍ ቃል ያረጋግጡ',
+    savePassword: 'የይለፍ ቃል አስቀምጥ',
+    savingPassword: 'በማስቀመጥ ላይ...',
+    passMinErr: 'የይለፍ ቃል ቢያንስ 4 ፊደል መሆን አለበት',
+    passMatchErr: 'የይለፍ ቃሎች አይመሳሰሉም',
+    currPassErr: 'እባክዎ የአሁኑን ይለፍ ቃል ያስገቡ',
+    passSavedMsg: 'የይለፍ ቃልዎ ተቀምጧል! አሁን በቴሌግራም IDዎ PWA ላይ መግባት ይችላሉ።',
   },
 } as const;
 
@@ -269,6 +316,18 @@ export default function Inviter() {
   // Dedicated Agent/Promoter/Inviter Bank + Withdrawal modals
   const [showAttackBank, setShowAttackBank] = useState(false);
   const [withdrawModalStep, setWithdrawModalStep] = useState<'amount' | 'history' | null>(null);
+  const [showWithdrawLockedPopup, setShowWithdrawLockedPopup] = useState(false);
+
+  // Inviter Profile & PWA Password modal state
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
+  const [currPass, setCurrPass] = useState('');
+  const [newPass, setNewPass] = useState('');
+  const [confirmPass, setConfirmPass] = useState('');
+  const [showNewPass, setShowNewPass] = useState(false);
+  const [passLoading, setPassLoading] = useState(false);
+  const [passError, setPassError] = useState<string | null>(null);
+  const [passSuccess, setPassSuccess] = useState<string | null>(null);
 
   const loadDashboard = useCallback(async (isSilent = false) => {
     if (!isSilent && !data) setLoading(true);
@@ -310,6 +369,9 @@ export default function Inviter() {
 
   const commissionRate = data?.inviter?.commission_rate ?? Number(user?.inviter_commission_rate ?? 10);
   const mainBalance = Number(user?.main_balance ?? data?.inviter?.main_balance ?? 0);
+  const isWithdrawalLocked = Boolean(user?.withdrawal_locked || data?.inviter?.withdrawal_locked);
+  const isInsideTelegram = typeof WebApp !== 'undefined' && Boolean(WebApp.initData && WebApp.initData.trim() !== '');
+  const needsCurrentPass = !isInsideTelegram && Boolean(user?.password_hash || data?.inviter?.has_password);
   const stats = data?.stats || {
     total_invited: 0,
     deposited_invited_count: 0,
@@ -372,6 +434,63 @@ export default function Inviter() {
     loadDashboard(true);
   };
 
+  const handleCopyTelegramId = async () => {
+    if (!tgId) return;
+    try {
+      await navigator.clipboard.writeText(tgId);
+      setCopiedId(true);
+      if (typeof WebApp !== 'undefined' && WebApp.HapticFeedback) {
+        WebApp.HapticFeedback.impactOccurred('light');
+      }
+      setTimeout(() => setCopiedId(false), 2000);
+    } catch {}
+  };
+
+  const handleSavePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPassError(null);
+    setPassSuccess(null);
+
+    if (needsCurrentPass && !currPass.trim()) {
+      setPassError(txt.currPassErr);
+      return;
+    }
+    if (!newPass || newPass.trim().length < 4) {
+      setPassError(txt.passMinErr);
+      return;
+    }
+    if (newPass.trim() !== confirmPass.trim()) {
+      setPassError(txt.passMatchErr);
+      return;
+    }
+
+    setPassLoading(true);
+    try {
+      const res = await fetch(`${API_URL}/auth/set-password`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          password: newPass.trim(),
+          current_password: currPass.trim() || undefined,
+        }),
+      });
+      const resJson = await res.json();
+      if (!res.ok) {
+        throw new Error(resJson.error || 'Failed to save password');
+      }
+      setPassSuccess(txt.passSavedMsg);
+      setCurrPass('');
+      setNewPass('');
+      setConfirmPass('');
+      fetchUser();
+      loadDashboard(true);
+    } catch (err: any) {
+      setPassError(err.message || 'Failed to save password');
+    } finally {
+      setPassLoading(false);
+    }
+  };
+
   if (loading && !data) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 space-y-3">
@@ -386,9 +505,21 @@ export default function Inviter() {
       {/* ─── TOP HEADER (Mobile-first compact) ─── */}
       <div className="bg-gradient-to-br from-slate-900 via-teal-950 to-emerald-950 text-white px-3.5 pt-4 pb-5 rounded-b-3xl shadow-lg">
         <div className="flex items-center justify-between gap-2 mb-3.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-teal-400 to-emerald-500 flex items-center justify-center font-black text-base text-slate-950 shadow-md shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setPassError(null);
+              setPassSuccess(null);
+              setShowProfileModal(true);
+            }}
+            className="flex items-center gap-2.5 min-w-0 text-left group active:scale-95 transition-transform cursor-pointer"
+            title="View ID & Password Settings"
+          >
+            <div className="relative w-10 h-10 rounded-2xl bg-gradient-to-br from-teal-400 to-emerald-500 flex items-center justify-center font-black text-base text-slate-950 shadow-md shrink-0 ring-2 ring-white/20 group-hover:ring-teal-300/60">
               {(user?.first_name || data?.inviter?.first_name || 'I').charAt(0).toUpperCase()}
+              <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-slate-900 border border-teal-300/60 flex items-center justify-center">
+                <KeyRound size={8} className="text-teal-300" />
+              </span>
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
@@ -404,7 +535,7 @@ export default function Inviter() {
                 <span>{commissionRate}% {txt.perDepositSuffix}</span>
               </div>
             </div>
-          </div>
+          </button>
 
           <div className="flex items-center gap-1.5 shrink-0">
             {/* EN / AM Language Toggle (Default EN) */}
@@ -458,10 +589,20 @@ export default function Inviter() {
             </button>
             <button
               type="button"
-              onClick={() => setWithdrawModalStep('amount')}
-              className="py-2 px-2 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950 text-[11px] font-black flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer"
+              onClick={() => {
+                if (isWithdrawalLocked) {
+                  setShowWithdrawLockedPopup(true);
+                } else {
+                  setWithdrawModalStep('amount');
+                }
+              }}
+              className={`py-2 px-2 rounded-xl text-[11px] font-black flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer ${
+                isWithdrawalLocked
+                  ? 'bg-rose-500/85 hover:bg-rose-500 text-white'
+                  : 'bg-gradient-to-r from-emerald-400 to-teal-400 hover:from-emerald-300 hover:to-teal-300 text-slate-950'
+              }`}
             >
-              <ArrowUpFromLine size={13} className="shrink-0" />
+              {isWithdrawalLocked ? <Lock size={13} className="shrink-0" /> : <ArrowUpFromLine size={13} className="shrink-0" />}
               <span className="truncate">{txt.withdraw}</span>
             </button>
           </div>
@@ -856,6 +997,162 @@ export default function Inviter() {
             setShowAttackBank(true);
           }}
         />
+      )}
+
+      {/* ─── WITHDRAWAL LOCKED POPUP (Contact Admin) ─── */}
+      <WithdrawalLockedModal
+        isOpen={showWithdrawLockedPopup}
+        onClose={() => setShowWithdrawLockedPopup(false)}
+        language={lang}
+      />
+
+      {/* ─── INVITER PROFILE & PWA PASSWORD MODAL ─── */}
+      {showProfileModal && (
+        <div
+          className="fixed inset-0 z-[220] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={e => {
+            if (e.target === e.currentTarget) setShowProfileModal(false);
+          }}
+        >
+          <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+            {/* Modal Header */}
+            <div className="bg-gradient-to-r from-slate-900 via-teal-950 to-emerald-950 text-white px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-teal-400 to-emerald-500 text-slate-950 font-black text-lg flex items-center justify-center shrink-0">
+                  {(user?.first_name || data?.inviter?.first_name || 'I').charAt(0).toUpperCase()}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="font-black text-sm truncate">
+                      {user?.first_name || data?.inviter?.first_name || 'Inviter'}
+                    </h3>
+                    <span className="px-1.5 py-0.5 rounded-full bg-teal-400/20 border border-teal-300/30 text-teal-200 text-[9px] font-black uppercase">
+                      {txt.badge}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-teal-200/80 font-medium truncate">
+                    {user?.username || data?.inviter?.username
+                      ? `@${user?.username || data?.inviter?.username}`
+                      : txt.profileTitle}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProfileModal(false)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white active:scale-95 transition-all cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3.5 overflow-y-auto">
+              {/* Telegram ID Box */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black text-slate-500 uppercase tracking-wider">
+                    {txt.telegramIdLabel}
+                  </span>
+                  <span
+                    className={`text-[9.5px] font-black px-2 py-0.5 rounded-full border ${
+                      isWithdrawalLocked
+                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    }`}
+                  >
+                    {txt.withdrawStatusLabel}: {isWithdrawalLocked ? txt.withdrawLocked : txt.withdrawOpen}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3 py-2">
+                  <span className="font-mono text-sm font-black text-slate-800 select-all">{tgId}</span>
+                  <button
+                    type="button"
+                    onClick={handleCopyTelegramId}
+                    className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-black flex items-center gap-1 active:scale-95 transition-all cursor-pointer"
+                  >
+                    {copiedId ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                    <span>{copiedId ? txt.idCopied : txt.copyId}</span>
+                  </button>
+                </div>
+                <p className="text-[10px] text-slate-500 font-medium">{txt.pwaHint}</p>
+              </div>
+
+              {/* Set / Update PWA Password Form */}
+              <form
+                onSubmit={handleSavePassword}
+                className="bg-white border border-amber-200/90 rounded-2xl p-3.5 space-y-2.5 shadow-2xs"
+              >
+                <div className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center">
+                    <KeyRound size={14} />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-black text-slate-800">{txt.passwordTitle}</h4>
+                    <p className="text-[10px] text-slate-400 font-medium">{txt.passwordDesc}</p>
+                  </div>
+                </div>
+
+                {passError && (
+                  <div className="p-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold flex items-center gap-1.5">
+                    <AlertCircle size={13} className="shrink-0" />
+                    <span>{passError}</span>
+                  </div>
+                )}
+
+                {passSuccess && (
+                  <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold flex items-center gap-1.5">
+                    <CheckCircle2 size={13} className="shrink-0" />
+                    <span>{passSuccess}</span>
+                  </div>
+                )}
+
+                {needsCurrentPass && (
+                  <input
+                    type="password"
+                    placeholder={txt.currPassPlaceholder}
+                    value={currPass}
+                    onChange={e => setCurrPass(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 focus:border-amber-400 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 outline-none"
+                  />
+                )}
+
+                <div className="relative">
+                  <input
+                    type={showNewPass ? 'text' : 'password'}
+                    placeholder={txt.newPassPlaceholder}
+                    value={newPass}
+                    onChange={e => setNewPass(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 focus:border-amber-400 rounded-xl px-3 py-2 pr-9 text-xs font-bold text-slate-800 outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPass(p => !p)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    {showNewPass ? <EyeOff size={14} /> : <Eye size={14} />}
+                  </button>
+                </div>
+
+                <input
+                  type={showNewPass ? 'text' : 'password'}
+                  placeholder={txt.confirmPassPlaceholder}
+                  value={confirmPass}
+                  onChange={e => setConfirmPass(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 focus:border-amber-400 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 outline-none"
+                />
+
+                <button
+                  type="submit"
+                  disabled={passLoading || !newPass || !confirmPass}
+                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  <KeyRound size={13} />
+                  <span>{passLoading ? txt.savingPassword : txt.savePassword}</span>
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

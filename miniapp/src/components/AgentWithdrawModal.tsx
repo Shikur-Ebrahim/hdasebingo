@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
 import { VERIFIED_BANKS, getBankDetails, BankItem } from './AgentAttackBank';
+import WithdrawalLockedModal from './WithdrawalLockedModal';
 
 const API = import.meta.env.VITE_API_URL || '/api';
 
@@ -127,6 +128,7 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank, initialS
   const [historyLoading, setHistoryLoading] = useState(false);
   const [successRecord, setSuccessRecord] = useState<AgentWithdrawalRecord | null>(null);
   const [feeMode, setFeeMode] = useState<'agency' | 'user'>(isInviter ? 'user' : 'agency');
+  const [withdrawalLocked, setWithdrawalLocked] = useState(Boolean(user?.withdrawal_locked));
   const [feeSettings, setFeeSettings] = useState<AgencyFeeSettings>(DEFAULT_AGENCY_FEE);
   const [userFeeSettings, setUserFeeSettings] = useState<UserFeeSettings>({
     is_enabled: true,
@@ -195,6 +197,9 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank, initialS
           .then(r => r.ok ? r.json() : null)
           .then(d => {
             if (isMounted && d?.settings) {
+              if (d.withdrawal_locked) {
+                setWithdrawalLocked(true);
+              }
               if (d.fee_mode === 'user') {
                 setFeeMode('user');
                 setUserFeeSettings(d.settings);
@@ -313,6 +318,11 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank, initialS
 
       const data = await res.json();
       if (!res.ok) {
+        if (res.status === 403 && data?.code === 'WITHDRAWAL_LOCKED') {
+          setWithdrawalLocked(true);
+          setPin('');
+          return;
+        }
         setError(data.error || 'Incorrect PIN or failed withdrawal request.');
         setPin('');
         if (typeof WebApp !== 'undefined' && WebApp.HapticFeedback) {
@@ -902,6 +912,11 @@ export default function AgentWithdrawModal({ onClose, onOpenAttackBank, initialS
 
         </div>
       </div>
+
+      <WithdrawalLockedModal
+        isOpen={withdrawalLocked && step !== 'history'}
+        onClose={onClose}
+      />
     </div>
   );
 }

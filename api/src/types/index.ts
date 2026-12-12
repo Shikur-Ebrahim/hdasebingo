@@ -7,6 +7,7 @@ export interface User {
   bonus_balance: number;
   role: 'admin' | 'worker' | 'agent' | 'promoter' | 'inviter' | 'user';
   inviter_commission_rate?: number;
+  withdrawal_locked?: boolean;
   total_games: number;
   total_wins: number;
 }

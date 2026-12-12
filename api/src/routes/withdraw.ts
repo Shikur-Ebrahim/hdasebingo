@@ -12,10 +12,12 @@ router.use(validateTelegramAuth);
 router.get('/fee-settings', async (req: AuthRequest, res) => {
   try {
     const telegramId = req.telegramUser!.id.toString();
-    const [feeSettings, { data: user }] = await Promise.all([
-      getWithdrawalFeeSettings(),
-      supabase.from('users').select('role').eq('telegram_id', telegramId).maybeSingle(),
-    ]);
+    let { data: user, error: uErr } = await supabase.from('users').select('role, withdrawal_locked').eq('telegram_id', telegramId).maybeSingle();
+    if (uErr && uErr.message?.includes('withdrawal_locked')) {
+      const fb = await supabase.from('users').select('role').eq('telegram_id', telegramId).maybeSingle();
+      user = fb.data ? { ...fb.data, withdrawal_locked: false } : null;
+    }
+    const feeSettings = await getWithdrawalFeeSettings();
     res.json({
       settings: feeSettings,
       // Flattened properties for easy and backwards-compatible consumption
@@ -33,6 +35,7 @@ router.get('/fee-settings', async (req: AuthRequest, res) => {
       tier3_fee_percent: feeSettings.tier3_fee_percent,
       user_role: user?.role || 'user',
       is_exempt: user?.role === 'agent' || user?.role === 'promoter',
+      withdrawal_locked: Boolean((user as any)?.withdrawal_locked),
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -97,12 +100,29 @@ router.post('/request', async (req: AuthRequest, res) => {
     return;
   }
 
-  // 3. Check user's main balance and role
-  const { data: user } = await supabase
+  // 3. Check user's main balance, role, and withdrawal lock status
+  let { data: user, error: uErr } = await supabase
     .from('users')
-    .select('main_balance, role')
+    .select('main_balance, role, withdrawal_locked')
     .eq('telegram_id', telegramId)
     .single();
+
+  if (uErr && uErr.message?.includes('withdrawal_locked')) {
+    const fb = await supabase
+      .from('users')
+      .select('main_balance, role')
+      .eq('telegram_id', telegramId)
+      .single();
+    user = fb.data ? { ...fb.data, withdrawal_locked: false } : null;
+  }
+
+  if (user && (user as any).withdrawal_locked) {
+    res.status(403).json({
+      code: 'WITHDRAWAL_LOCKED',
+      error: 'Withdrawals are currently locked on your account. Please contact Admin.',
+    });
+    return;
+  }
 
   if (!user || user.main_balance < amount) {
     res.status(400).json({ error: 'Insufficient main balance.' });
