@@ -5,7 +5,8 @@ export interface User {
   first_name: string;
   main_balance: number;
   bonus_balance: number;
-  role: 'admin' | 'worker' | 'agent' | 'promoter' | 'user';
+  role: 'admin' | 'worker' | 'agent' | 'promoter' | 'inviter' | 'user';
+  inviter_commission_rate?: number;
   total_games: number;
   total_wins: number;
 }

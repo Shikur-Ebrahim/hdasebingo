@@ -84,7 +84,8 @@ export async function startCommand(ctx: Context) {
   }
 
   const botUsername = 'hdasebingo_bot';
-  const invitePayload = effectiveRoomId ? `ref_${user.id}_room_${effectiveRoomId}` : `ref_${user.id}`;
+  const shareRoomId = (userRecord?.role === 'inviter') ? HDASE_OFFICIAL_ROOM_ID : effectiveRoomId;
+  const invitePayload = shareRoomId ? `ref_${user.id}_room_${shareRoomId}` : `ref_${user.id}`;
   const inviteLink = `https://t.me/${botUsername}?start=${invitePayload}`;
   const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(inviteLink)}`;
 

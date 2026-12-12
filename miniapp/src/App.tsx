@@ -38,6 +38,7 @@ function TelegramBackButton() {
     location.pathname === '/worker' ||
     location.pathname === '/agent' ||
     location.pathname === '/promoter' ||
+    location.pathname === '/inviter' ||
     location.pathname === '/join';
 
   useEffect(() => {
@@ -66,8 +67,8 @@ function Navigation() {
   const location = useLocation();
   const { user, isProfileOpen, setProfileOpen, language, setAuthModalOpen } = useGameStore();
 
-  // Hide the player bottom navigation if the user is an Admin, Worker, Agent, Promoter, or on the Join landing page
-  if (user?.role === 'admin' || user?.role === 'worker' || user?.role === 'agent' || user?.role === 'promoter' || location.pathname === '/join') {
+  // Hide the player bottom navigation if the user is an Admin, Worker, Agent, Promoter, Inviter, or on the Join landing page
+  if (user?.role === 'admin' || user?.role === 'worker' || user?.role === 'agent' || user?.role === 'promoter' || user?.role === 'inviter' || location.pathname === '/join') {
     return null;
   }
 
@@ -145,6 +146,10 @@ function RoleRouter() {
     return <Navigate to="/promoter" replace />;
   }
 
+  if (user?.role === 'inviter') {
+    return <Navigate to="/inviter" replace />;
+  }
+
   // Default user role sees the normal bingo home page
   return <Home />;
 }
@@ -173,6 +178,7 @@ import AdminSupportVideos from './pages/AdminSupportVideos';
 import SupportVideos from './pages/SupportVideos';
 import Agent from './pages/Agent';
 import Promoter from './pages/Promoter';
+import Inviter from './pages/Inviter';
 import RoomJoinLanding from './pages/RoomJoinLanding';
 
 
@@ -565,6 +571,7 @@ function App() {
           <Route path="/worker" element={<Worker />} />
           <Route path="/agent" element={<Agent />} />
           <Route path="/promoter" element={<Promoter />} />
+          <Route path="/inviter" element={<Inviter />} />
 
 
         </Routes></ErrorBoundary>

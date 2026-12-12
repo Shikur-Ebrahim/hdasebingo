@@ -12,13 +12,16 @@ export async function upsertUser(telegramId: string, username: string, firstName
     const cleanRef = inviterId.replace('ref_', '').trim();
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanRef);
     const { data: inviterUser } = await (isUuid
-      ? supabase.from('users').select('id, room_id').eq('id', cleanRef).maybeSingle()
-      : supabase.from('users').select('id, room_id').eq('telegram_id', cleanRef).maybeSingle()
+      ? supabase.from('users').select('id, room_id, role').eq('id', cleanRef).maybeSingle()
+      : supabase.from('users').select('id, room_id, role').eq('telegram_id', cleanRef).maybeSingle()
     );
     if (inviterUser?.id) {
       resolvedInviterUuid = inviterUser.id;
-      // Inherit the inviter's room so friends play in the same room!
-      if (!resolvedRoomId && inviterUser.room_id) {
+      if ((inviterUser as any).role === 'inviter') {
+        // Users invited by an Inviter always open the Official HDASE BINGO Room
+        resolvedRoomId = HDASE_OFFICIAL_ROOM_ID;
+      } else if (!resolvedRoomId && inviterUser.room_id) {
+        // Inherit the inviter's room so friends play in the same room!
         resolvedRoomId = inviterUser.room_id;
       }
     } else if (isUuid) {

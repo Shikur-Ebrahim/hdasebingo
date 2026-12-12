@@ -8,6 +8,7 @@ import { systemPlayerService, normalizeStakeConfigs, normalizeScheduleEnd } from
 import { invalidatePoolsCache } from './bingo';
 import { removeBotNotificationButtons, deleteBotNotificationMessages } from '../services/botNotifications';
 import { getAllLoyaltyRewards, createLoyaltyReward, revokeLoyaltyReward } from '../services/loyaltyService';
+import { trackInviterDepositPending, DEFAULT_INVITER_RATE_PCT } from '../services/inviterService';
 
 const router = Router();
 
@@ -337,7 +338,7 @@ router.post('/deposits/:id/approve', async (req, res) => {
   // Fetch depositor user record from public.users table
   const { data: depRecord, error: userFetchErr } = await supabase
     .from('users')
-    .select('id, telegram_id, main_balance, bonus_balance, inviter_id')
+    .select('id, telegram_id, first_name, username, main_balance, bonus_balance, inviter_id')
     .eq('telegram_id', String(deposit.telegram_id).trim())
     .maybeSingle();
 
@@ -481,9 +482,18 @@ router.post('/deposits/:id/approve', async (req, res) => {
     return;
   }
 
-  // 4. Update inviter's bonus balance if applicable
+  // 4. Handle inviter reward:
+  // - If inviter has role='inviter': record pending commission on EVERY deposit (unlocks to main_balance at 85% cartela play)
+  // - Otherwise (regular user/agent/promoter): legacy 1st deposit bonus_balance reward (untouched)
   let inviterTelegramId: string | null = null;
-  if (inviterId && inviterBonus > 0) {
+  const invTracker = await trackInviterDepositPending({
+    depositId: req.params.id,
+    depositAmount: depAmount,
+    depositor: depRecord,
+  });
+  if (invTracker.handledByInviterRole) {
+    inviterBonus = 0;
+  } else if (inviterId && inviterBonus > 0) {
     try {
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(inviterId);
       const { data: invRecord } = await (isUuid
@@ -836,8 +846,15 @@ router.post('/worker-deposits/create-and-approve', async (req: AuthRequest, res:
       return;
     }
 
-    // 5. Update inviter if applicable
-    if (inviterId && inviterBonus > 0) {
+    // 5. Handle inviter reward: role='inviter' tracks pending commission (unlocks at 85% play); others keep legacy 1st deposit bonus
+    const invTracker = await trackInviterDepositPending({
+      depositId: newDep.id,
+      depositAmount: depAmount,
+      depositor: depRecord,
+    });
+    if (invTracker.handledByInviterRole) {
+      inviterBonus = 0;
+    } else if (inviterId && inviterBonus > 0) {
       try {
         const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(inviterId);
         const { data: invRecord } = await (isUuid
@@ -1341,7 +1358,7 @@ router.get('/users', async (req, res) => {
     .from('users')
     .select('id, telegram_id, username, first_name, role, status, main_balance, bonus_balance, total_wins, created_at', { count: 'exact' });
 
-  if (role && role !== 'all' && ['user', 'agent', 'worker', 'promoter', 'admin'].includes(role as string)) {
+  if (role && role !== 'all' && ['user', 'agent', 'worker', 'promoter', 'inviter', 'admin'].includes(role as string)) {
     query = query.eq('role', role);
   }
 
@@ -1390,7 +1407,41 @@ router.get('/users/:telegramId', async (req, res) => {
   const totalDeposited = (dRes.data || []).filter((d: any) => d.status === 'approved').reduce((s: number, d: any) => s + Number(d.amount), 0);
   const totalWithdrawn = (wRes.data || []).filter((w: any) => w.status === 'approved').reduce((s: number, w: any) => s + Number(w.amount), 0);
 
-  res.json({ user, deposits: dRes.data || [], withdrawals: wRes.data || [], totalDeposited, totalWithdrawn });
+  let inviterStats: {
+    totalInvited: number;
+    releasedCommission: number;
+    pendingCommission: number;
+    commissionRate: number;
+  } | null = null;
+
+  if (user.role === 'inviter') {
+    const [{ count: invCnt }, { data: commRows }] = await Promise.all([
+      supabase
+        .from('users')
+        .select('*', { count: 'exact', head: true })
+        .or(`inviter_id.eq.${user.id},inviter_id.eq.${user.telegram_id}`),
+      supabase
+        .from('inviter_commissions')
+        .select('commission_amount, status')
+        .or(`inviter_id.eq.${user.id},inviter_telegram_id.eq.${user.telegram_id}`),
+    ]);
+
+    let releasedCommission = 0;
+    let pendingCommission = 0;
+    for (const c of commRows || []) {
+      if (c.status === 'released') releasedCommission += Number(c.commission_amount || 0);
+      else if (c.status === 'pending') pendingCommission += Number(c.commission_amount || 0);
+    }
+
+    inviterStats = {
+      totalInvited: invCnt || 0,
+      releasedCommission: Number(releasedCommission.toFixed(2)),
+      pendingCommission: Number(pendingCommission.toFixed(2)),
+      commissionRate: Number((user as any).inviter_commission_rate ?? DEFAULT_INVITER_RATE_PCT),
+    };
+  }
+
+  res.json({ user, deposits: dRes.data || [], withdrawals: wRes.data || [], totalDeposited, totalWithdrawn, inviterStats });
 });
 
 router.put('/users/:telegramId/balance', async (req, res) => {
@@ -1421,10 +1472,42 @@ router.put('/users/:telegramId/balance', async (req, res) => {
 
 router.put('/users/:telegramId/role', async (req, res) => {
   const { role } = req.body;
-  if (!['user', 'agent', 'worker', 'promoter', 'admin'].includes(role)) { res.status(400).json({ error: 'Invalid role' }); return; }
-  const { error } = await supabase.from('users').update({ role }).eq('telegram_id', req.params.telegramId);
+  if (!['user', 'agent', 'worker', 'promoter', 'inviter', 'admin'].includes(role)) { res.status(400).json({ error: 'Invalid role' }); return; }
+  const updateData: any = { role };
+  if (role === 'inviter') {
+    const { data: cur } = await supabase
+      .from('users')
+      .select('inviter_commission_rate')
+      .eq('telegram_id', req.params.telegramId)
+      .maybeSingle();
+    if (cur && (cur.inviter_commission_rate === null || cur.inviter_commission_rate === undefined)) {
+      updateData.inviter_commission_rate = DEFAULT_INVITER_RATE_PCT;
+    }
+  }
+  const { error } = await supabase.from('users').update(updateData).eq('telegram_id', req.params.telegramId);
+  if (error && error.message?.includes('inviter_commission_rate')) {
+    const fb = await supabase.from('users').update({ role }).eq('telegram_id', req.params.telegramId);
+    if (fb.error) { res.status(500).json({ error: fb.error.message }); return; }
+    res.json({ success: true });
+    return;
+  }
   if (error) { res.status(500).json({ error: error.message }); return; }
   res.json({ success: true });
+});
+
+router.put('/users/:telegramId/inviter-rate', async (req, res) => {
+  const rawRate = Number(req.body?.rate);
+  if (isNaN(rawRate) || rawRate < 0 || rawRate > 100) {
+    res.status(400).json({ error: 'Commission rate must be between 0 and 100%' });
+    return;
+  }
+  const rate = Number(rawRate.toFixed(2));
+  const { error } = await supabase
+    .from('users')
+    .update({ inviter_commission_rate: rate })
+    .eq('telegram_id', req.params.telegramId);
+  if (error) { res.status(500).json({ error: error.message }); return; }
+  res.json({ success: true, inviter_commission_rate: rate });
 });
 
 router.put('/users/:telegramId/status', async (req, res) => {

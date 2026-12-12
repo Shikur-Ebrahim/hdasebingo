@@ -376,32 +376,75 @@ export async function handleDepositAction(ctx: Context, action: 'approve' | 'rej
     // 6. Run inviter bonus, user notification, and other-worker notification updates
     await Promise.allSettled([
       (async () => {
-        if (inviterId && inviterBonus > 0) {
-          try {
-            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(inviterId);
-            const { data: invRecord } = await (isUuid
-              ? supabase.from('users').select('id, telegram_id, bonus_balance').eq('id', inviterId).maybeSingle()
-              : supabase.from('users').select('id, telegram_id, bonus_balance').eq('telegram_id', String(inviterId)).maybeSingle()
-            );
-            if (invRecord) {
-              await supabase
-                .from('users')
-                .update({
-                  bonus_balance: Number((Number(invRecord.bonus_balance || 0) + inviterBonus).toFixed(2)),
-                })
-                .eq('id', invRecord.id);
+        if (!depRecord.inviter_id) return;
+        try {
+          const invRef = String(depRecord.inviter_id).trim();
+          const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(invRef);
 
-              if (invRecord.telegram_id) {
-                await ctx.api.sendMessage(
-                  invRecord.telegram_id,
-                  `🎉 *Referral Bonus Received!*\n\nYour invited friend made their first deposit! You have received *${Number(inviterBonus).toLocaleString('en-US')} ETB* in your bonus balance. Keep inviting friends for more rewards! 🎁`,
-                  { parse_mode: 'Markdown' }
-                ).catch(() => {});
-              }
-            }
-          } catch (invErr) {
-            console.error('Failed to credit inviter in bot:', invErr);
+          let { data: invRecord, error: invErr } = await (isUuid
+            ? supabase.from('users').select('id, telegram_id, role, bonus_balance, inviter_commission_rate').eq('id', invRef).maybeSingle()
+            : supabase.from('users').select('id, telegram_id, role, bonus_balance, inviter_commission_rate').eq('telegram_id', invRef).maybeSingle()
+          );
+
+          if (invErr && invErr.message?.includes('inviter_commission_rate')) {
+            const fb = await (isUuid
+              ? supabase.from('users').select('id, telegram_id, role, bonus_balance').eq('id', invRef).maybeSingle()
+              : supabase.from('users').select('id, telegram_id, role, bonus_balance').eq('telegram_id', invRef).maybeSingle()
+            );
+            invRecord = fb.data ? { ...fb.data, inviter_commission_rate: 10 } : null;
           }
+
+          if (!invRecord) return;
+
+          if (invRecord.role === 'inviter') {
+            if (invRecord.id === depRecord.id || invRecord.telegram_id === targetTelegramId) return;
+            const ratePct = Math.max(0, Math.min(100, Number((invRecord as any).inviter_commission_rate ?? 10)));
+            const commAmt = Number(((depAmount * ratePct) / 100).toFixed(2));
+            const reqWager = Number((depAmount * 0.85).toFixed(2));
+            if (commAmt <= 0) return;
+
+            const { error: insErr } = await supabase
+              .from('inviter_commissions')
+              .insert({
+                inviter_id: invRecord.id,
+                inviter_telegram_id: String(invRecord.telegram_id),
+                invited_user_id: depRecord.id,
+                invited_telegram_id: targetTelegramId,
+                deposit_id: depositId,
+                deposit_amount: Number(depAmount.toFixed(2)),
+                commission_rate: ratePct,
+                commission_amount: commAmt,
+                required_wager: reqWager,
+                wagered_amount: 0,
+                status: 'pending',
+              });
+
+            if (!insErr && invRecord.telegram_id) {
+              const invitedLabel = depRecord.first_name || depRecord.username || `ID ${targetTelegramId}`;
+              await ctx.api.sendMessage(
+                invRecord.telegram_id,
+                `📥 *New Referral Deposit Tracked!*\n\n👤 Player: *${String(invitedLabel).replace(/[*_`[\]]/g, '')}*\n💵 Deposit: *${depAmount.toLocaleString('en-US')} ETB*\n🎁 Commission (${ratePct}%): *${commAmt.toLocaleString('en-US')} ETB* _(Pending Playthrough)_\n\n🎮 Unlocks into your *Main Balance* automatically once they buy *${reqWager.toLocaleString('en-US')} ETB* (85%) in cartelas.`,
+                { parse_mode: 'Markdown' }
+              ).catch(() => {});
+            }
+          } else if (inviterId && inviterBonus > 0) {
+            await supabase
+              .from('users')
+              .update({
+                bonus_balance: Number((Number(invRecord.bonus_balance || 0) + inviterBonus).toFixed(2)),
+              })
+              .eq('id', invRecord.id);
+
+            if (invRecord.telegram_id) {
+              await ctx.api.sendMessage(
+                invRecord.telegram_id,
+                `🎉 *Referral Bonus Received!*\n\nYour invited friend made their first deposit! You have received *${Number(inviterBonus).toLocaleString('en-US')} ETB* in your bonus balance. Keep inviting friends for more rewards! 🎁`,
+                { parse_mode: 'Markdown' }
+              ).catch(() => {});
+            }
+          }
+        } catch (invErr) {
+          console.error('Failed to handle inviter reward in bot:', invErr);
         }
       })(),
       (async () => {

@@ -48,11 +48,19 @@ router.get('/resolve-invite', async (req, res) => {
 
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawRef);
     const { data: inviterUser } = await (isUuid
-      ? supabase.from('users').select('id, telegram_id, room_id, first_name').eq('id', rawRef).maybeSingle()
-      : supabase.from('users').select('id, telegram_id, room_id, first_name').eq('telegram_id', rawRef).maybeSingle()
+      ? supabase.from('users').select('id, telegram_id, room_id, first_name, role').eq('id', rawRef).maybeSingle()
+      : supabase.from('users').select('id, telegram_id, room_id, first_name, role').eq('telegram_id', rawRef).maybeSingle()
     );
 
-    if (inviterUser?.room_id) {
+    if (inviterUser?.role === 'inviter') {
+      return res.json({
+        room_id: 'd7c9114a-e112-426f-8f9b-13c00050279c',
+        inviter_id: inviterUser.id,
+        inviter_name: inviterUser.first_name,
+      });
+    }
+
+    if (inviterUser?.role !== 'inviter' && inviterUser?.room_id) {
       return res.json({
         room_id: inviterUser.room_id,
         inviter_id: inviterUser.id,

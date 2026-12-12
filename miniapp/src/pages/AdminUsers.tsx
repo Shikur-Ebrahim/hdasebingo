@@ -26,6 +26,13 @@ interface UserDetail extends User {
   withdrawals: any[];
   totalDeposited: number;
   totalWithdrawn: number;
+  inviter_commission_rate?: number;
+  inviterStats?: {
+    totalInvited: number;
+    releasedCommission: number;
+    pendingCommission: number;
+    commissionRate: number;
+  } | null;
 }
 
 const ROLE_COLORS: Record<string, string> = {
@@ -33,16 +40,18 @@ const ROLE_COLORS: Record<string, string> = {
   worker: 'bg-orange-100 text-orange-700',
   agent: 'bg-blue-100 text-blue-700',
   promoter: 'bg-purple-100 text-purple-700',
+  inviter: 'bg-teal-100 text-teal-700',
   user: 'bg-slate-100 text-slate-600',
 };
 
-type RoleCategory = 'all' | 'user' | 'agent' | 'promoter' | 'worker' | 'admin';
+type RoleCategory = 'all' | 'user' | 'agent' | 'promoter' | 'inviter' | 'worker' | 'admin';
 
 const ROLE_TABS: { id: RoleCategory; label: string; icon: string }[] = [
   { id: 'all', label: 'All Users', icon: '👥' },
   { id: 'user', label: 'Players', icon: '👤' },
   { id: 'agent', label: 'Agents', icon: '🤝' },
   { id: 'promoter', label: 'Promoters', icon: '📣' },
+  { id: 'inviter', label: 'Inviters', icon: '🎁' },
   { id: 'worker', label: 'Workers', icon: '🔧' },
   { id: 'admin', label: 'Admins', icon: '👑' },
 ];
@@ -78,6 +87,8 @@ export default function AdminUsers() {
 
   // Role change state
   const [roleSaving, setRoleSaving] = useState(false);
+  const [inviterRateInput, setInviterRateInput] = useState('10');
+  const [inviterRateSaving, setInviterRateSaving] = useState(false);
 
   // Reset password state
   const [resetPassValue, setResetPassValue] = useState('');
@@ -119,7 +130,15 @@ export default function AdminUsers() {
       const res = await fetch(`${API_URL}/admin/users/${telegramId}`, { headers: getHeaders() });
       if (res.ok) {
         const data = await res.json();
-        setSelected(data.user ? { ...data.user, deposits: data.deposits, withdrawals: data.withdrawals, totalDeposited: data.totalDeposited, totalWithdrawn: data.totalWithdrawn } : null);
+        setSelected(data.user ? {
+          ...data.user,
+          deposits: data.deposits,
+          withdrawals: data.withdrawals,
+          totalDeposited: data.totalDeposited,
+          totalWithdrawn: data.totalWithdrawn,
+          inviterStats: data.inviterStats || null,
+        } : null);
+        setInviterRateInput(String(data.inviterStats?.commissionRate ?? data.user?.inviter_commission_rate ?? 10));
         setAdjField('main_balance');
         setAdjAmount('');
         setAdjNote('');
@@ -195,11 +214,47 @@ export default function AdminUsers() {
         showToast('success', `Role changed to ${role}`);
         setSelected(prev => prev ? { ...prev, role } : prev);
         fetchUsers(search, 1, selectedRole);
+        fetchDetail(selected.telegram_id);
       } else {
         showToast('error', d.error || 'Failed');
       }
     } catch { showToast('error', 'Network error'); }
     finally { setRoleSaving(false); }
+  };
+
+  const saveInviterRate = async () => {
+    if (!selected) return;
+    const rateNum = Number(inviterRateInput);
+    if (isNaN(rateNum) || rateNum < 0 || rateNum > 100) {
+      showToast('error', 'Rate must be 0–100%');
+      return;
+    }
+    setInviterRateSaving(true);
+    try {
+      const res = await fetch(`${API_URL}/admin/users/${selected.telegram_id}/inviter-rate`, {
+        method: 'PUT',
+        headers: getHeaders(),
+        body: JSON.stringify({ rate: rateNum }),
+      });
+      const d = await res.json();
+      if (res.ok) {
+        showToast('success', `Inviter rate updated to ${d.inviter_commission_rate}%`);
+        setSelected(prev =>
+          prev
+            ? {
+                ...prev,
+                inviter_commission_rate: d.inviter_commission_rate,
+                inviterStats: prev.inviterStats
+                  ? { ...prev.inviterStats, commissionRate: d.inviter_commission_rate }
+                  : prev.inviterStats,
+              }
+            : prev
+        );
+      } else {
+        showToast('error', d.error || 'Failed to update rate');
+      }
+    } catch { showToast('error', 'Network error'); }
+    finally { setInviterRateSaving(false); }
   };
 
   const [statusSaving, setStatusSaving] = useState(false);
@@ -341,7 +396,7 @@ export default function AdminUsers() {
             className="w-full bg-white rounded-2xl border border-gray-100 shadow-sm px-3 py-2.5 flex items-center space-x-3 active:scale-98 transition-all text-left">
             {/* Avatar */}
             <div className={`w-10 h-10 rounded-full flex items-center justify-center font-black text-sm text-white shrink-0 ${
-              u.role === 'admin' ? 'bg-rose-500' : u.role === 'worker' ? 'bg-orange-500' : u.role === 'agent' ? 'bg-blue-500' : 'bg-emerald-500'
+              u.role === 'admin' ? 'bg-rose-500' : u.role === 'worker' ? 'bg-orange-500' : u.role === 'agent' ? 'bg-blue-500' : u.role === 'promoter' ? 'bg-purple-500' : u.role === 'inviter' ? 'bg-teal-500' : 'bg-emerald-500'
             }`}>
               {initial(u)}
             </div>
@@ -396,7 +451,7 @@ export default function AdminUsers() {
                 {/* Profile card */}
                 <div className="flex items-center space-x-3 mb-4">
                   <div className={`w-12 h-12 rounded-full flex items-center justify-center font-black text-lg text-white shrink-0 ${
-                    selected.role === 'admin' ? 'bg-rose-500' : selected.role === 'worker' ? 'bg-orange-500' : selected.role === 'agent' ? 'bg-blue-500' : 'bg-emerald-500'
+                    selected.role === 'admin' ? 'bg-rose-500' : selected.role === 'worker' ? 'bg-orange-500' : selected.role === 'agent' ? 'bg-blue-500' : selected.role === 'promoter' ? 'bg-purple-500' : selected.role === 'inviter' ? 'bg-teal-500' : 'bg-emerald-500'
                   }`}>
                     {initial(selected)}
                   </div>
@@ -481,14 +536,67 @@ export default function AdminUsers() {
                 <div className="bg-white border border-slate-200 rounded-2xl p-3 mb-3">
                   <p className="text-[11px] font-black text-slate-700 mb-2">🛡️ Change Role</p>
                   <div className="grid grid-cols-3 gap-1.5">
-                    {['user', 'agent', 'worker', 'promoter', 'admin'].map(r => (
+                    {['user', 'agent', 'promoter', 'inviter', 'worker', 'admin'].map(r => (
                       <button key={r} onClick={() => changeRole(r)} disabled={roleSaving || selected.role === r}
                         className={`py-1.5 rounded-xl text-[10px] font-black border transition-all disabled:opacity-50 ${selected.role === r ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-200 active:scale-95'}`}>
-                        {r === 'admin' ? '👑 Admin' : r === 'worker' ? '🔧 Worker' : r === 'agent' ? '🤝 Agent' : r === 'promoter' ? '📣 Promoter' : '👤 User'}
+                        {r === 'admin' ? '👑 Admin' : r === 'worker' ? '🔧 Worker' : r === 'agent' ? '🤝 Agent' : r === 'promoter' ? '📣 Promoter' : r === 'inviter' ? '🎁 Inviter' : '👤 User'}
                       </button>
                     ))}
                   </div>
                 </div>
+
+                {/* ─── INVITER SETTINGS & ANALYTICS (When Role = Inviter) ─── */}
+                {selected.role === 'inviter' && (
+                  <div className="bg-teal-50/70 border border-teal-200 rounded-2xl p-3 mb-3 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <p className="text-[11px] font-black text-teal-900">🎁 Inviter Reward Settings (85% Playthrough)</p>
+                      <span className="text-[9.5px] font-black px-2 py-0.5 rounded-full bg-teal-600 text-white">
+                        Main Balance Payout
+                      </span>
+                    </div>
+
+                    {selected.inviterStats && (
+                      <div className="grid grid-cols-3 gap-1.5 text-center">
+                        <div className="bg-white rounded-xl p-2 border border-teal-100">
+                          <p className="text-[9px] font-bold text-slate-400 uppercase">Invited</p>
+                          <p className="text-xs font-black text-slate-800">{selected.inviterStats.totalInvited}</p>
+                        </div>
+                        <div className="bg-white rounded-xl p-2 border border-teal-100">
+                          <p className="text-[9px] font-bold text-emerald-600 uppercase">Released</p>
+                          <p className="text-xs font-black text-emerald-700">{fmt(selected.inviterStats.releasedCommission)} ETB</p>
+                        </div>
+                        <div className="bg-white rounded-xl p-2 border border-teal-100">
+                          <p className="text-[9px] font-bold text-amber-600 uppercase">Pending</p>
+                          <p className="text-xs font-black text-amber-700">{fmt(selected.inviterStats.pendingCommission)} ETB</p>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1 flex items-center bg-white border border-teal-200 rounded-xl px-2.5 py-1.5">
+                        <span className="text-[10px] font-bold text-slate-500 mr-2">Reward %:</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step="0.5"
+                          value={inviterRateInput}
+                          onChange={e => setInviterRateInput(e.target.value)}
+                          className="w-full text-xs font-black text-slate-800 outline-none"
+                        />
+                        <span className="text-xs font-black text-teal-700 ml-1">%</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={saveInviterRate}
+                        disabled={inviterRateSaving}
+                        className="px-3 py-2 rounded-xl bg-teal-600 text-white text-[11px] font-black active:scale-95 transition-all disabled:opacity-50"
+                      >
+                        {inviterRateSaving ? '...' : 'Save Rate'}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* ─── ACCOUNT STATUS ─── */}
                 <div className="bg-white border border-slate-200 rounded-2xl p-3 mb-3">

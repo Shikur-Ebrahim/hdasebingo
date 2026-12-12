@@ -77,12 +77,14 @@ router.post('/register', async (req, res) => {
       const cleanRef = promoter_ref.replace('ref_', '').trim();
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanRef);
       const { data: promoterUser } = await (isUuid
-        ? supabase.from('users').select('id, room_id').eq('id', cleanRef).maybeSingle()
-        : supabase.from('users').select('id, room_id').eq('telegram_id', cleanRef).maybeSingle()
+        ? supabase.from('users').select('id, room_id, role').eq('id', cleanRef).maybeSingle()
+        : supabase.from('users').select('id, room_id, role').eq('telegram_id', cleanRef).maybeSingle()
       );
       if (promoterUser?.id) {
         resolvedInviterUuid = promoterUser.id;
-        if (promoterUser.room_id) {
+        if (promoterUser.role === 'inviter') {
+          inviterRoomId = 'd7c9114a-e112-426f-8f9b-13c00050279c';
+        } else if (promoterUser.room_id) {
           inviterRoomId = promoterUser.room_id;
         }
       }
@@ -421,12 +423,14 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
     const cleanRef = rawPromoterRef.replace('ref_', '').trim();
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanRef);
     const { data: promoterUser } = await (isUuid
-      ? supabase.from('users').select('id, room_id').eq('id', cleanRef).maybeSingle()
-      : supabase.from('users').select('id, room_id').eq('telegram_id', cleanRef).maybeSingle()
+      ? supabase.from('users').select('id, room_id, role').eq('id', cleanRef).maybeSingle()
+      : supabase.from('users').select('id, room_id, role').eq('telegram_id', cleanRef).maybeSingle()
     );
     if (promoterUser?.id) {
       resolvedInviterUuid = promoterUser.id;
-      if (promoterUser.room_id) {
+      if (promoterUser.role === 'inviter') {
+        inviterRoomId = 'd7c9114a-e112-426f-8f9b-13c00050279c';
+      } else if (promoterUser.room_id) {
         inviterRoomId = promoterUser.room_id;
       }
     }

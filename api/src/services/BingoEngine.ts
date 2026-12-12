@@ -2,6 +2,7 @@ import { supabase } from './supabase';
 import { getSettings } from '../routes/adminSettings';
 import { systemPlayerService } from './systemPlayerService';
 import { invalidatePoolsCache } from '../routes/bingo';
+import { recordInviterWagersForFinishedGame } from './inviterService';
 
 const TICK_MS = 300; // 300ms responsive tick for exact call_interval_ms execution
 export const DEFAULT_ROOM_STAKES = [5, 10, 20, 35];
@@ -879,6 +880,7 @@ class BingoEngine {
 
       // Commission: ONLY taken from real players if real unique players >= 3 (above 2 players)
       await this.awardAgentCommission(roomId, realCartelasCount, stake, gameId, realUniqueCount);
+      await recordInviterWagersForFinishedGame(realPlayers, stake);
       await this.incrementRoomGames(roomId);
       systemPlayerService.cleanupGame(gameId);
       systemPlayerService.recordGameFinished(roomId, Number(stake));
@@ -996,6 +998,7 @@ class BingoEngine {
 
       console.log(`🤝 Game #${formatGameId(gameId)}: ${winners.length}-way tie — ${winnerNames} — ${splitPrize} ETB each`);
       await this.awardAgentCommission(roomId, realCartelasCount, stake, gameId, realUniqueCount);
+      await recordInviterWagersForFinishedGame(realPlayers, stake);
       await this.incrementRoomGames(roomId);
       systemPlayerService.cleanupGame(gameId);
       systemPlayerService.recordGameFinished(roomId, Number(stake));
@@ -1331,6 +1334,7 @@ class BingoEngine {
 
     console.log(`🏆 Manual BINGO Claim: Game #${formatGameId(gameId)} won by ${player.first_name} — ${finalPrize} ETB (Risk: -${roomOwnerRiskAmount} ETB)`);
     await this.awardAgentCommission(game.room_id, realCartelasCount, stake, gameId, realUniqueCount);
+    await recordInviterWagersForFinishedGame(realPlayers, stake);
     await this.incrementRoomGames(game.room_id);
     systemPlayerService.cleanupGame(gameId);
     systemPlayerService.recordGameFinished(game.room_id, Number(stake));
