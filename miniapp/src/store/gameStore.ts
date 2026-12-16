@@ -40,6 +40,23 @@ export interface Room {
   created_at?: string;
 }
 
+export interface ActiveBonusDrop {
+  id: string;
+  title: string;
+  subtitle: string;
+  title_am: string;
+  subtitle_am: string;
+  reward_amount: number;
+  max_claims: number;
+  claimed_count: number;
+  remaining_claims: number;
+  starts_at: string;
+  ends_at?: string | null;
+  status: 'scheduled' | 'active' | 'completed' | 'cancelled';
+  already_claimed: boolean;
+  claimed_at?: string | null;
+}
+
 interface GameStore {
   user: User | null;
   loading: boolean;
@@ -50,6 +67,7 @@ interface GameStore {
   language: 'en' | 'am';
   rooms: Room[];
   selectedRoomId: string | null;
+  activeBonusDrop: ActiveBonusDrop | null;
   isAuthModalOpen: boolean;
   setAuthModalOpen: (isOpen: boolean) => void;
   loginPwa: (user: User, token: string) => void;
@@ -58,6 +76,8 @@ interface GameStore {
   setProfileOpen: (isOpen: boolean) => void;
   toggleDarkMode: () => void;
   selectRoom: (roomId: string, persistManual?: boolean) => Promise<void>;
+  setActiveBonusDrop: (drop: ActiveBonusDrop | null) => void;
+  fetchActiveBonusDrop: () => Promise<void>;
   fetchUser: () => Promise<void>;
   refreshBalance: () => Promise<void>;
   subscribeToBalance: () => () => void;
@@ -88,9 +108,31 @@ export const useGameStore = create<GameStore>()(
       language: 'en',
       rooms: [],
       selectedRoomId: getInitialSelectedRoomId(),
+      activeBonusDrop: null,
       isAuthModalOpen: false,
 
       setAuthModalOpen: (isOpen: boolean) => set({ isAuthModalOpen: isOpen }),
+      setActiveBonusDrop: (drop: ActiveBonusDrop | null) => set({ activeBonusDrop: drop }),
+      fetchActiveBonusDrop: async () => {
+        try {
+          const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
+          const pwaToken = typeof window !== 'undefined'
+            ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
+            : null;
+          const headers: Record<string, string> = {};
+          if (initData) headers['x-telegram-init-data'] = initData;
+          if (pwaToken) {
+            headers['x-pwa-auth'] = pwaToken;
+            headers['x-pwa-token'] = pwaToken;
+            headers['Authorization'] = `Bearer ${pwaToken}`;
+          }
+          const res = await fetch(`${API_URL}/bonus/active?_t=${Date.now()}`, { headers });
+          if (res.ok) {
+            const data = await res.json();
+            set({ activeBonusDrop: data?.activeDrop || null });
+          }
+        } catch {}
+      },
       loginPwa: (user: User, token: string) => {
         if (typeof window !== 'undefined') {
           localStorage.setItem('hdase_pwa_token', token);

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { MemoryRouter, Routes, Route, Link, useLocation, Navigate, useNavigate } from 'react-router-dom';
-import { Gamepad2, Wallet, Trophy, User, Headphones, ShieldAlert, MessageCircle } from 'lucide-react';
+import { Gamepad2, Wallet, Trophy, User, Headphones, ShieldAlert, MessageCircle, Gift } from 'lucide-react';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from './store/gameStore';
 import { syncManifestWithRoom } from './lib/pwa';
 import { t } from './lib/translations';
+import { supabase } from './lib/supabase';
 
 import Home from './pages/Home';
 import Deposit from './pages/Deposit';
@@ -65,19 +66,23 @@ function TelegramBackButton() {
 
 function Navigation() {
   const location = useLocation();
-  const { user, isProfileOpen, setProfileOpen, language, setAuthModalOpen } = useGameStore();
+  const { user, isProfileOpen, setProfileOpen, language, setAuthModalOpen, activeBonusDrop } = useGameStore();
 
   // Hide the player bottom navigation if the user is an Admin, Worker, Agent, Promoter, Inviter, or on the Join landing page
   if (user?.role === 'admin' || user?.role === 'worker' || user?.role === 'agent' || user?.role === 'promoter' || user?.role === 'inviter' || location.pathname === '/join') {
     return null;
   }
 
+  const showBonusTab = Boolean(
+    (activeBonusDrop && activeBonusDrop.status === 'active' && activeBonusDrop.remaining_claims > 0) ||
+    location.pathname === '/bonus'
+  );
 
-
-  const navItems = [
+  const navItems: Array<{ path: string; label: string; icon: any; isBonus?: boolean }> = [
     { path: '/', label: t[language].nav.games, icon: Gamepad2 },
     { path: '/deposit', label: t[language].nav.deposit, icon: Wallet },
     { path: '/leaderboard', label: t[language].nav.leaderboard, icon: Trophy },
+    ...(showBonusTab ? [{ path: '/bonus', label: t[language].nav.bonus, icon: Gift, isBonus: true }] : []),
     { path: '#', label: t[language].nav.profile, icon: User },
   ];
 
@@ -88,10 +93,11 @@ function Navigation() {
           const Icon = item.icon;
           const isProfileTab = item.icon === User;
           const isActive = isProfileTab ? isProfileOpen : (!isProfileOpen && location.pathname === item.path);
+          const hasUnclaimedBonus = Boolean(item.isBonus && activeBonusDrop && !activeBonusDrop.already_claimed);
           
           return (
             <Link
-              key={item.label}
+              key={item.path + item.label}
               to={isProfileTab ? location.pathname : item.path}
               onClick={(e) => {
                 if (isProfileTab) {
@@ -104,12 +110,24 @@ function Navigation() {
                   setProfileOpen(false);
                 }
               }}
-              className={`flex flex-col items-center justify-center w-full h-full space-y-1 ${
-                isActive ? 'text-yellow-600 dark:text-yellow-500' : 'text-gray-400 dark:text-slate-500 hover:text-gray-600 dark:hover:text-slate-300'
+              className={`relative flex flex-col items-center justify-center w-full h-full space-y-1 ${
+                isActive
+                  ? 'text-yellow-600 dark:text-yellow-500'
+                  : item.isBonus
+                  ? 'text-orange-500 dark:text-amber-400'
+                  : 'text-gray-400 dark:text-slate-500 hover:text-gray-600 dark:hover:text-slate-300'
               }`}
             >
-              <Icon size={24} strokeWidth={isActive ? 2.5 : 2} />
-              <span className="text-[10px] font-medium">{item.label}</span>
+              <div className="relative">
+                <Icon size={24} strokeWidth={isActive ? 2.5 : 2} className={hasUnclaimedBonus && !isActive ? 'animate-bounce' : ''} />
+                {hasUnclaimedBonus && (
+                  <span className="absolute -top-0.5 -right-1 flex h-2.5 w-2.5">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500 border border-white dark:border-slate-900"></span>
+                  </span>
+                )}
+              </div>
+              <span className={`text-[10px] ${item.isBonus ? 'font-black' : 'font-medium'}`}>{item.label}</span>
             </Link>
           );
         })}
@@ -176,6 +194,8 @@ import AdminAgents from './pages/AdminAgents';
 import AdminPromoters from './pages/AdminPromoters';
 import AdminSupportVideos from './pages/AdminSupportVideos';
 import AdminSocialMedia from './pages/AdminSocialMedia';
+import AdminBonus from './pages/AdminBonus';
+import Bonus from './pages/Bonus';
 import SupportVideos from './pages/SupportVideos';
 import Agent from './pages/Agent';
 import Promoter from './pages/Promoter';
@@ -191,9 +211,40 @@ import Invite from './pages/Invite';
 import InvitedPeople from './pages/InvitedPeople';
 
 function App() {
-  const { user, fetchUser, fetchRooms, refreshBalance, subscribeToBalance, isDarkMode, isBlocked, setProfileOpen } = useGameStore();
+  const { user, fetchUser, fetchRooms, fetchActiveBonusDrop, refreshBalance, subscribeToBalance, isDarkMode, isBlocked, setProfileOpen } = useGameStore();
   const [supportUsername, setSupportUsername] = useState<string>('');
   const [isAppInitializing, setIsAppInitializing] = useState(true);
+
+  // Live Flash Bonus Drops monitor (immediate + realtime + 15s schedule check)
+  useEffect(() => {
+    fetchActiveBonusDrop();
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        fetchActiveBonusDrop();
+      }
+    }, 15000);
+
+    const bonusChannel = supabase
+      .channel(`bonus-drops-live-${Date.now()}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'bonus_drops' }, () => {
+        fetchActiveBonusDrop();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'bonus_drop_claims' }, () => {
+        fetchActiveBonusDrop();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, (payload: any) => {
+        const key = payload?.new?.key || payload?.old?.key;
+        if (key === 'bonus_drops_store' || key === 'bonus_drop_claims_store') {
+          fetchActiveBonusDrop();
+        }
+      })
+      .subscribe();
+
+    return () => {
+      clearInterval(timer);
+      supabase.removeChannel(bonusChannel);
+    };
+  }, [fetchActiveBonusDrop, user?.telegram_id]);
 
   // Global Realtime Balance Sync & Fast 2.5s Heartbeat
   useEffect(() => {
@@ -575,6 +626,7 @@ function App() {
           <Route path="/invited" element={<InvitedPeople />} />
           <Route path="/withdraw" element={<Withdraw />} />
           <Route path="/leaderboard" element={<Leaderboard />} />
+          <Route path="/bonus" element={<Bonus />} />
           <Route path="/rules" element={<Rules />} />
           <Route path="/support" element={<Support />} />
           <Route path="/admin" element={<Admin />} />
@@ -602,6 +654,7 @@ function App() {
           <Route path="/admin/system-pro" element={<AdminSystemPro />} />
           <Route path="/admin/hdase-bingo" element={<AdminHdaseBingo />} />
           <Route path="/admin/loyalty-rewards" element={<AdminLoyaltyRewards />} />
+          <Route path="/admin/bonus" element={<AdminBonus />} />
           <Route path="/admin/social-media" element={<AdminSocialMedia />} />
           <Route path="/help-videos" element={<SupportVideos />} />
           <Route path="/worker" element={<Worker />} />

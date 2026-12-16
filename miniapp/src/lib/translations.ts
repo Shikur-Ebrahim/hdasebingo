@@ -24,6 +24,7 @@ export const t = {
       games: 'Games',
       deposit: 'Deposit',
       leaderboard: 'Leaderboard',
+      bonus: 'Bonus',
       profile: 'Profile'
     },
     bingo: {
@@ -427,6 +428,7 @@ export const t = {
       games: 'ጨዋታዎች',
       deposit: 'ገንዘብ ማስገቢያ',
       leaderboard: 'ደረጃ',
+      bonus: 'ቦነስ',
       profile: 'ፕሮፋይል'
     },
     bingo: {

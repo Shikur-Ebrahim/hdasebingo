@@ -30,7 +30,7 @@ const ROOM_GRADIENTS = [
 ];
 
 export default function Home() {
-  const { user, language, rooms, selectedRoomId: storeSelectedRoomId, selectRoom, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
+  const { user, language, rooms, selectedRoomId: storeSelectedRoomId, selectRoom, activeBonusDrop, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -642,6 +642,35 @@ export default function Home() {
 
       {/* HERO LIVE BINGO BANNER */}
       <div className="px-4 shrink-0 space-y-2">
+        {activeBonusDrop && activeBonusDrop.status === 'active' && activeBonusDrop.remaining_claims > 0 && !activeBonusDrop.already_claimed && (
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('medium');
+              navigate('/bonus');
+            }}
+            className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500 text-white shadow-[0_6px_18px_rgba(244,63,94,0.38)] border border-amber-200/70 active:scale-[0.98] transition-all cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-7 h-7 rounded-xl bg-white/20 flex items-center justify-center shrink-0 animate-bounce">
+                <Gift size={15} className="text-white" />
+              </span>
+              <div className="text-left min-w-0">
+                <p className="text-[11px] font-black leading-tight truncate">
+                  {language === 'am' ? activeBonusDrop.title_am : activeBonusDrop.title}
+                </p>
+                <p className="text-[9.5px] font-bold text-amber-100 leading-tight truncate">
+                  {(language === 'am' ? activeBonusDrop.subtitle_am : activeBonusDrop.subtitle)}{' '}
+                  • {activeBonusDrop.remaining_claims}/{activeBonusDrop.max_claims} {language === 'am' ? 'ቀርቷል' : 'left'}
+                </p>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-xl bg-white text-rose-600 text-[10px] font-black uppercase tracking-wide shrink-0 shadow-xs">
+              {language === 'am' ? `${activeBonusDrop.reward_amount} ብር ውሰድ →` : `Claim ${activeBonusDrop.reward_amount} ETB →`}
+            </span>
+          </button>
+        )}
+
         {!isOfficialHdase && (
           <button
             type="button"

@@ -94,6 +94,7 @@ export default function Admin() {
   let adminModules = [
     // ── TOP PRIORITY BUTTONS ─────────────────────────────────────────────────
     { id: 'hdase_bingo', title: 'HDASE BINGO Room', icon: Flame, color: 'text-amber-500', bg: 'bg-amber-100', show: isAdmin },
+    { id: 'bonus_drops', title: 'Bonus Drops', icon: Gift, color: 'text-orange-600', bg: 'bg-orange-100', show: isAdmin },
     { id: 'loyalty_rewards', title: 'Loyalty Rewards', icon: Gift, color: 'text-pink-600', bg: 'bg-pink-100', show: isAdmin },
     { id: 'channel_proofs', title: 'Channel Proofs', icon: Sparkles, color: 'text-emerald-600', bg: 'bg-emerald-100', show: isAdmin },
     { id: 'broadcast', title: 'Broadcast', icon: Radio, color: 'text-pink-600', bg: 'bg-pink-100', show: isAdmin },
@@ -286,6 +287,7 @@ export default function Admin() {
             system_pro: '/admin/system-pro',
             hdase_bingo: '/admin/hdase-bingo',
             loyalty_rewards: '/admin/loyalty-rewards',
+            bonus_drops: '/admin/bonus',
             social_media: '/admin/social-media',
           };
           if (routeMap[mod.id]) {
