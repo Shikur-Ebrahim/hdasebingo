@@ -187,50 +187,90 @@ function isRpcMissingError(err: any): boolean {
 }
 
 /**
- * Merges active workers from users table into the breakdown so even workers with 0 transactions
- * appear cleanly in filters & breakdown cards.
+ * Loads known workers ordered oldest-first so the primary existing worker (e.g. Murad)
+ * receives legacy/unattributed historical transactions cleanly, with no fake "Admin / Legacy Pool".
  */
-async function mergeKnownWorkers(
-  workers: WorkerFinancialSummary[]
-): Promise<WorkerFinancialSummary[]> {
+async function loadKnownWorkers(): Promise<{
+  list: Array<{ worker_id: string; worker_name: string; is_active: boolean }>;
+  idSet: Set<string>;
+  defaultWorker: { worker_id: string; worker_name: string } | null;
+}> {
   const { data: userWorkers } = await supabase
     .from('users')
-    .select('telegram_id, first_name, username')
-    .eq('role', 'worker');
+    .select('telegram_id, first_name, username, status, created_at')
+    .eq('role', 'worker')
+    .order('created_at', { ascending: true });
 
-  const map = new Map<string, WorkerFinancialSummary>();
-  for (const w of workers) {
-    map.set(w.worker_id, w);
-  }
+  const list: Array<{ worker_id: string; worker_name: string; is_active: boolean }> = [];
+  const idSet = new Set<string>();
   for (const uw of userWorkers || []) {
     const wid = String(uw.telegram_id || '').trim();
     if (!wid) continue;
     const display = uw.first_name?.trim()
       ? `${uw.first_name.trim()}${uw.username ? ` (@${uw.username.replace(/^@/, '')})` : ''}`
       : (uw.username ? `@${uw.username.replace(/^@/, '')}` : wid);
-    const existing = map.get(wid);
+    const isActive = String(uw.status || 'active').toLowerCase() !== 'inactive';
+    list.push({ worker_id: wid, worker_name: display, is_active: isActive });
+    idSet.add(wid);
+  }
+
+  const firstActive = list.find(w => w.is_active) || list[0] || null;
+  return {
+    list,
+    idSet,
+    defaultWorker: firstActive ? { worker_id: firstActive.worker_id, worker_name: firstActive.worker_name } : null,
+  };
+}
+
+/**
+ * Keeps ONLY actual workers in breakdown (removes 'admin' / 'global' / legacy pool rows)
+ * and merges any 0-activity workers so filters & cards show real workers cleanly.
+ */
+function finalizeWorkerBreakdown(
+  workers: WorkerFinancialSummary[],
+  known: Awaited<ReturnType<typeof loadKnownWorkers>>
+): WorkerFinancialSummary[] {
+  const map = new Map<string, WorkerFinancialSummary>();
+
+  for (const kw of known.list) {
+    map.set(kw.worker_id, {
+      worker_id: kw.worker_id,
+      worker_name: kw.worker_name,
+      totalDeposits: 0,
+      totalWithdrawals: 0,
+      grossRequested: 0,
+      totalFees: 0,
+      netProfit: 0,
+      transfersReduced: 0,
+      netRemaining: 0,
+      depositCount: 0,
+      withdrawalCount: 0,
+    });
+  }
+
+  // Merge metrics: any real worker merges into its entry; any legacy 'admin'/'unassigned' row merges into primary worker
+  for (const w of workers) {
+    const isReal = known.idSet.has(w.worker_id);
+    const targetId = isReal ? w.worker_id : known.defaultWorker?.worker_id;
+    if (!targetId) continue;
+
+    const existing = map.get(targetId);
     if (existing) {
-      if (!existing.worker_name || existing.worker_name === wid) {
-        existing.worker_name = display;
-      }
-    } else {
-      map.set(wid, {
-        worker_id: wid,
-        worker_name: display,
-        totalDeposits: 0,
-        totalWithdrawals: 0,
-        grossRequested: 0,
-        totalFees: 0,
-        netProfit: 0,
-        transfersReduced: 0,
-        netRemaining: 0,
-        depositCount: 0,
-        withdrawalCount: 0,
-      });
+      existing.totalDeposits = round2(existing.totalDeposits + Number(w.totalDeposits || 0));
+      existing.totalWithdrawals = round2(existing.totalWithdrawals + Number(w.totalWithdrawals || 0));
+      existing.grossRequested = round2(existing.grossRequested + Number(w.grossRequested || 0));
+      existing.totalFees = round2(existing.totalFees + Number(w.totalFees || 0));
+      existing.netProfit = round2(existing.totalDeposits - existing.totalWithdrawals);
+      existing.transfersReduced = round2(existing.transfersReduced + Number(w.transfersReduced || 0));
+      existing.netRemaining = round2(existing.netProfit - existing.transfersReduced);
+      existing.depositCount += Number(w.depositCount || 0);
+      existing.withdrawalCount += Number(w.withdrawalCount || 0);
     }
   }
 
-  return Array.from(map.values()).sort((a, b) => b.totalDeposits - a.totalDeposits || a.worker_name.localeCompare(b.worker_name));
+  return Array.from(map.values()).sort(
+    (a, b) => b.totalDeposits - a.totalDeposits || a.worker_name.localeCompare(b.worker_name)
+  );
 }
 
 /**
@@ -247,6 +287,7 @@ export async function getFinancialAuditReport(params: {
 }): Promise<AuditReportResult> {
   const { dateFrom, dateTo } = resolveAuditDateRange(params);
   const cleanWorkerId = params.workerId && params.workerId !== 'all' ? String(params.workerId).trim() : null;
+  const knownWorkers = await loadKnownWorkers();
 
   // 1. Primary Path: O(1) PostgreSQL pre-aggregated ledger RPC (scales to 10M+ records)
   try {
@@ -258,7 +299,10 @@ export async function getFinancialAuditReport(params: {
 
     if (!rpcErr && rpcData && typeof rpcData === 'object') {
       const s = (rpcData as any).summary || {};
-      const workers = await mergeKnownWorkers(Array.isArray((rpcData as any).workers) ? (rpcData as any).workers : []);
+      const workers = finalizeWorkerBreakdown(
+        Array.isArray((rpcData as any).workers) ? (rpcData as any).workers : [],
+        knownWorkers
+      );
       const daily = Array.isArray((rpcData as any).daily) ? (rpcData as any).daily : [];
       return {
         summary: {
@@ -370,13 +414,26 @@ export async function getFinancialAuditReport(params: {
   };
 
   const workerMap = new Map<string, WorkerFinancialSummary>();
+  const resolveAttributedWorker = (rawWid?: string | null, rawName?: string | null) => {
+    const candidate = String(rawWid || '').trim();
+    if (candidate && knownWorkers.idSet.has(candidate)) {
+      const matched = knownWorkers.list.find(w => w.worker_id === candidate);
+      return { wid: candidate, wname: matched?.worker_name || rawName || candidate };
+    }
+    // Any unattributed/legacy/non-worker transaction belongs cleanly to the primary worker (e.g. Murad)
+    if (knownWorkers.defaultWorker) {
+      return { wid: knownWorkers.defaultWorker.worker_id, wname: knownWorkers.defaultWorker.worker_name };
+    }
+    return { wid: candidate || 'worker', wname: rawName || 'Worker' };
+  };
+
   const ensureWorker = (wid: string, wname?: string | null) => {
-    const id = wid || 'admin';
+    const id = wid || 'worker';
     let entry = workerMap.get(id);
     if (!entry) {
       entry = {
         worker_id: id,
-        worker_name: wname || (id === 'admin' ? 'Admin / Legacy Pool' : id),
+        worker_name: wname || id,
         totalDeposits: 0,
         totalWithdrawals: 0,
         grossRequested: 0,
@@ -418,15 +475,9 @@ export async function getFinancialAuditReport(params: {
     if (!inRange(ts)) continue;
     const dfb = depFbMap[dep.id];
     const mInfo = dep.method_id ? methodWorkerMap.get(dep.method_id) : undefined;
-    const wid = String(
-      dep.assigned_worker_id ||
-      dfb?.assigned_worker_id ||
-      mInfo?.wid ||
-      dep.verified_by_worker_id ||
-      dfb?.verified_by_worker_id ||
-      'admin'
-    ).trim();
-    const wname = dep.assigned_worker_name || dfb?.assigned_worker_name || mInfo?.wname || dep.verified_by_worker_name || dfb?.verified_by_worker_name || null;
+    const rawWid = dep.assigned_worker_id || dfb?.assigned_worker_id || mInfo?.wid || dep.verified_by_worker_id || dfb?.verified_by_worker_id || '';
+    const rawWname = dep.assigned_worker_name || dfb?.assigned_worker_name || mInfo?.wname || dep.verified_by_worker_name || dfb?.verified_by_worker_name || null;
+    const { wid, wname } = resolveAttributedWorker(rawWid, rawWname);
     const amt = Number(dep.amount || 0);
 
     const wEntry = ensureWorker(wid, wname);
@@ -447,8 +498,9 @@ export async function getFinancialAuditReport(params: {
   for (const w of allWithdrawals as any[]) {
     const ts = w.updated_at || w.created_at;
     if (!inRange(ts)) continue;
-    const wid = String(w.verified_by_worker_id || w.assigned_worker_id || 'admin').trim();
-    const wname = w.verified_by_worker_name || null;
+    const rawWid = w.verified_by_worker_id || w.assigned_worker_id || '';
+    const rawWname = w.verified_by_worker_name || null;
+    const { wid, wname } = resolveAttributedWorker(rawWid, rawWname);
     const gross = Number(w.amount || 0);
     const netAmt = Number(w.net_amount || 0);
     const payout = netAmt > 0 ? netAmt : gross;
@@ -477,9 +529,9 @@ export async function getFinancialAuditReport(params: {
   for (const tr of allTransfers as any[]) {
     const ts = tr.reviewed_at || tr.created_at;
     if (!inRange(ts)) continue;
-    const wid = String(tr.worker_telegram_id || 'admin').trim();
+    const { wid, wname } = resolveAttributedWorker(tr.worker_telegram_id, tr.worker_name);
     const amt = Number(tr.amount || 0);
-    const wEntry = ensureWorker(wid, tr.worker_name);
+    const wEntry = ensureWorker(wid, wname);
     wEntry.transfersReduced = round2(wEntry.transfersReduced + amt);
 
     if (!cleanWorkerId || wid === cleanWorkerId) {
@@ -499,7 +551,7 @@ export async function getFinancialAuditReport(params: {
     w.netRemaining = round2(w.netProfit - w.transfersReduced);
   }
 
-  const workers = await mergeKnownWorkers(Array.from(workerMap.values()));
+  const workers = finalizeWorkerBreakdown(Array.from(workerMap.values()), knownWorkers);
   const netProfit = round2(sumDeposits - sumWithdrawals);
   const totalReduced = round2(sumTransfers + sumManual);
   const netRemaining = round2(netProfit - totalReduced);
