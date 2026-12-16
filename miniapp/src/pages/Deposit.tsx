@@ -884,19 +884,84 @@ export default function Deposit() {
             </div>
           </div>
 
-          {/* Card 3: Payment Proof (Photo OR FT Number) */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 p-3 space-y-3">
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider flex items-center gap-1">
-                  <span>{language === 'am' ? 'የክፍያ ማረጋገጫ (ስክሪንሾት ወይም FT)' : 'PAYMENT PROOF (PHOTO OR FT NUMBER)'}</span>
+          {/* Card 3: Payment Proof (PRIMARY: Full Transaction SMS / FT Text + SECONDARY: Optional Screenshot Button) */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-3">
+            {/* PRIMARY OPTION: Attention-Seeking Full SMS / Transaction Message Card */}
+            <div className="rounded-2xl bg-gradient-to-br from-amber-50 via-orange-50/70 to-emerald-50/50 dark:from-amber-950/35 dark:via-slate-900 dark:to-emerald-950/25 border-2 border-amber-300/90 dark:border-amber-500/50 p-3 space-y-2 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[10.5px] font-black text-slate-800 dark:text-amber-200 uppercase tracking-wide flex items-center gap-1.5 min-w-0">
+                  <FileText size={13} className="text-orange-500 shrink-0" />
+                  <span className="truncate">
+                    {language === 'am' ? 'ሙሉ የግብይት SMS / FT መልዕክት' : 'FULL TRANSACTION SMS / FT MESSAGE'}
+                  </span>
                 </label>
-                <span className="text-[9.5px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded-full border border-amber-200/50">
-                  {language === 'am' ? 'ፎቶ ወይም FT ቁጥር' : 'Photo OR FT Text'}
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-orange-500 via-amber-500 to-rose-500 text-white text-[9px] font-black uppercase tracking-wider shadow-xs shrink-0 animate-pulse">
+                  <Sparkles size={9} />
+                  <span>{language === 'am' ? '⚡ በጣም ፈጣን' : '⚡ FASTEST'}</span>
                 </span>
               </div>
 
-              {/* OPTION 1: Payment Screenshot */}
+              <div className="relative">
+                <textarea
+                  rows={3}
+                  value={transactionRef}
+                  onChange={(e) => {
+                    setTransactionRef(e.target.value);
+                    setError('');
+                  }}
+                  placeholder={
+                    language === 'am'
+                      ? 'ከባንክ / ቴሌብር የደረሰዎትን ሙሉ የ SMS መልዕክት እዚህ ፔስት (Paste) ያድርጉ ወይም FT ቁጥር ይጻፉ...'
+                      : 'Paste the full Telebirr / Bank SMS confirmation message here (or enter FT number)...'
+                  }
+                  className="w-full bg-white dark:bg-slate-800/90 border border-amber-200 dark:border-slate-700 rounded-xl p-2.5 pr-16 text-xs font-bold outline-none focus:border-orange-500 focus:ring-2 focus:ring-amber-400/30 transition-all text-slate-800 dark:text-slate-100 placeholder:text-slate-400 resize-none leading-relaxed"
+                />
+                <div className="absolute right-2 top-2 flex items-center gap-1">
+                  {transactionRef ? (
+                    <button
+                      type="button"
+                      onClick={() => setTransactionRef('')}
+                      className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-500 hover:text-rose-600 flex items-center justify-center cursor-pointer"
+                      title="Clear"
+                    >
+                      <X size={13} />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const clip = await navigator.clipboard.readText();
+                          if (clip && clip.trim()) {
+                            setTransactionRef(clip.trim());
+                            setError('');
+                            if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('light');
+                          }
+                        } catch {
+                          // Clipboard read unavailable; user can long-press paste in textarea
+                        }
+                      }}
+                      className="px-2 py-1 rounded-lg bg-amber-400 hover:bg-amber-500 text-slate-950 text-[10px] font-black flex items-center gap-1 shadow-xs active:scale-95 cursor-pointer"
+                    >
+                      <Copy size={10} />
+                      <span>{language === 'am' ? 'Paste' : 'Paste'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <p className="text-[10px] font-bold text-amber-900/80 dark:text-amber-300/90 leading-snug flex items-center gap-1">
+                <span>💡</span>
+                <span>
+                  {language === 'am'
+                    ? 'ሙሉ የ SMS መልዕክቱን ብቻ በማስገባት ፎቶ ሳይጭኑ በፍጥነት ማረጋገጥ ይችላሉ!'
+                    : 'Best for slow internet! Just paste your full bank/Telebirr SMS text — no image needed.'}
+                </span>
+              </p>
+            </div>
+
+            {/* SECONDARY OPTION: Optional Screenshot Button */}
+            <div>
               {file ? (
                 <div className="h-14 bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 rounded-xl px-3 flex items-center justify-between">
                   <div className="flex items-center space-x-2.5 overflow-hidden">
@@ -905,85 +970,39 @@ export default function Deposit() {
                       <p className="text-xs font-black text-emerald-800 dark:text-emerald-200 truncate">{file.name}</p>
                       <p className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center space-x-1">
                         <Check size={11} strokeWidth={3} />
-                        <span>{language === 'am' ? 'ስክሪንሾት ተያይዟል' : 'Receipt Attached'}</span>
+                        <span>{language === 'am' ? 'ስክሪንሾት ተያይዟል' : 'Screenshot Attached'}</span>
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => setFile(null)}
-                    className="w-7 h-7 rounded-full bg-rose-100 hover:bg-rose-200 text-rose-600 flex items-center justify-center flex-shrink-0 ml-2"
+                    className="w-7 h-7 rounded-full bg-rose-100 hover:bg-rose-200 text-rose-600 flex items-center justify-center flex-shrink-0 ml-2 cursor-pointer"
                   >
                     <X size={13} strokeWidth={2.5} />
                   </button>
                 </div>
               ) : (
-                <label className="w-full h-14 border border-dashed border-amber-300 dark:border-amber-500/50 bg-amber-50/30 dark:bg-amber-950/20 hover:bg-amber-50/60 rounded-xl px-3.5 flex items-center justify-between cursor-pointer active:scale-[0.99] transition-all">
+                <label className="w-full py-2.5 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between cursor-pointer active:scale-[0.99] transition-all">
                   <div className="flex items-center space-x-2.5">
-                    <div className="w-8 h-8 rounded-lg bg-amber-400/20 text-amber-600 flex items-center justify-center flex-shrink-0">
-                      <UploadCloud size={16} />
+                    <div className="w-7 h-7 rounded-lg bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                      <UploadCloud size={15} />
                     </div>
                     <div>
                       <p className="text-xs font-black text-slate-700 dark:text-slate-200 leading-tight">
-                        {t[language].deposit.tapToUpload}
+                        {language === 'am' ? 'ወይም ስክሪንሾት ፎቶ ጫን' : 'Or Upload Receipt Screenshot'}
                       </p>
                       <p className="text-[9.5px] text-slate-400 font-semibold leading-tight">
-                        {language === 'am' ? 'የክፍያ ስክሪንሾት ያያይዙ (አማራጭ)' : 'Attach payment screenshot (optional)'}
+                        {language === 'am' ? 'አማራጭ — ፎቶ መላክ ከፈለጉ' : 'Optional button if you prefer an image'}
                       </p>
                     </div>
                   </div>
-                  <span className="text-[11px] font-black text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-900/50 px-2.5 py-1 rounded-lg">
-                    Browse
+                  <span className="text-[10px] font-black text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 px-2.5 py-1 rounded-lg shadow-2xs">
+                    {language === 'am' ? 'ምረጥ' : 'Upload'}
                   </span>
                   <input type="file" accept="image/*" className="hidden" onChange={(e) => { setFile(e.target.files?.[0] || null); setError(''); }} />
                 </label>
               )}
-            </div>
-
-            {/* OR Divider */}
-            <div className="flex items-center my-1 text-slate-300 dark:text-slate-700 text-[10px] font-black uppercase">
-              <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800" />
-              <span className="px-2 text-slate-400 font-extrabold">{language === 'am' ? 'ወይም' : 'OR'}</span>
-              <div className="flex-1 h-px bg-slate-200 dark:bg-slate-800" />
-            </div>
-
-            {/* OPTION 2: FT Number / Transaction ID / SMS Text */}
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider flex items-center gap-1">
-                  <FileText size={11} className="text-amber-500" />
-                  <span>{language === 'am' ? 'የግብይት ቁጥር / FT NUMBER ወይም SMS' : 'FT NUMBER / TRANSACTION ID / SMS'}</span>
-                </label>
-                <span className="text-[9px] text-slate-400 font-semibold">
-                  {file ? (language === 'am' ? 'አማራጭ' : 'Optional') : (language === 'am' ? 'ያስገቡ' : 'Enter here')}
-                </span>
-              </div>
-              <div className="relative">
-                <input
-                  type="text"
-                  value={transactionRef}
-                  onChange={(e) => {
-                    setTransactionRef(e.target.value);
-                    setError('');
-                  }}
-                  placeholder={language === 'am' ? 'ለምሳሌ፡ FT24328... ወይም የደረሰዎት የ SMS መልዕክት' : 'e.g. FT24328XXXXX or paste transaction SMS'}
-                  className="w-full h-11 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-3 pr-8 text-xs font-bold outline-none focus:border-amber-400 focus:bg-white dark:focus:bg-slate-900 transition-all text-slate-800 dark:text-slate-100 placeholder:text-slate-400 font-mono"
-                />
-                {transactionRef && (
-                  <button
-                    type="button"
-                    onClick={() => setTransactionRef('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-                  >
-                    <X size={14} />
-                  </button>
-                )}
-              </div>
-              <p className="text-[9.5px] text-slate-400 mt-1 font-semibold">
-                {language === 'am'
-                  ? '💡 ስክሪንሾት ወይም የ FT ቁጥር አንዱን ብቻ ማስገባት በቂ ነው። ሁለቱንም ማስገባትም ይችላሉ።'
-                  : '💡 You can upload a screenshot, enter the FT number/SMS, or provide both.'}
-              </p>
             </div>
           </div>
 
