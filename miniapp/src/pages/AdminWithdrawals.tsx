@@ -13,6 +13,8 @@ interface Withdrawal {
   account_name: string;
   account_number: string;
   status: 'pending' | 'approved';
+  verified_by_worker_id?: string | null;
+  verified_by_worker_name?: string | null;
   fee_percent?: number;
   fee_amount?: number;
   net_amount?: number;
@@ -365,6 +367,13 @@ export default function AdminWithdrawals() {
                         <CheckCircle2 size={11} className="text-emerald-500 shrink-0" />
                         <span className="text-[11px] text-emerald-600 font-semibold">
                           App: <strong className="text-emerald-700 font-bold">{formatExactTime(w.updated_at)}</strong>
+                        </span>
+                      </div>
+                    )}
+                    {w.verified_by_worker_name && (
+                      <div className="pt-0.5">
+                        <span className="inline-block text-[10px] font-black px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                          By: {w.verified_by_worker_name}
                         </span>
                       </div>
                     )}

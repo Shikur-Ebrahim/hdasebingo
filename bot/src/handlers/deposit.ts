@@ -3,7 +3,10 @@ import { supabase } from '../services/supabase';
 import { getDynamicBotSettings } from '../services/settings';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import fetch from 'node-fetch';
-import { trackBotNotification, StoredBotMessage, notifyWorkersDepositFromBot } from '../services/botNotifications';
+import {
+  getBotMethodWorkersFallbackMap,
+  notifyWorkersDepositFromBot,
+} from '../services/botNotifications';
 
 // R2 client
 const r2 = new S3Client({
@@ -20,9 +23,12 @@ interface DepositSession {
   step: 'choose_method' | 'awaiting_amount' | 'awaiting_screenshot';
   methodId?: string;
   methodName?: string;
+  accountName?: string;
   accountNumber?: string;
   minDeposit?: number;
   amount?: number;
+  assignedWorkerId?: string | null;
+  assignedWorkerName?: string | null;
 }
 
 const sessions = new Map<number, DepositSession>();
@@ -104,11 +110,19 @@ export async function startDeposit(ctx: Context) {
     return;
   }
 
-  // Build 2-column keyboard using type labels
-  const methodButtons = methods.map((m: any) => ({
-    text: typeLabels[m.type] || `🏦 ${m.type.toUpperCase()}`,
-    callback_data: `dep_method_${m.id}`,
-  }));
+  // Build 2-column keyboard using type labels + account name whenever duplicate types exist
+  const typeCounts: Record<string, number> = {};
+  for (const m of methods as any[]) {
+    typeCounts[m.type] = (typeCounts[m.type] || 0) + 1;
+  }
+  const methodButtons = methods.map((m: any) => {
+    const baseLabel = typeLabels[m.type] || `🏦 ${m.type.toUpperCase()}`;
+    const label = typeCounts[m.type] > 1 && m.name ? `${baseLabel} • ${m.name}` : baseLabel;
+    return {
+      text: label,
+      callback_data: `dep_method_${m.id}`,
+    };
+  });
 
   // Chunk into rows of 2
   const rows: typeof methodButtons[] = [];
@@ -135,7 +149,7 @@ export async function handleMethodSelect(ctx: Context, methodId: string) {
 
   const { data: method, error } = await supabase
     .from('deposit_methods')
-    .select('id, type, name, account_number, min_deposit')
+    .select('*')
     .eq('id', methodId)
     .single();
 
@@ -144,6 +158,10 @@ export async function handleMethodSelect(ctx: Context, methodId: string) {
     clearDepositSession(userId);
     return;
   }
+
+  const methodFbMap = await getBotMethodWorkersFallbackMap();
+  const assignedWorkerId = (method as any).worker_telegram_id || methodFbMap[method.id]?.worker_telegram_id || null;
+  const assignedWorkerName = (method as any).worker_name || methodFbMap[method.id]?.worker_name || null;
 
   const typeEmoji: Record<string, string> = {
     cbe: '🏦',
@@ -157,8 +175,11 @@ export async function handleMethodSelect(ctx: Context, methodId: string) {
     step: 'awaiting_amount',
     methodId: method.id,
     methodName: typeLabels[method.type] || method.name,
+    accountName: method.name,
     accountNumber: method.account_number,
     minDeposit: method.min_deposit,
+    assignedWorkerId,
+    assignedWorkerName,
   });
 
   // Send account details — account number in code block = tap-to-copy on mobile
@@ -276,20 +297,39 @@ export async function handleDepositScreenshot(ctx: Context) {
 
     const screenshotUrl = `${process.env.R2_PUBLIC_URL || 'https://pub-44e6a703661947efa8e5748167d79a4d.r2.dev'}/${fileName}`;
 
-    // Save deposit to Supabase
-    const { data: depRecord, error: depErr } = await supabase.from('deposits').insert([{
+    // Save deposit to Supabase with assigned worker routing
+    const insertDepPayload: any = {
       telegram_id: userId.toString(),
       method_id: session.methodId,
       amount: session.amount,
       screenshot_url: screenshotUrl,
       status: 'pending',
-    }]).select().single();
+    };
+    if (session.assignedWorkerId) {
+      insertDepPayload.assigned_worker_id = session.assignedWorkerId;
+      insertDepPayload.assigned_worker_name = session.assignedWorkerName || null;
+    }
+
+    let { data: depRecord, error: depErr } = await supabase
+      .from('deposits')
+      .insert([insertDepPayload])
+      .select()
+      .single();
+
+    if (depErr && depErr.message?.includes('assigned_worker')) {
+      delete insertDepPayload.assigned_worker_id;
+      delete insertDepPayload.assigned_worker_name;
+      const retry = await supabase.from('deposits').insert([insertDepPayload]).select().single();
+      depRecord = retry.data;
+      depErr = retry.error;
+    }
 
     if (depErr) throw new Error(depErr.message);
 
+    const savedSession = { ...session };
     clearDepositSession(userId);
 
-    // ── Notify Workers Only (not admin) using resilient HTML + plain fallback ──
+    // ── Notify ONLY Assigned Worker using resilient HTML + plain fallback ──
     if (depRecord) {
       try {
         await notifyWorkersDepositFromBot({
@@ -297,8 +337,11 @@ export async function handleDepositScreenshot(ctx: Context) {
           telegramId: userId.toString(),
           username: ctx.from?.username,
           firstName: ctx.from?.first_name,
-          amount: Number(session.amount || 0),
-          methodName: session.methodName || 'Unknown',
+          amount: Number(savedSession.amount || 0),
+          methodName: savedSession.methodName || 'Unknown',
+          accountName: savedSession.accountName,
+          accountNumber: savedSession.accountNumber,
+          assignedWorkerId: savedSession.assignedWorkerId,
           screenshotUrl,
         });
       } catch (notifyErr) {

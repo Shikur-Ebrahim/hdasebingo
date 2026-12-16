@@ -9,6 +9,14 @@ import { invalidatePoolsCache } from './bingo';
 import { removeBotNotificationButtons, deleteBotNotificationMessages } from '../services/botNotifications';
 import { getAllLoyaltyRewards, createLoyaltyReward, revokeLoyaltyReward } from '../services/loyaltyService';
 import { trackInviterDepositPending, DEFAULT_INVITER_RATE_PCT } from '../services/inviterService';
+import {
+  enrichDepositMethodsWithWorkers,
+  enrichDepositsWithWorkerRouting,
+  isMissingRoutingColumnError,
+  resolveWorkerDisplayName,
+  saveDepositWorkerFallback,
+  saveMethodWorkerFallback,
+} from '../services/workerRouting';
 
 const router = Router();
 
@@ -22,12 +30,12 @@ const requireAdmin = async (req: AuthRequest, res: Response, next: NextFunction)
   const telegramId = req.telegramUser!.id.toString();
   
   // Attempt to select role and permissions. Fallback to just role if permissions column is missing.
-  let { data, error } = await supabase.from('users').select('role, permissions').eq('telegram_id', telegramId).single();
+  let { data, error } = await supabase.from('users').select('role, permissions, first_name, username').eq('telegram_id', telegramId).single();
   
   if (error && error.message.includes('permissions')) {
-    const fallback = await supabase.from('users').select('role').eq('telegram_id', telegramId).single();
+    const fallback = await supabase.from('users').select('role, first_name, username').eq('telegram_id', telegramId).single();
     if (fallback.data) {
-      data = { role: fallback.data.role, permissions: {} };
+      data = { ...fallback.data, permissions: {} };
     } else {
       data = null;
     }
@@ -39,6 +47,11 @@ const requireAdmin = async (req: AuthRequest, res: Response, next: NextFunction)
   }
   
   (req as any).userRole = data.role;
+  (req as any).workerPermissions = data.permissions || {};
+  (req as any).callerTelegramId = telegramId;
+  (req as any).callerDisplayName = data.first_name?.trim()
+    ? `${data.first_name.trim()}${data.username ? ` (@${data.username.replace(/^@/, '')})` : ''}`
+    : (data.username ? `@${data.username.replace(/^@/, '')}` : telegramId);
 
   if (data.role === 'admin') {
     return next();
@@ -86,45 +99,131 @@ router.use(validateTelegramAuth);
 router.use(requireAdmin);
 
 // Get all deposit methods
-router.get('/deposit-methods', async (req, res) => {
+router.get('/deposit-methods', async (_req, res) => {
   const { data, error } = await supabase
     .from('deposit_methods')
     .select('*')
     .order('created_at', { ascending: false });
     
   if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json(data);
+  const enriched = await enrichDepositMethodsWithWorkers(data || []);
+  res.json(enriched);
 });
 
-// Create a deposit method
+// Create a deposit method (worker assignment required)
 router.post('/deposit-methods', async (req, res) => {
-  const { type, name, account_number, logo_url, min_deposit } = req.body;
-  const { data, error } = await supabase
+  const { type, name, account_number, logo_url, min_deposit, worker_telegram_id } = req.body || {};
+  const cleanWorkerId = String(worker_telegram_id || '').trim();
+  if (!cleanWorkerId) {
+    res.status(400).json({ error: 'Please select a worker from the dropdown list.' });
+    return;
+  }
+
+  const workerInfo = await resolveWorkerDisplayName(cleanWorkerId);
+  if (!workerInfo.exists || (workerInfo.role !== 'worker' && workerInfo.role !== 'admin')) {
+    res.status(400).json({ error: 'Selected worker was not found or does not have worker role.' });
+    return;
+  }
+
+  const insertRow: any = {
+    type,
+    name,
+    account_number,
+    logo_url,
+    min_deposit,
+    worker_telegram_id: workerInfo.telegram_id,
+    worker_name: workerInfo.worker_name,
+  };
+
+  let { data, error } = await supabase
     .from('deposit_methods')
-    .insert([{ type, name, account_number, logo_url, min_deposit }])
+    .insert([insertRow])
     .select().single();
+
+  let usedFallback = false;
+  if (error && isMissingRoutingColumnError(error)) {
+    delete insertRow.worker_telegram_id;
+    delete insertRow.worker_name;
+    usedFallback = true;
+    const retry = await supabase.from('deposit_methods').insert([insertRow]).select().single();
+    data = retry.data;
+    error = retry.error;
+  }
     
   if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json(data);
+  if (data?.id && usedFallback) {
+    await saveMethodWorkerFallback(data.id, workerInfo.telegram_id, workerInfo.worker_name);
+  }
+  res.json({
+    ...data,
+    worker_telegram_id: workerInfo.telegram_id,
+    worker_name: workerInfo.worker_name,
+  });
 });
 
-// Update a deposit method
+// Update a deposit method (worker assignment required)
 router.put('/deposit-methods/:id', async (req, res) => {
-  const { type, name, account_number, logo_url, min_deposit, is_active } = req.body;
-  const { data, error } = await supabase
+  const { type, name, account_number, logo_url, min_deposit, is_active, worker_telegram_id } = req.body || {};
+  const cleanWorkerId = String(worker_telegram_id || '').trim();
+  if (!cleanWorkerId) {
+    res.status(400).json({ error: 'Please select a worker from the dropdown list.' });
+    return;
+  }
+
+  const workerInfo = await resolveWorkerDisplayName(cleanWorkerId);
+  if (!workerInfo.exists || (workerInfo.role !== 'worker' && workerInfo.role !== 'admin')) {
+    res.status(400).json({ error: 'Selected worker was not found or does not have worker role.' });
+    return;
+  }
+
+  const updateRow: any = {
+    type,
+    name,
+    account_number,
+    logo_url,
+    min_deposit,
+    is_active,
+    worker_telegram_id: workerInfo.telegram_id,
+    worker_name: workerInfo.worker_name,
+    updated_at: new Date(),
+  };
+
+  let { data, error } = await supabase
     .from('deposit_methods')
-    .update({ type, name, account_number, logo_url, min_deposit, is_active, updated_at: new Date() })
+    .update(updateRow)
     .eq('id', req.params.id)
     .select().single();
+
+  let usedFallback = false;
+  if (error && isMissingRoutingColumnError(error)) {
+    delete updateRow.worker_telegram_id;
+    delete updateRow.worker_name;
+    usedFallback = true;
+    const retry = await supabase
+      .from('deposit_methods')
+      .update(updateRow)
+      .eq('id', req.params.id)
+      .select().single();
+    data = retry.data;
+    error = retry.error;
+  }
     
   if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json(data);
+  if (data?.id && usedFallback) {
+    await saveMethodWorkerFallback(data.id, workerInfo.telegram_id, workerInfo.worker_name);
+  }
+  res.json({
+    ...data,
+    worker_telegram_id: workerInfo.telegram_id,
+    worker_name: workerInfo.worker_name,
+  });
 });
 
 // Delete a deposit method
 router.delete('/deposit-methods/:id', async (req, res) => {
   const { error } = await supabase.from('deposit_methods').delete().eq('id', req.params.id);
   if (error) { res.status(500).json({ error: error.message }); return; }
+  await saveMethodWorkerFallback(req.params.id, null, null);
   res.json({ success: true });
 });
 
@@ -170,8 +269,47 @@ router.delete('/withdrawal-methods/:id', async (req, res) => {
   res.json({ success: true });
 });
 
-// ─── PENDING COUNTS (for worker badge) ────────────────────────────────────────
-router.get('/pending-counts', async (_req, res) => {
+// ─── PENDING COUNTS (for worker badge — isolated per worker) ────────────────────
+router.get('/pending-counts', async (req, res) => {
+  const userRole = (req as any).userRole;
+  const callerId = String((req as any).callerTelegramId || '');
+  const perms = (req as any).workerPermissions || {};
+
+  if (userRole === 'worker') {
+    const canDeposits = perms.deposits !== false;
+    const canWithdrawals = perms.withdrawals !== false;
+
+    let pendingDeposits = 0;
+    if (canDeposits) {
+      const dRes = await supabase
+        .from('deposits')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'pending')
+        .or(`assigned_worker_id.eq.${callerId},assigned_worker_id.is.null`);
+
+      if (dRes.error && isMissingRoutingColumnError(dRes.error)) {
+        const fbRes = await supabase.from('deposits').select('id, method_id').eq('status', 'pending');
+        const enriched = await enrichDepositsWithWorkerRouting(fbRes.data || []);
+        pendingDeposits = enriched.filter(d => !d.assigned_worker_id || String(d.assigned_worker_id) === callerId).length;
+      } else {
+        pendingDeposits = dRes.count ?? 0;
+      }
+    }
+
+    let pendingWithdrawals = 0;
+    if (canWithdrawals) {
+      const wRes = await supabase.from('withdrawals').select('id', { count: 'exact', head: true }).eq('status', 'pending');
+      pendingWithdrawals = wRes.count ?? 0;
+    }
+
+    res.json({
+      pendingDeposits,
+      pendingWithdrawals,
+      pendingSystemPro: 0,
+    });
+    return;
+  }
+
   const [dRes, wRes, pRes] = await Promise.all([
     supabase.from('deposits').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
     supabase.from('withdrawals').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
@@ -240,21 +378,43 @@ async function findMatchingUserTelegramIds(rawSearch: string): Promise<string[]>
   return (data || []).map((u: any) => String(u.telegram_id)).filter(Boolean);
 }
 
-// Get deposits (supports fast paginated, status, time, and search filtering)
+// Get deposits (supports fast paginated, status, time, and search filtering; isolated per assigned worker for workers)
 router.get('/deposits', async (req, res) => {
   try {
+    const userRole = (req as any).userRole;
+    const callerId = String((req as any).callerTelegramId || '');
+    const workerFilterParam = req.query.worker_id ? String(req.query.worker_id).trim() : '';
+    const effectiveWorkerFilter = userRole === 'worker' ? callerId : workerFilterParam;
+
     const isPaginated = Boolean(
       req.query.paginated || req.query.status || req.query.limit || req.query.page || req.query.search || req.query.time
     );
 
     if (!isPaginated) {
-      const { data, error } = await supabase
+      let q = supabase
         .from('deposits')
         .select('*, deposit_methods(type, name, logo_url), users!deposits_telegram_id_fkey(first_name, username)')
         .order('created_at', { ascending: false })
         .limit(200);
+      if (effectiveWorkerFilter) {
+        q = q.or(`assigned_worker_id.eq.${effectiveWorkerFilter},assigned_worker_id.is.null`);
+      }
+      let { data, error } = await q;
+      if (error && isMissingRoutingColumnError(error)) {
+        const fb = await supabase
+          .from('deposits')
+          .select('*, deposit_methods(type, name, logo_url), users!deposits_telegram_id_fkey(first_name, username)')
+          .order('created_at', { ascending: false })
+          .limit(200);
+        data = fb.data;
+        error = fb.error;
+      }
       if (error) { res.status(500).json({ error: error.message }); return; }
-      res.json(data);
+      let enriched = await enrichDepositsWithWorkerRouting(data || []);
+      if (effectiveWorkerFilter) {
+        enriched = enriched.filter(d => !d.assigned_worker_id || String(d.assigned_worker_id) === effectiveWorkerFilter);
+      }
+      res.json(enriched);
       return;
     }
 
@@ -271,7 +431,7 @@ router.get('/deposits', async (req, res) => {
     const matchedTids = search ? await findMatchingUserTelegramIds(search) : [];
     const cleanSearch = search.replace(/[,()]/g, '').trim();
 
-    const buildQuery = (includeTxRef: boolean) => {
+    const buildQuery = (includeTxRef: boolean, includeWorkerDbFilter: boolean) => {
       let q = supabase
         .from('deposits')
         .select('*, deposit_methods(type, name, logo_url), users!deposits_telegram_id_fkey(first_name, username)', { count: 'exact' });
@@ -284,6 +444,13 @@ router.get('/deposits', async (req, res) => {
       }
       if (timeRange.to) {
         q = q.lt('created_at', timeRange.to);
+      }
+      if (includeWorkerDbFilter && effectiveWorkerFilter) {
+        if (userRole === 'worker') {
+          q = q.or(`assigned_worker_id.eq.${effectiveWorkerFilter},assigned_worker_id.is.null`);
+        } else {
+          q = q.eq('assigned_worker_id', effectiveWorkerFilter);
+        }
       }
       if (cleanSearch) {
         const orParts: string[] = [
@@ -306,23 +473,50 @@ router.get('/deposits', async (req, res) => {
       return q.order('created_at', { ascending: false }).range(from, to);
     };
 
-    const [listRes, pendingRes] = await Promise.all([
-      buildQuery(true),
-      supabase.from('deposits').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
+    const buildPendingCountQuery = (includeWorkerDbFilter: boolean) => {
+      let pq = supabase.from('deposits').select('id', { count: 'exact', head: true }).eq('status', 'pending');
+      if (includeWorkerDbFilter && effectiveWorkerFilter) {
+        if (userRole === 'worker') {
+          pq = pq.or(`assigned_worker_id.eq.${effectiveWorkerFilter},assigned_worker_id.is.null`);
+        } else {
+          pq = pq.eq('assigned_worker_id', effectiveWorkerFilter);
+        }
+      }
+      return pq;
+    };
+
+    let [listRes, pendingRes] = await Promise.all([
+      buildQuery(true, true),
+      buildPendingCountQuery(true),
     ]);
 
-    let finalListRes = listRes;
-    if (finalListRes.error && finalListRes.error.message?.includes('transaction_ref')) {
-      finalListRes = await buildQuery(false);
+    if (listRes.error && isMissingRoutingColumnError(listRes.error)) {
+      // Fallback if migration 049 columns aren't created yet
+      [listRes, pendingRes] = await Promise.all([
+        buildQuery(true, false),
+        buildPendingCountQuery(false),
+      ]);
+      if (listRes.error && listRes.error.message?.includes('transaction_ref')) {
+        listRes = await buildQuery(false, false);
+      }
+    } else if (listRes.error && listRes.error.message?.includes('transaction_ref')) {
+      listRes = await buildQuery(false, true);
     }
 
-    if (finalListRes.error) {
-      res.status(500).json({ error: finalListRes.error.message });
+    if (listRes.error) {
+      res.status(500).json({ error: listRes.error.message });
       return;
     }
 
-    const items = finalListRes.data || [];
-    const total = finalListRes.count || 0;
+    let items = await enrichDepositsWithWorkerRouting(listRes.data || []);
+    if (effectiveWorkerFilter) {
+      items = items.filter(d =>
+        userRole === 'worker'
+          ? (!d.assigned_worker_id || String(d.assigned_worker_id) === effectiveWorkerFilter)
+          : String(d.assigned_worker_id || '') === effectiveWorkerFilter
+      );
+    }
+    const total = listRes.count || items.length;
 
     res.json({
       items,
@@ -330,7 +524,7 @@ router.get('/deposits', async (req, res) => {
       pendingCount: pendingRes.count ?? 0,
       page: pageNum,
       limit: limitNum,
-      hasMore: from + items.length < total,
+      hasMore: from + (listRes.data || []).length < total,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -339,9 +533,25 @@ router.get('/deposits', async (req, res) => {
 
 // Approve deposit → add to user balance + mark approved + apply bonus + notify user
 router.post('/deposits/:id/approve', async (req, res) => {
-  const { data: deposit, error: fetchErr } = await supabase
+  const { data: rawDeposit, error: fetchErr } = await supabase
     .from('deposits').select('*').eq('id', req.params.id).single();
-  if (fetchErr || !deposit) { res.status(404).json({ error: 'Deposit not found' }); return; }
+  if (fetchErr || !rawDeposit) { res.status(404).json({ error: 'Deposit not found' }); return; }
+
+  const [deposit] = await enrichDepositsWithWorkerRouting([rawDeposit]);
+  const userRole = (req as any).userRole;
+  const callerId = String((req as any).callerTelegramId || '');
+  const callerDisplayName = String((req as any).callerDisplayName || callerId);
+
+  if (
+    userRole === 'worker' &&
+    deposit.assigned_worker_id &&
+    String(deposit.assigned_worker_id) !== callerId
+  ) {
+    res.status(403).json({
+      error: `This deposit is assigned to ${deposit.assigned_worker_name || 'another worker'}. Only they or an Admin can approve it.`,
+    });
+    return;
+  }
 
   // Prevent double approval or approving a rejected deposit
   if (deposit.status === 'approved') {
@@ -459,14 +669,40 @@ router.post('/deposits/:id/approve', async (req, res) => {
     console.error('Weekend bonus calculation error:', err);
   }
 
-  // 3. Atomic claim: mark deposit approved ONLY if still pending
-  const { data: claimedDep, error: claimErr } = await supabase
+  // 3. Atomic claim: mark deposit approved ONLY if still pending & record verifying worker
+  const approveUpdate: any = {
+    status: 'approved',
+    verified_by_worker_id: callerId,
+    verified_by_worker_name: callerDisplayName,
+    updated_at: new Date().toISOString(),
+  };
+  let { data: claimedDep, error: claimErr } = await supabase
     .from('deposits')
-    .update({ status: 'approved', updated_at: new Date().toISOString() })
+    .update(approveUpdate)
     .eq('id', req.params.id)
     .eq('status', 'pending')
     .select('id')
     .maybeSingle();
+
+  if (claimErr && isMissingRoutingColumnError(claimErr)) {
+    delete approveUpdate.verified_by_worker_id;
+    delete approveUpdate.verified_by_worker_name;
+    const retry = await supabase
+      .from('deposits')
+      .update(approveUpdate)
+      .eq('id', req.params.id)
+      .eq('status', 'pending')
+      .select('id')
+      .maybeSingle();
+    claimedDep = retry.data;
+    claimErr = retry.error;
+    if (claimedDep) {
+      await saveDepositWorkerFallback(req.params.id, {
+        verified_by_worker_id: callerId,
+        verified_by_worker_name: callerDisplayName,
+      });
+    }
+  }
 
   if (claimErr) {
     res.status(500).json({ error: 'Database error: ' + claimErr.message });
@@ -594,19 +830,61 @@ router.post('/deposits/:id/approve', async (req, res) => {
 
 // Reject deposit → mark as rejected and notify user
 router.delete('/deposits/:id/reject', async (req, res) => {
-  const { data: deposit } = await supabase.from('deposits').select('*').eq('id', req.params.id).maybeSingle();
-  if (!deposit) {
+  const { data: rawDeposit } = await supabase.from('deposits').select('*').eq('id', req.params.id).maybeSingle();
+  if (!rawDeposit) {
     res.status(404).json({ error: 'Deposit not found' });
     return;
   }
+  const [deposit] = await enrichDepositsWithWorkerRouting([rawDeposit]);
+  const userRole = (req as any).userRole;
+  const callerId = String((req as any).callerTelegramId || '');
+  const callerDisplayName = String((req as any).callerDisplayName || callerId);
+
+  if (
+    userRole === 'worker' &&
+    deposit.assigned_worker_id &&
+    String(deposit.assigned_worker_id) !== callerId
+  ) {
+    res.status(403).json({
+      error: `This deposit is assigned to ${deposit.assigned_worker_name || 'another worker'}. Only they or an Admin can reject it.`,
+    });
+    return;
+  }
+
   if (deposit.status === 'pending') {
-    const { data: claimed, error: updErr } = await supabase
+    const rejectUpdate: any = {
+      status: 'rejected',
+      verified_by_worker_id: callerId,
+      verified_by_worker_name: callerDisplayName,
+      updated_at: new Date().toISOString(),
+    };
+    let { data: claimed, error: updErr } = await supabase
       .from('deposits')
-      .update({ status: 'rejected', updated_at: new Date().toISOString() })
+      .update(rejectUpdate)
       .eq('id', req.params.id)
       .eq('status', 'pending')
       .select('id')
       .maybeSingle();
+
+    if (updErr && isMissingRoutingColumnError(updErr)) {
+      delete rejectUpdate.verified_by_worker_id;
+      delete rejectUpdate.verified_by_worker_name;
+      const retry = await supabase
+        .from('deposits')
+        .update(rejectUpdate)
+        .eq('id', req.params.id)
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle();
+      claimed = retry.data;
+      updErr = retry.error;
+      if (claimed) {
+        await saveDepositWorkerFallback(req.params.id, {
+          verified_by_worker_id: callerId,
+          verified_by_worker_name: callerDisplayName,
+        });
+      }
+    }
 
     if (updErr) {
       res.status(500).json({ error: updErr.message });
@@ -1167,13 +1445,36 @@ router.post('/withdrawals/:id/approve', async (req, res) => {
     return;
   }
 
-  const { data: claimed, error: claimErr } = await supabase
+  const callerId = String((req as any).callerTelegramId || '');
+  const callerDisplayName = String((req as any).callerDisplayName || callerId);
+
+  const approveUpdate: any = {
+    status: 'approved',
+    verified_by_worker_id: callerId,
+    verified_by_worker_name: callerDisplayName,
+    updated_at: new Date().toISOString(),
+  };
+  let { data: claimed, error: claimErr } = await supabase
     .from('withdrawals')
-    .update({ status: 'approved', updated_at: new Date().toISOString() })
+    .update(approveUpdate)
     .eq('id', req.params.id)
     .eq('status', 'pending')
     .select('id')
     .maybeSingle();
+
+  if (claimErr && isMissingRoutingColumnError(claimErr)) {
+    delete approveUpdate.verified_by_worker_id;
+    delete approveUpdate.verified_by_worker_name;
+    const retry = await supabase
+      .from('withdrawals')
+      .update(approveUpdate)
+      .eq('id', req.params.id)
+      .eq('status', 'pending')
+      .select('id')
+      .maybeSingle();
+    claimed = retry.data;
+    claimErr = retry.error;
+  }
 
   if (claimErr) { res.status(500).json({ error: claimErr.message }); return; }
   if (!claimed) { res.status(400).json({ error: 'This withdrawal was already processed.' }); return; }
@@ -1214,13 +1515,36 @@ router.delete('/withdrawals/:id/reject', async (req, res) => {
   if (fetchErr || !withdrawal) { res.status(404).json({ error: 'Withdrawal not found' }); return; }
 
   if (withdrawal.status === 'pending') {
-    const { data: claimed, error: claimErr } = await supabase
+    const callerId = String((req as any).callerTelegramId || '');
+    const callerDisplayName = String((req as any).callerDisplayName || callerId);
+
+    const rejectUpdate: any = {
+      status: 'rejected',
+      verified_by_worker_id: callerId,
+      verified_by_worker_name: callerDisplayName,
+      updated_at: new Date().toISOString(),
+    };
+    let { data: claimed, error: claimErr } = await supabase
       .from('withdrawals')
-      .update({ status: 'rejected', updated_at: new Date().toISOString() })
+      .update(rejectUpdate)
       .eq('id', req.params.id)
       .eq('status', 'pending')
       .select('id')
       .maybeSingle();
+
+    if (claimErr && isMissingRoutingColumnError(claimErr)) {
+      delete rejectUpdate.verified_by_worker_id;
+      delete rejectUpdate.verified_by_worker_name;
+      const retry = await supabase
+        .from('withdrawals')
+        .update(rejectUpdate)
+        .eq('id', req.params.id)
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle();
+      claimed = retry.data;
+      claimErr = retry.error;
+    }
 
     if (claimErr) { res.status(500).json({ error: claimErr.message }); return; }
     if (!claimed) { res.status(400).json({ error: 'This withdrawal was already processed.' }); return; }
@@ -1638,7 +1962,28 @@ router.get('/workers', async (req, res) => {
   }
   
   if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json({ workers: data });
+
+  // Enrich workers with their assigned deposit methods count
+  const { data: rawMethods } = await supabase.from('deposit_methods').select('*').eq('is_active', true);
+  const enrichedMethods = await enrichDepositMethodsWithWorkers(rawMethods || []);
+  const byWorker: Record<string, Array<{ id: string; type: string; name: string; account_number: string }>> = {};
+  for (const m of enrichedMethods) {
+    const wid = String((m as any).worker_telegram_id || '').trim();
+    if (!wid) continue;
+    if (!byWorker[wid]) byWorker[wid] = [];
+    byWorker[wid].push({ id: m.id, type: m.type, name: m.name, account_number: m.account_number });
+  }
+
+  const enrichedWorkers = (data || []).map((w: any) => {
+    const assigned = byWorker[String(w.telegram_id)] || [];
+    return {
+      ...w,
+      assigned_methods: assigned,
+      assigned_methods_count: assigned.length,
+    };
+  });
+
+  res.json({ workers: enrichedWorkers });
 });
 
 router.put('/workers/:telegramId/permissions', async (req, res) => {

@@ -15,6 +15,13 @@ interface WorkerPerms {
   games: boolean;
 }
 
+interface AssignedMethod {
+  id: string;
+  type: string;
+  name: string;
+  account_number: string;
+}
+
 interface WorkerData {
   id: string;
   telegram_id: string;
@@ -22,6 +29,8 @@ interface WorkerData {
   first_name: string;
   status: string;
   permissions: WorkerPerms;
+  assigned_methods?: AssignedMethod[];
+  assigned_methods_count?: number;
   created_at: string;
 }
 
@@ -43,7 +52,17 @@ export default function AdminWorkers() {
 
   const getHeaders = () => {
     const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-    return { 'Content-Type': 'application/json', 'x-telegram-init-data': initData };
+    const pwaToken = typeof window !== 'undefined'
+      ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
+      : null;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (initData) headers['x-telegram-init-data'] = initData;
+    if (pwaToken) {
+      headers['x-pwa-token'] = pwaToken;
+      headers['x-pwa-auth'] = pwaToken;
+      headers['Authorization'] = `Bearer ${pwaToken}`;
+    }
+    return headers;
   };
 
   const showToast = (type: 'success' | 'error', msg: string) => {
@@ -166,6 +185,34 @@ export default function AdminWorkers() {
                     )
                   })}
                 </div>
+              </div>
+
+              {/* Assigned Deposit Accounts Summary */}
+              <div className="mb-3 bg-slate-50 rounded-xl p-2.5 border border-slate-100 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-black text-slate-500 uppercase tracking-wider">
+                    Assigned Deposit Methods ({w.assigned_methods_count || 0})
+                  </p>
+                  {w.assigned_methods && w.assigned_methods.length > 0 ? (
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {w.assigned_methods.map(m => (
+                        <span key={m.id} className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                          {m.type.toUpperCase()} • {m.name}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-slate-400 font-medium mt-0.5">
+                      No bank accounts assigned yet. Assign in Deposit Methods.
+                    </p>
+                  )}
+                </div>
+                <Link
+                  to="/admin/deposit-methods"
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-indigo-600 text-[10px] font-black shrink-0"
+                >
+                  Assign
+                </Link>
               </div>
             </div>
           ))

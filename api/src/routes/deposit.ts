@@ -1,7 +1,12 @@
 import { Router } from 'express';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
-import { trackBotNotification, StoredBotMessage, notifyWorkersDeposit } from '../services/botNotifications';
+import { notifyWorkersDeposit } from '../services/botNotifications';
+import {
+  enrichDepositMethodsWithWorkers,
+  isMissingRoutingColumnError,
+  saveDepositWorkerFallback,
+} from '../services/workerRouting';
 
 const router = Router();
 
@@ -16,7 +21,8 @@ router.get('/methods', async (_req, res) => {
     .order('created_at', { ascending: true });
 
   if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json(data);
+  const enriched = await enrichDepositMethodsWithWorkers(data || []);
+  res.json(enriched);
 });
 
 // POST /api/deposit/request — submit a deposit request
@@ -51,17 +57,27 @@ router.post('/request', async (req: AuthRequest, res) => {
     return;
   }
 
-  // Check min deposit and get method details
-  const { data: method } = await supabase
+  // Check min deposit and get method details + assigned worker
+  const { data: rawMethod } = await supabase
     .from('deposit_methods')
-    .select('min_deposit, name, type')
+    .select('*')
     .eq('id', method_id)
-    .single();
+    .maybeSingle();
 
-  if (method && amount < method.min_deposit) {
+  if (!rawMethod) {
+    res.status(400).json({ error: 'Selected deposit method not found.' });
+    return;
+  }
+
+  const [method] = await enrichDepositMethodsWithWorkers([rawMethod]);
+
+  if (method && Number(amount) < Number(method.min_deposit || 0)) {
     res.status(400).json({ error: `Minimum deposit is ${method.min_deposit} ETB` });
     return;
   }
+
+  const assignedWorkerId = method?.worker_telegram_id ? String(method.worker_telegram_id).trim() : null;
+  const assignedWorkerName = method?.worker_name ? String(method.worker_name).trim() : null;
 
   // Prepare payload
   const insertPayload: any = {
@@ -74,6 +90,10 @@ router.post('/request', async (req: AuthRequest, res) => {
   if (cleanTxRef) {
     insertPayload.transaction_ref = cleanTxRef;
   }
+  if (assignedWorkerId) {
+    insertPayload.assigned_worker_id = assignedWorkerId;
+    insertPayload.assigned_worker_name = assignedWorkerName;
+  }
 
   let { data, error } = await supabase
     .from('deposits')
@@ -81,9 +101,15 @@ router.post('/request', async (req: AuthRequest, res) => {
     .select()
     .single();
 
-  // Graceful fallback if transaction_ref column does not exist in DB yet
-  if (error && error.message && error.message.includes('transaction_ref')) {
-    delete insertPayload.transaction_ref;
+  // Graceful fallback if transaction_ref or worker routing columns do not exist yet
+  let usedRoutingFallback = false;
+  if (error && (error.message?.includes('transaction_ref') || isMissingRoutingColumnError(error))) {
+    if (error.message?.includes('transaction_ref')) delete insertPayload.transaction_ref;
+    if (isMissingRoutingColumnError(error)) {
+      delete insertPayload.assigned_worker_id;
+      delete insertPayload.assigned_worker_name;
+      usedRoutingFallback = true;
+    }
     const retry = await supabase
       .from('deposits')
       .insert([insertPayload])
@@ -95,7 +121,14 @@ router.post('/request', async (req: AuthRequest, res) => {
 
   if (error) { res.status(500).json({ error: error.message }); return; }
 
-  // Notify workers only (not admin) using resilient HTML + plain-text fallback helper
+  if (data?.id && assignedWorkerId && usedRoutingFallback) {
+    await saveDepositWorkerFallback(data.id, {
+      assigned_worker_id: assignedWorkerId,
+      assigned_worker_name: assignedWorkerName,
+    });
+  }
+
+  // Notify ONLY the assigned worker (or fallback to all deposit workers for unassigned legacy methods)
   const typeLabels: Record<string, string> = {
     cbe: '🏦 Commercial Bank of Ethiopia',
     boa: '🏛️ Bank of Abyssinia',
@@ -111,6 +144,10 @@ router.post('/request', async (req: AuthRequest, res) => {
     firstName: req.telegramUser?.first_name,
     amount: Number(amount),
     methodName,
+    accountName: method?.name,
+    accountNumber: method?.account_number,
+    assignedWorkerId,
+    assignedWorkerName,
     screenshotUrl: cleanScreenshotUrl,
     txRef: cleanTxRef,
   });

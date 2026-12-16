@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { ArrowLeft, ChevronRight, CheckCircle2, UploadCloud, X, Clock, AlertCircle, Copy, Check, MessageCircle, Play, ChevronLeft, Video as VideoIcon, Sparkles, Volume2, VolumeX, FileText } from 'lucide-react';
+import { ArrowLeft, ChevronRight, CheckCircle2, UploadCloud, X, Clock, AlertCircle, Copy, Check, MessageCircle, Play, ChevronLeft, Video as VideoIcon, Sparkles, Volume2, VolumeX, FileText, UserCheck } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
@@ -23,6 +23,8 @@ interface DepositMethod {
   account_number: string;
   logo_url: string;
   min_deposit: number;
+  worker_telegram_id?: string | null;
+  worker_name?: string | null;
 }
 
 const typeLabels: Record<string, string> = {
@@ -199,11 +201,21 @@ export default function Deposit() {
   const fetchMethods = async () => {
     try {
       const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
+      const pwaToken = typeof window !== 'undefined'
+        ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
+        : null;
+      const headers: Record<string, string> = {};
+      if (initData) headers['x-telegram-init-data'] = initData;
+      if (pwaToken) {
+        headers['x-pwa-token'] = pwaToken;
+        headers['x-pwa-auth'] = pwaToken;
+        headers['Authorization'] = `Bearer ${pwaToken}`;
+      }
       const [methodsRes, historyRes, supportRes, videosRes] = await Promise.all([
-        fetch(`${API_URL}/deposit/methods`, { headers: { 'x-telegram-init-data': initData } }),
-        fetch(`${API_URL}/deposit/history`, { headers: { 'x-telegram-init-data': initData } }),
-        fetch(`${API_URL}/player/support-contact`, { headers: { 'x-telegram-init-data': initData } }),
-        fetch(`${API_URL}/player/support-videos?category=deposit`, { headers: { 'x-telegram-init-data': initData } })
+        fetch(`${API_URL}/deposit/methods`, { headers }),
+        fetch(`${API_URL}/deposit/history`, { headers }),
+        fetch(`${API_URL}/player/support-contact`, { headers }),
+        fetch(`${API_URL}/player/support-videos?category=deposit`, { headers })
       ]);
 
       if (methodsRes.ok) setMethods(await methodsRes.json());
@@ -739,54 +751,109 @@ export default function Deposit() {
         </div>
 
         <div className="p-3.5 space-y-3">
-          {/* Card 1: Bank & Account Details with 1-Tap Copy & Min Deposit */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 p-3.5">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider">
-                {t[language].deposit.sendMoneyTo}
-              </span>
-              <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-100 dark:border-emerald-900/40">
-                Min: {selected.min_deposit.toLocaleString('en-US')} ETB
-              </span>
-            </div>
-
-            <div className="flex items-center space-x-3">
-              {selected.logo_url ? (
-                <img src={selected.logo_url} alt="logo" className="w-12 h-12 rounded-xl object-contain bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-1 flex-shrink-0" />
-              ) : (
-                <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 font-bold text-xs flex-shrink-0">
-                  {selected.type}
+          {/* Card 1: Bank & Account Details with Receiver Switcher (when 2+ workers share the same bank), 1-Tap Copy & Min Deposit */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-3">
+            {(() => {
+              const sameTypeMethods = methods.filter(m => m.type === selected.type);
+              if (sameTypeMethods.length <= 1) return null;
+              return (
+                <div className="bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 rounded-xl p-2.5 space-y-1.5">
+                  <p className="text-[10px] font-black text-amber-800 dark:text-amber-300 uppercase tracking-wider">
+                    {language === 'am'
+                      ? 'የላኩበትን አካውንት / ወኪል ይምረጡ *'
+                      : `Select ${typeLabels[selected.type] || selected.type} Receiver Account *`}
+                  </p>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {sameTypeMethods.map((m) => {
+                      const isPicked = m.id === selected.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setSelected(m);
+                            setCopied(false);
+                            setError('');
+                          }}
+                          className={`w-full text-left px-3 py-2 rounded-xl border flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                            isPicked
+                              ? 'bg-white dark:bg-slate-800 border-amber-500 shadow-xs ring-1 ring-amber-400/50'
+                              : 'bg-white/60 dark:bg-slate-900/60 border-slate-200 dark:border-slate-700 hover:bg-white'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-black text-slate-800 dark:text-slate-100 truncate">
+                              {m.name} • <span className="font-mono">{m.account_number}</span>
+                            </p>
+                            {m.worker_name && (
+                              <p className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 truncate">
+                                {language === 'am' ? `ተቀባይ: ${m.worker_name}` : `Verifier: ${m.worker_name}`}
+                              </p>
+                            )}
+                          </div>
+                          {isPicked && <CheckCircle2 size={16} className="text-emerald-500 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              )}
-              <div className="flex-1 min-w-0">
-                <span className="font-black text-slate-800 dark:text-slate-100 text-sm truncate block">
-                  {selected.name}
+              );
+            })()}
+
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider">
+                  {t[language].deposit.sendMoneyTo}
                 </span>
-                <div className="mt-1 flex items-center justify-between">
-                  <span className="font-black text-lg text-slate-900 dark:text-slate-100 tracking-wider select-all">
-                    {selected.account_number}
+                <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-100 dark:border-emerald-900/40">
+                  Min: {selected.min_deposit.toLocaleString('en-US')} ETB
+                </span>
+              </div>
+
+              <div className="flex items-center space-x-3">
+                {selected.logo_url ? (
+                  <img src={selected.logo_url} alt="logo" className="w-12 h-12 rounded-xl object-contain bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-1 flex-shrink-0" />
+                ) : (
+                  <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 font-bold text-xs flex-shrink-0">
+                    {selected.type}
+                  </div>
+                )}
+                <div className="flex-1 min-w-0">
+                  <span className="font-black text-slate-800 dark:text-slate-100 text-sm truncate block">
+                    {selected.name}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => copyToClipboard(selected.account_number)}
-                    className={`relative flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all active:scale-95 shadow-sm ${
-                      copied
-                        ? 'bg-emerald-500 text-white shadow-emerald-500/30'
-                        : 'bg-amber-400 hover:bg-amber-500 text-slate-950 shadow-amber-400/40 animate-copy-nudge'
-                    }`}
-                  >
-                    {copied ? (
-                      <>
-                        <Check size={12} strokeWidth={3} />
-                        <span>{t[language].deposit.copySuccess}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy size={12} />
-                        <span>{t[language].deposit.copy}</span>
-                      </>
-                    )}
-                  </button>
+                  {selected.worker_name && (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 mt-0.5">
+                      <UserCheck size={11} />
+                      <span>{language === 'am' ? `አረጋጋጭ: ${selected.worker_name}` : `Desk: ${selected.worker_name}`}</span>
+                    </span>
+                  )}
+                  <div className="mt-1 flex items-center justify-between gap-2">
+                    <span className="font-black text-lg text-slate-900 dark:text-slate-100 tracking-wider select-all truncate">
+                      {selected.account_number}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => copyToClipboard(selected.account_number)}
+                      className={`relative flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all active:scale-95 shadow-sm shrink-0 ${
+                        copied
+                          ? 'bg-emerald-500 text-white shadow-emerald-500/30'
+                          : 'bg-amber-400 hover:bg-amber-500 text-slate-950 shadow-amber-400/40 animate-copy-nudge'
+                      }`}
+                    >
+                      {copied ? (
+                        <>
+                          <Check size={12} strokeWidth={3} />
+                          <span>{t[language].deposit.copySuccess}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy size={12} />
+                          <span>{t[language].deposit.copy}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1152,19 +1219,27 @@ export default function Deposit() {
                 <button
                   key={method.id}
                   onClick={() => selectMethod(method)}
-                  className="group relative flex items-center justify-center p-3 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/70 dark:border-slate-800/80 shadow-[0_2px_12px_rgba(0,0,0,0.03)] hover:shadow-md hover:border-amber-400 dark:hover:border-amber-500 active:scale-95 transition-all duration-200 overflow-hidden h-24"
+                  className="group relative flex flex-col items-center justify-center p-3 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/70 dark:border-slate-800/80 shadow-[0_2px_12px_rgba(0,0,0,0.03)] hover:shadow-md hover:border-amber-400 dark:hover:border-amber-500 active:scale-95 transition-all duration-200 overflow-hidden min-h-[112px] space-y-1.5"
                 >
                   {method.logo_url ? (
                     <img
                       src={method.logo_url}
                       alt={typeLabels[method.type] || method.name}
-                      className="max-h-16 max-w-[85%] object-contain drop-shadow-xs group-hover:scale-105 transition-transform duration-200"
+                      className="max-h-11 max-w-[78%] object-contain drop-shadow-xs group-hover:scale-105 transition-transform duration-200"
                     />
                   ) : (
-                    <div className="text-slate-400 text-xs font-black uppercase">
+                    <div className="text-slate-500 dark:text-slate-300 text-xs font-black uppercase">
                       {method.type}
                     </div>
                   )}
+                  <div className="w-full text-center px-1">
+                    <p className="text-[11px] font-black text-slate-800 dark:text-slate-100 truncate leading-tight">
+                      {method.name}
+                    </p>
+                    <p className="text-[9.5px] font-bold text-slate-400 truncate leading-tight">
+                      {typeLabels[method.type] || method.type}
+                    </p>
+                  </div>
                 </button>
               ))}
             </div>

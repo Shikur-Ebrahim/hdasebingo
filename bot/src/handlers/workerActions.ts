@@ -111,6 +111,19 @@ export async function handleDepositAction(ctx: Context, action: 'approve' | 'rej
       return;
     }
 
+    // Verify per-worker assignment if caller is a worker
+    if (
+      worker.role === 'worker' &&
+      (deposit as any).assigned_worker_id &&
+      String((deposit as any).assigned_worker_id) !== callerId
+    ) {
+      await safeAnswerCallback(ctx, {
+        text: `⚠️ This deposit is assigned to ${(deposit as any).assigned_worker_name || 'another worker'}.`,
+        show_alert: true,
+      });
+      return;
+    }
+
     // 3. Prevent duplicate action
     if (deposit.status === 'approved') {
       await safeAnswerCallback(ctx, { text: '⚠️ This deposit is already approved.', show_alert: true });
@@ -135,13 +148,33 @@ export async function handleDepositAction(ctx: Context, action: 'approve' | 'rej
     // ── REJECT ACTION ────────────────────────────────────────────────────────
     if (action === 'reject') {
       // Atomic conditional update so only one worker/request can reject
-      const { data: claimedReject, error: updErr } = await supabase
+      const rejectPayload: any = {
+        status: 'rejected',
+        verified_by_worker_id: callerId,
+        verified_by_worker_name: workerName,
+        updated_at: new Date().toISOString(),
+      };
+      let { data: claimedReject, error: updErr } = await supabase
         .from('deposits')
-        .update({ status: 'rejected', updated_at: new Date().toISOString() })
+        .update(rejectPayload)
         .eq('id', depositId)
         .eq('status', 'pending')
         .select('id')
         .maybeSingle();
+
+      if (updErr && updErr.message?.includes('verified_by_worker')) {
+        delete rejectPayload.verified_by_worker_id;
+        delete rejectPayload.verified_by_worker_name;
+        const retry = await supabase
+          .from('deposits')
+          .update(rejectPayload)
+          .eq('id', depositId)
+          .eq('status', 'pending')
+          .select('id')
+          .maybeSingle();
+        claimedReject = retry.data;
+        updErr = retry.error;
+      }
 
       if (updErr) {
         await safeAnswerCallback(ctx, { text: '❌ Error: ' + updErr.message, show_alert: true });
@@ -286,13 +319,33 @@ export async function handleDepositAction(ctx: Context, action: 'approve' | 'rej
     }
 
     // 3. ATOMIC CLAIM: Mark deposit as 'approved' ONLY if still 'pending'
-    const { data: claimedDep, error: claimErr } = await supabase
+    const approvePayload: any = {
+      status: 'approved',
+      verified_by_worker_id: callerId,
+      verified_by_worker_name: workerName,
+      updated_at: new Date().toISOString(),
+    };
+    let { data: claimedDep, error: claimErr } = await supabase
       .from('deposits')
-      .update({ status: 'approved', updated_at: new Date().toISOString() })
+      .update(approvePayload)
       .eq('id', depositId)
       .eq('status', 'pending')
       .select('id, status')
       .maybeSingle();
+
+    if (claimErr && claimErr.message?.includes('verified_by_worker')) {
+      delete approvePayload.verified_by_worker_id;
+      delete approvePayload.verified_by_worker_name;
+      const retry = await supabase
+        .from('deposits')
+        .update(approvePayload)
+        .eq('id', depositId)
+        .eq('status', 'pending')
+        .select('id, status')
+        .maybeSingle();
+      claimedDep = retry.data;
+      claimErr = retry.error;
+    }
 
     if (claimErr) {
       await safeAnswerCallback(ctx, {
@@ -626,13 +679,33 @@ export async function handleWithdrawalAction(ctx: Context, action: 'approve' | '
     }
 
     // ── APPROVE ACTION ───────────────────────────────────────────────────────
-    const { data: claimedApprove, error: claimErr } = await supabase
+    const approveWdPayload: any = {
+      status: 'approved',
+      verified_by_worker_id: callerId,
+      verified_by_worker_name: workerName,
+      updated_at: new Date().toISOString(),
+    };
+    let { data: claimedApprove, error: claimErr } = await supabase
       .from('withdrawals')
-      .update({ status: 'approved', updated_at: new Date().toISOString() })
+      .update(approveWdPayload)
       .eq('id', withdrawalId)
       .eq('status', 'pending')
       .select('*')
       .maybeSingle();
+
+    if (claimErr && claimErr.message?.includes('verified_by_worker')) {
+      delete approveWdPayload.verified_by_worker_id;
+      delete approveWdPayload.verified_by_worker_name;
+      const retry = await supabase
+        .from('withdrawals')
+        .update(approveWdPayload)
+        .eq('id', withdrawalId)
+        .eq('status', 'pending')
+        .select('*')
+        .maybeSingle();
+      claimedApprove = retry.data;
+      claimErr = retry.error;
+    }
 
     if (claimErr) {
       await safeAnswerCallback(ctx, {

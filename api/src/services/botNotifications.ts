@@ -325,8 +325,39 @@ async function sendWorkerAlertWithFallback(
   return null;
 }
 
+async function resolveAssignedDepositWorker(assignedWorkerId?: string | null): Promise<string[]> {
+  const cleanAssigned = String(assignedWorkerId || '').trim();
+  if (cleanAssigned) {
+    let { data: target, error } = await supabase
+      .from('users')
+      .select('telegram_id, role, status, permissions')
+      .eq('telegram_id', cleanAssigned)
+      .maybeSingle();
+
+    if (error && error.message?.includes('permissions')) {
+      const fb = await supabase
+        .from('users')
+        .select('telegram_id, role, status')
+        .eq('telegram_id', cleanAssigned)
+        .maybeSingle();
+      target = fb.data ? { ...fb.data, permissions: {} } : null;
+    }
+
+    if (target?.telegram_id) {
+      const isInactive = target.status && String(target.status).toLowerCase() === 'inactive';
+      const canDeposit = target.role === 'admin' || !target.permissions || target.permissions.deposits !== false;
+      if (!isInactive && canDeposit) {
+        return [String(target.telegram_id).trim()];
+      }
+      console.warn(`[notifyWorkersDeposit] Assigned worker ${cleanAssigned} is inactive or missing deposits perm; falling back to active deposit workers.`);
+    }
+  }
+  return getEligibleWorkers('deposits');
+}
+
 /**
- * Notify all eligible workers about a new pending deposit (HTML-safe + plain fallback + parallel delivery).
+ * Notify ONLY the assigned worker (if deposit method is assigned to a specific worker)
+ * or fall back to all eligible deposit workers for legacy unassigned methods.
  */
 export async function notifyWorkersDeposit(params: {
   depositId: string;
@@ -335,6 +366,10 @@ export async function notifyWorkersDeposit(params: {
   firstName?: string;
   amount: number;
   methodName: string;
+  accountName?: string;
+  accountNumber?: string;
+  assignedWorkerId?: string | null;
+  assignedWorkerName?: string | null;
   screenshotUrl?: string;
   txRef?: string;
 }): Promise<void> {
@@ -342,7 +377,7 @@ export async function notifyWorkersDeposit(params: {
   if (!botToken) return;
 
   try {
-    const workerIds = await getEligibleWorkers('deposits');
+    const workerIds = await resolveAssignedDepositWorker(params.assignedWorkerId);
     if (workerIds.length === 0) {
       console.warn('[notifyWorkersDeposit] No active workers found for deposit', params.depositId);
       return;
@@ -353,11 +388,19 @@ export async function notifyWorkersDeposit(params: {
     const cleanRef = (params.txRef || '').trim();
     const shortRef = cleanRef.length > 420 ? `${cleanRef.slice(0, 420)}...` : cleanRef;
 
+    const accountLineHtml = params.accountName
+      ? `🧾 Account: <b>${escapeHtml(params.accountName)}</b>${params.accountNumber ? ` (<code>${escapeHtml(params.accountNumber)}</code>)` : ''}\n`
+      : '';
+    const accountLinePlain = params.accountName
+      ? `🧾 Account: ${params.accountName}${params.accountNumber ? ` (${params.accountNumber})` : ''}\n`
+      : '';
+
     const htmlMessage =
       `🔔 <b>New Deposit Request!</b>\n\n` +
       `👤 User: ${escapeHtml(displayUser)} (ID: <code>${escapeHtml(params.telegramId)}</code>)\n` +
       `💰 Amount: <b>${amtFormatted} ETB</b>\n` +
       `🏦 Method: <b>${escapeHtml(params.methodName)}</b>\n` +
+      accountLineHtml +
       (shortRef ? `🧾 <b>FT / Ref:</b> <code>${escapeHtml(shortRef)}</code>\n` : '') +
       `\n👇 Choose an action below:`;
 
@@ -366,6 +409,7 @@ export async function notifyWorkersDeposit(params: {
       `👤 User: ${displayUser} (ID: ${params.telegramId})\n` +
       `💰 Amount: ${amtFormatted} ETB\n` +
       `🏦 Method: ${params.methodName}\n` +
+      accountLinePlain +
       (shortRef ? `🧾 FT / Ref: ${shortRef}\n` : '') +
       `\n👇 Choose an action below:`;
 

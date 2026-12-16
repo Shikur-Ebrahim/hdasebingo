@@ -30,6 +30,10 @@ interface DepositRequest {
   amount: number;
   screenshot_url?: string;
   transaction_ref?: string;
+  assigned_worker_id?: string | null;
+  assigned_worker_name?: string | null;
+  verified_by_worker_id?: string | null;
+  verified_by_worker_name?: string | null;
   status: 'pending' | 'approved' | 'rejected';
   created_at: string;
   updated_at?: string;
@@ -624,6 +628,15 @@ export default function AdminDeposits() {
                               <CheckCircle2 size={11} className="text-emerald-500 shrink-0" />
                               <span className="text-[11px] font-semibold">
                                 App: <strong className="text-emerald-700 font-bold">{formatExactTime(dep.updated_at)}</strong>
+                              </span>
+                            </div>
+                          )}
+                          {(dep.verified_by_worker_name || dep.assigned_worker_name) && (
+                            <div className="pt-0.5">
+                              <span className="inline-block text-[10px] font-black px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                {dep.verified_by_worker_name
+                                  ? `By: ${dep.verified_by_worker_name}`
+                                  : `Desk: ${dep.assigned_worker_name}`}
                               </span>
                             </div>
                           )}

@@ -3,6 +3,8 @@ import { supabase } from '../services/supabase';
 import {
   formatDepositAlertPayloads,
   formatWithdrawalAlertPayloads,
+  getBotDepositWorkersFallbackMap,
+  getBotMethodWorkersFallbackMap,
   mergeTrackedBotNotification,
   notifyWorkersDepositFromBot,
   notifyWorkersWithdrawalFromBot,
@@ -70,11 +72,11 @@ export async function handleWorkerPendingCommand(ctx: Context): Promise<void> {
   const canDeposits = caller.role === 'admin' || caller.permissions?.deposits !== false;
   const canWithdrawals = caller.role === 'admin' || caller.permissions?.withdrawals !== false;
 
-  const [depRes, wdRes] = await Promise.all([
+  const [depRes, wdRes, depFbMap, methodFbMap] = await Promise.all([
     canDeposits
       ? supabase
           .from('deposits')
-          .select('*, deposit_methods(type, name)')
+          .select('*, deposit_methods(*)')
           .eq('status', 'pending')
           .order('created_at', { ascending: true })
           .limit(30)
@@ -87,9 +89,21 @@ export async function handleWorkerPendingCommand(ctx: Context): Promise<void> {
           .order('created_at', { ascending: true })
           .limit(30)
       : Promise.resolve({ data: [] as any[] }),
+    getBotDepositWorkersFallbackMap(),
+    getBotMethodWorkersFallbackMap(),
   ]);
 
-  const pendingDeposits = (depRes as any).data || [];
+  const rawPendingDeposits = (depRes as any).data || [];
+  const pendingDeposits = rawPendingDeposits.filter((d: any) => {
+    const assigned =
+      d.assigned_worker_id ||
+      depFbMap[d.id]?.assigned_worker_id ||
+      d.deposit_methods?.worker_telegram_id ||
+      (d.method_id ? methodFbMap[d.method_id]?.worker_telegram_id : null) ||
+      null;
+    if (caller.role === 'admin') return true;
+    return !assigned || String(assigned) === callerId;
+  });
   const pendingWithdrawals = (wdRes as any).data || [];
 
   if (pendingDeposits.length === 0 && pendingWithdrawals.length === 0) {
@@ -171,10 +185,10 @@ export async function syncMissedWorkerNotifications(): Promise<void> {
     const minAgeIso = new Date(now - 12 * 1000).toISOString(); // wait 12s so API immediate send runs first
     const maxAgeIso = new Date(now - 24 * 60 * 60 * 1000).toISOString();
 
-    const [depRes, wdRes] = await Promise.all([
+    const [depRes, wdRes, depFbMap, methodFbMap] = await Promise.all([
       supabase
         .from('deposits')
-        .select('*, deposit_methods(type, name)')
+        .select('*, deposit_methods(*)')
         .eq('status', 'pending')
         .lte('created_at', minAgeIso)
         .gte('created_at', maxAgeIso)
@@ -188,6 +202,8 @@ export async function syncMissedWorkerNotifications(): Promise<void> {
         .gte('created_at', maxAgeIso)
         .order('created_at', { ascending: true })
         .limit(25),
+      getBotDepositWorkersFallbackMap(),
+      getBotMethodWorkersFallbackMap(),
     ]);
 
     const pendingDeposits = depRes.data || [];
@@ -222,6 +238,12 @@ export async function syncMissedWorkerNotifications(): Promise<void> {
       const methodName = (mType && TYPE_LABELS[mType]) || d.deposit_methods?.name || 'Unknown';
       const screenshotUrl = d.screenshot_url && String(d.screenshot_url).startsWith('http') ? d.screenshot_url : undefined;
       const txRef = d.transaction_ref || (d.screenshot_url && String(d.screenshot_url).startsWith('ft:') ? String(d.screenshot_url).slice(3) : undefined);
+      const assignedWorkerId =
+        d.assigned_worker_id ||
+        depFbMap[d.id]?.assigned_worker_id ||
+        d.deposit_methods?.worker_telegram_id ||
+        (d.method_id ? methodFbMap[d.method_id]?.worker_telegram_id : null) ||
+        null;
 
       const sentCount = await notifyWorkersDepositFromBot({
         depositId: d.id,
@@ -230,6 +252,9 @@ export async function syncMissedWorkerNotifications(): Promise<void> {
         firstName: u.first_name,
         amount: Number(d.amount || 0),
         methodName,
+        accountName: d.deposit_methods?.name,
+        accountNumber: d.deposit_methods?.account_number,
+        assignedWorkerId,
         screenshotUrl,
         txRef,
       });
