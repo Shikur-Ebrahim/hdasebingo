@@ -4,7 +4,9 @@ import { getDynamicBotSettings } from '../services/settings';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import fetch from 'node-fetch';
 import {
+  clearBotDepositSession,
   getBotMethodWorkersFallbackMap,
+  getOrAssignBotDepositMethods,
   notifyWorkersDepositFromBot,
 } from '../services/botNotifications';
 
@@ -98,31 +100,19 @@ export async function startDeposit(ctx: Context) {
     return;
   }
 
-  // Fetch active deposit methods
-  const { data: methods, error } = await supabase
-    .from('deposit_methods')
-    .select('id, type, name, account_number, min_deposit')
-    .eq('is_active', true)
-    .order('created_at', { ascending: true });
+  // Fetch active deposit methods scoped to ONE fairly-assigned worker (30-min hold)
+  const { methods, remainingMinutes } = await getOrAssignBotDepositMethods(userId.toString());
 
-  if (error || !methods || methods.length === 0) {
+  if (!methods || methods.length === 0) {
     await ctx.reply('❌ No deposit methods available right now. Please try again later.');
     return;
   }
 
-  // Build 2-column keyboard using type labels + account name whenever duplicate types exist
-  const typeCounts: Record<string, number> = {};
-  for (const m of methods as any[]) {
-    typeCounts[m.type] = (typeCounts[m.type] || 0) + 1;
-  }
-  const methodButtons = methods.map((m: any) => {
-    const baseLabel = typeLabels[m.type] || `🏦 ${m.type.toUpperCase()}`;
-    const label = typeCounts[m.type] > 1 && m.name ? `${baseLabel} • ${m.name}` : baseLabel;
-    return {
-      text: label,
-      callback_data: `dep_method_${m.id}`,
-    };
-  });
+  // Build 2-column keyboard using type labels
+  const methodButtons = methods.map((m: any) => ({
+    text: typeLabels[m.type] || `🏦 ${m.type.toUpperCase()}`,
+    callback_data: `dep_method_${m.id}`,
+  }));
 
   // Chunk into rows of 2
   const rows: typeof methodButtons[] = [];
@@ -133,8 +123,12 @@ export async function startDeposit(ctx: Context) {
 
   sessions.set(userId, { step: 'choose_method' });
 
+  const timerNote = remainingMinutes
+    ? `\n🔒 _Priority Lock: This payment account stays reserved for you until you submit your receipt (even after 30 mins)._\n`
+    : '\n';
+
   await ctx.reply(
-    `💰 *Hdasebingo Deposit*\n\nSelect your preferred deposit method:`,
+    `💰 *Hdasebingo Deposit*\n${timerNote}\nSelect your preferred deposit method:`,
     {
       parse_mode: 'Markdown',
       reply_markup: { inline_keyboard: rows },
@@ -328,6 +322,7 @@ export async function handleDepositScreenshot(ctx: Context) {
 
     const savedSession = { ...session };
     clearDepositSession(userId);
+    await clearBotDepositSession(userId.toString(), savedSession.assignedWorkerId);
 
     // ── Notify ONLY Assigned Worker using resilient HTML + plain fallback ──
     if (depRecord) {

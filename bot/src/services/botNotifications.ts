@@ -578,3 +578,178 @@ export async function notifyWorkersWithdrawalFromBot(params: {
   }
   return sent.length;
 }
+
+const BOT_SESSIONS_KEY = 'deposit_worker_sessions_map';
+const BOT_LAST_WORKER_KEY = 'deposit_last_worker_map';
+const DEPOSIT_SESSION_DURATION_MS = 30 * 60 * 1000;
+
+function isSessionSchemaMissing(err: any): boolean {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '').toLowerCase();
+  return code === '42P01' || code === 'PGRST205' || msg.includes('deposit_worker_sessions');
+}
+
+export async function clearBotDepositSession(telegramId: string, submittedWorkerId?: string | null): Promise<void> {
+  const cleanId = String(telegramId || '').trim();
+  if (!cleanId) return;
+  try {
+    if (submittedWorkerId) {
+      const { data: lwRow } = await supabase.from('settings').select('value').eq('key', BOT_LAST_WORKER_KEY).maybeSingle();
+      let lastMap: Record<string, string> = {};
+      if (lwRow?.value) {
+        try { lastMap = JSON.parse(lwRow.value) || {}; } catch {}
+      }
+      lastMap[cleanId] = String(submittedWorkerId).trim();
+      await supabase.from('settings').upsert({ key: BOT_LAST_WORKER_KEY, value: JSON.stringify(lastMap), updated_at: new Date().toISOString() });
+    }
+    const { error } = await supabase.from('deposit_worker_sessions').delete().eq('telegram_id', cleanId);
+    if (error && isSessionSchemaMissing(error)) {
+      const { data } = await supabase.from('settings').select('value').eq('key', BOT_SESSIONS_KEY).maybeSingle();
+      if (data?.value) {
+        const parsed = JSON.parse(data.value) || {};
+        if (parsed[cleanId]) {
+          delete parsed[cleanId];
+          await supabase.from('settings').upsert({ key: BOT_SESSIONS_KEY, value: JSON.stringify(parsed), updated_at: new Date().toISOString() });
+        }
+      }
+    }
+  } catch {}
+}
+
+export async function getOrAssignBotDepositMethods(telegramId: string): Promise<{
+  methods: any[];
+  remainingMinutes: number | null;
+}> {
+  const nowMs = Date.now();
+  const cleanUserId = String(telegramId || '').trim();
+  const [{ data: rawMethods }, methodFbMap, workersRes, pendingRes] = await Promise.all([
+    supabase.from('deposit_methods').select('*').eq('is_active', true).order('created_at', { ascending: true }),
+    getBotMethodWorkersFallbackMap(),
+    supabase.from('users').select('telegram_id, first_name, username, role, status, permissions').eq('role', 'worker'),
+    supabase.from('deposits').select('id, method_id, assigned_worker_id').eq('status', 'pending'),
+  ]);
+
+  const methods = (rawMethods || []).map((m: any) => ({
+    ...m,
+    worker_telegram_id: m.worker_telegram_id || methodFbMap[m.id]?.worker_telegram_id || null,
+    worker_name: m.worker_name || methodFbMap[m.id]?.worker_name || null,
+  }));
+
+  if (methods.length === 0) return { methods: [], remainingMinutes: null };
+
+  const activeWorkerNames = new Map<string, string>();
+  for (const w of workersRes.data || []) {
+    const wid = String(w.telegram_id || '').trim();
+    if (!wid) continue;
+    if (w.status && String(w.status).toLowerCase() === 'inactive') continue;
+    if (w.permissions && w.permissions.deposits === false) continue;
+    activeWorkerNames.set(wid, w.first_name?.trim() || w.username || wid);
+  }
+
+  const methodsByWorker = new Map<string, any[]>();
+  const unassignedMethods: any[] = [];
+  for (const m of methods) {
+    const wid = m.worker_telegram_id ? String(m.worker_telegram_id).trim() : '';
+    if (wid && (activeWorkerNames.has(wid) || m.worker_name)) {
+      if (!methodsByWorker.has(wid)) methodsByWorker.set(wid, []);
+      methodsByWorker.get(wid)!.push(m);
+    } else {
+      unassignedMethods.push(m);
+    }
+  }
+
+  const eligibleWorkerIds = Array.from(methodsByWorker.keys());
+  if (eligibleWorkerIds.length === 0) {
+    return { methods: unassignedMethods.length > 0 ? unassignedMethods : methods, remainingMinutes: null };
+  }
+
+  let useFallback = false;
+  let sessions: Record<string, any> = {};
+  const { data: sessRows, error: sErr } = await supabase.from('deposit_worker_sessions').select('*');
+  if (sErr && isSessionSchemaMissing(sErr)) {
+    useFallback = true;
+    const { data: fbRow } = await supabase.from('settings').select('value').eq('key', BOT_SESSIONS_KEY).maybeSingle();
+    if (fbRow?.value) {
+      try { sessions = JSON.parse(fbRow.value) || {}; } catch {}
+    }
+  } else {
+    for (const r of sessRows || []) sessions[String(r.telegram_id)] = r;
+  }
+
+  const activeSessionsByWorker: Record<string, number> = {};
+  for (const wid of eligibleWorkerIds) activeSessionsByWorker[wid] = 0;
+
+  for (const [, s] of Object.entries(sessions)) {
+    if (Date.parse(s.expires_at || '') > nowMs && activeSessionsByWorker[s.worker_telegram_id] !== undefined) {
+      activeSessionsByWorker[s.worker_telegram_id] += 1;
+    }
+  }
+
+  // Keep priority on user's first opened worker until they submit a deposit (even beyond 30 mins!)
+  let activeSess = cleanUserId ? sessions[cleanUserId] : null;
+  if (!activeSess || !methodsByWorker.has(activeSess.worker_telegram_id)) {
+    const pendingByWorker: Record<string, number> = {};
+    for (const wid of eligibleWorkerIds) pendingByWorker[wid] = 0;
+    for (const pd of pendingRes.data || []) {
+      const pwid = String((pd as any).assigned_worker_id || '').trim();
+      if (pwid && pendingByWorker[pwid] !== undefined) pendingByWorker[pwid] += 1;
+    }
+
+    let lastSubmittedWorkerId: string | undefined;
+    if (cleanUserId) {
+      const { data: lwRow } = await supabase.from('settings').select('value').eq('key', BOT_LAST_WORKER_KEY).maybeSingle();
+      if (lwRow?.value) {
+        try { lastSubmittedWorkerId = (JSON.parse(lwRow.value) || {})[cleanUserId]; } catch {}
+      }
+    }
+
+    let minLoad = Infinity;
+    const scores: Record<string, number> = {};
+    for (const wid of eligibleWorkerIds) {
+      const sc = (activeSessionsByWorker[wid] || 0) + (pendingByWorker[wid] || 0);
+      scores[wid] = sc;
+      if (sc < minLoad) minLoad = sc;
+    }
+    let candidates = eligibleWorkerIds.filter(wid => scores[wid] === minLoad);
+    if (candidates.length > 1 && lastSubmittedWorkerId) {
+      const rotated = candidates.filter(wid => wid !== lastSubmittedWorkerId);
+      if (rotated.length > 0) candidates = rotated;
+    }
+    const chosenId = candidates[Math.floor(Math.random() * candidates.length)];
+    activeSess = {
+      telegram_id: cleanUserId,
+      worker_telegram_id: chosenId,
+      worker_name: activeWorkerNames.get(chosenId) || chosenId,
+      assigned_at: new Date(nowMs).toISOString(),
+      expires_at: new Date(nowMs + DEPOSIT_SESSION_DURATION_MS).toISOString(),
+    };
+
+    if (cleanUserId) {
+      if (useFallback) {
+        sessions[cleanUserId] = activeSess;
+        await supabase.from('settings').upsert({ key: BOT_SESSIONS_KEY, value: JSON.stringify(sessions), updated_at: new Date().toISOString() });
+      } else {
+        await supabase.from('deposit_worker_sessions').upsert({
+          ...activeSess,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: 'telegram_id' });
+      }
+    }
+  }
+
+  const chosenMethods = methodsByWorker.get(activeSess.worker_telegram_id) || [];
+  const coveredTypes = new Set(chosenMethods.map((m: any) => String(m.type || '').toLowerCase()));
+  const fallbackUnassigned = unassignedMethods.filter((m: any) => !coveredTypes.has(String(m.type || '').toLowerCase()));
+
+  const seenTypes = new Set<string>();
+  const visible: any[] = [];
+  for (const m of [...chosenMethods, ...fallbackUnassigned]) {
+    const tKey = String(m.type || '').toLowerCase();
+    if (seenTypes.has(tKey)) continue;
+    seenTypes.add(tKey);
+    visible.push(m);
+  }
+
+  const remainingMinutes = Math.max(1, Math.ceil((Date.parse(activeSess.expires_at) - nowMs) / 60000));
+  return { methods: visible, remainingMinutes };
+}

@@ -14,11 +14,41 @@ export interface DepositWorkerInfo {
 
 const METHOD_WORKERS_KEY = 'deposit_method_workers_map';
 const DEPOSIT_WORKERS_KEY = 'deposit_workers_map';
+const WORKER_SESSIONS_KEY = 'deposit_worker_sessions_map';
+const LAST_WORKER_HISTORY_KEY = 'deposit_last_worker_map';
+export const DEPOSIT_SESSION_DURATION_MS = 30 * 60 * 1000; // 30 minutes active load-weight window
+
+export interface DepositWorkerSession {
+  telegram_id: string;
+  worker_telegram_id: string;
+  worker_name: string | null;
+  assigned_at: string;
+  expires_at: string;
+}
+
+let sessionLockChain: Promise<void> = Promise.resolve();
+async function withSessionLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = sessionLockChain;
+  let release!: () => void;
+  sessionLockChain = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
 
 export function isMissingRoutingColumnError(err: any): boolean {
   if (!err) return false;
+  const code = String(err.code || '');
   const msg = String(err.message || '').toLowerCase();
   return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('deposit_worker_sessions') ||
     msg.includes('worker_telegram_id') ||
     msg.includes('worker_name') ||
     msg.includes('assigned_worker_id') ||
@@ -165,6 +195,325 @@ export async function enrichDepositsWithWorkerRouting<T extends Record<string, a
       assigned_worker_name: d.assigned_worker_name || dfb?.assigned_worker_name || dm?.worker_name || mfb?.worker_name || null,
       verified_by_worker_id: d.verified_by_worker_id || dfb?.verified_by_worker_id || null,
       verified_by_worker_name: d.verified_by_worker_name || dfb?.verified_by_worker_name || null,
+    };
+  });
+}
+
+async function loadSessionsStore(): Promise<{
+  sessions: Record<string, DepositWorkerSession>;
+  useFallback: boolean;
+}> {
+  const { data, error } = await supabase.from('deposit_worker_sessions').select('*');
+  if (error) {
+    if (isMissingRoutingColumnError(error)) {
+      const fb = await readJsonSetting<Record<string, DepositWorkerSession>>(WORKER_SESSIONS_KEY);
+      return { sessions: fb, useFallback: true };
+    }
+    throw error;
+  }
+  const map: Record<string, DepositWorkerSession> = {};
+  for (const r of data || []) {
+    if (r.telegram_id) {
+      map[String(r.telegram_id)] = {
+        telegram_id: String(r.telegram_id),
+        worker_telegram_id: String(r.worker_telegram_id),
+        worker_name: r.worker_name || null,
+        assigned_at: r.assigned_at,
+        expires_at: r.expires_at,
+      };
+    }
+  }
+  return { sessions: map, useFallback: false };
+}
+
+async function saveSessionRecord(
+  session: DepositWorkerSession,
+  useFallback: boolean,
+  allSessions: Record<string, DepositWorkerSession>
+): Promise<void> {
+  if (useFallback) {
+    allSessions[session.telegram_id] = session;
+    await writeJsonSetting(WORKER_SESSIONS_KEY, allSessions);
+    return;
+  }
+  await supabase.from('deposit_worker_sessions').upsert({
+    telegram_id: session.telegram_id,
+    worker_telegram_id: session.worker_telegram_id,
+    worker_name: session.worker_name,
+    assigned_at: session.assigned_at,
+    expires_at: session.expires_at,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: 'telegram_id' });
+}
+
+export async function clearUserDepositSession(
+  telegramId: string,
+  submittedWorkerId?: string | null
+): Promise<void> {
+  const cleanId = String(telegramId || '').trim();
+  if (!cleanId) return;
+  try {
+    if (submittedWorkerId) {
+      const lastMap = await readJsonSetting<Record<string, string>>(LAST_WORKER_HISTORY_KEY);
+      lastMap[cleanId] = String(submittedWorkerId).trim();
+      await writeJsonSetting(LAST_WORKER_HISTORY_KEY, lastMap);
+    }
+
+    const { sessions, useFallback } = await loadSessionsStore();
+    if (useFallback) {
+      if (sessions[cleanId]) {
+        delete sessions[cleanId];
+        await writeJsonSetting(WORKER_SESSIONS_KEY, sessions);
+      }
+      return;
+    }
+    await supabase.from('deposit_worker_sessions').delete().eq('telegram_id', cleanId);
+  } catch (err) {
+    console.warn('[workerRouting] clearUserDepositSession warning:', err);
+  }
+}
+
+/**
+ * Tracks when a user opens/copies a deposit method, keeping their priority lock alive
+ * and refreshing their active load window until they submit their deposit proof.
+ */
+export async function trackUserDepositOpen(
+  telegramId: string,
+  methodId?: string | null
+): Promise<void> {
+  const cleanUserId = String(telegramId || '').trim();
+  if (!cleanUserId) return;
+  return withSessionLock(async () => {
+    try {
+      const nowMs = Date.now();
+      const { sessions, useFallback } = await loadSessionsStore();
+      const existing = sessions[cleanUserId];
+      if (existing) {
+        const updated: DepositWorkerSession = {
+          ...existing,
+          expires_at: new Date(nowMs + DEPOSIT_SESSION_DURATION_MS).toISOString(),
+        };
+        await saveSessionRecord(updated, useFallback, sessions);
+        return;
+      }
+
+      if (methodId) {
+        const { data: rawMethod } = await supabase
+          .from('deposit_methods')
+          .select('*')
+          .eq('id', methodId)
+          .maybeSingle();
+        if (rawMethod) {
+          const [enriched] = await enrichDepositMethodsWithWorkers([rawMethod]);
+          if (enriched?.worker_telegram_id) {
+            await saveSessionRecord(
+              {
+                telegram_id: cleanUserId,
+                worker_telegram_id: String(enriched.worker_telegram_id).trim(),
+                worker_name: enriched.worker_name || String(enriched.worker_telegram_id).trim(),
+                assigned_at: new Date(nowMs).toISOString(),
+                expires_at: new Date(nowMs + DEPOSIT_SESSION_DURATION_MS).toISOString(),
+              },
+              useFallback,
+              sessions
+            );
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[workerRouting] trackUserDepositOpen warning:', err);
+    }
+  });
+}
+
+/**
+ * Assigns or returns a single fairly-balanced random worker's deposit methods for this user.
+ * Keeps PRIORITY on the user's first opened/assigned worker EVEN BEYOND 30 minutes until
+ * the user successfully submits a deposit (clearUserDepositSession), so delayed SMS/photo proofs
+ * always route to the exact worker whose account details the user copied.
+ */
+export async function getOrAssignUserDepositMethods(
+  telegramId: string,
+  nowMs: number = Date.now()
+): Promise<{
+  methods: any[];
+  assigned_worker: { telegram_id: string; name: string | null } | null;
+  session_expires_at: string | null;
+  remaining_seconds: number | null;
+  sticky_until_submit: boolean;
+}> {
+  return withSessionLock(async () => {
+    const cleanUserId = String(telegramId || '').trim();
+
+    const [{ data: rawMethods, error: mErr }, usersRes, pendingDepsRes, sessionsStore, lastWorkerMap] = await Promise.all([
+      supabase.from('deposit_methods').select('*').eq('is_active', true).order('created_at', { ascending: true }),
+      supabase.from('users').select('telegram_id, first_name, username, role, status, permissions').eq('role', 'worker'),
+      supabase.from('deposits').select('id, method_id, assigned_worker_id').eq('status', 'pending'),
+      loadSessionsStore(),
+      readJsonSetting<Record<string, string>>(LAST_WORKER_HISTORY_KEY),
+    ]);
+
+    if (mErr) throw mErr;
+    const allMethods = await enrichDepositMethodsWithWorkers(rawMethods || []);
+    if (allMethods.length === 0) {
+      return { methods: [], assigned_worker: null, session_expires_at: null, remaining_seconds: null, sticky_until_submit: false };
+    }
+
+    // Handle workers fetch fallback if permissions/status missing
+    let workerRows = usersRes.data;
+    if (usersRes.error && usersRes.error.message?.includes('permissions')) {
+      const fb = await supabase.from('users').select('telegram_id, first_name, username, role, status').eq('role', 'worker');
+      workerRows = (fb.data || []).map((w: any) => ({ ...w, permissions: {} }));
+    }
+
+    const activeWorkerMap = new Map<string, { telegram_id: string; name: string }>();
+    for (const w of workerRows || []) {
+      const wid = String(w.telegram_id || '').trim();
+      if (!wid) continue;
+      if (w.status && String(w.status).toLowerCase() === 'inactive') continue;
+      if (w.permissions && w.permissions.deposits === false) continue;
+      const wName = w.first_name?.trim()
+        ? `${w.first_name.trim()}${w.username ? ` (@${w.username.replace(/^@/, '')})` : ''}`
+        : (w.username ? `@${w.username.replace(/^@/, '')}` : wid);
+      activeWorkerMap.set(wid, { telegram_id: wid, name: wName });
+    }
+
+    // Group active deposit methods by assigned active worker
+    const methodsByWorker = new Map<string, any[]>();
+    const unassignedMethods: any[] = [];
+
+    for (const m of allMethods) {
+      const wid = m.worker_telegram_id ? String(m.worker_telegram_id).trim() : '';
+      if (wid && (activeWorkerMap.has(wid) || m.worker_name)) {
+        if (!methodsByWorker.has(wid)) methodsByWorker.set(wid, []);
+        methodsByWorker.get(wid)!.push(m);
+        if (!activeWorkerMap.has(wid)) {
+          activeWorkerMap.set(wid, { telegram_id: wid, name: m.worker_name || wid });
+        }
+      } else {
+        unassignedMethods.push(m);
+      }
+    }
+
+    const eligibleWorkerIds = Array.from(methodsByWorker.keys());
+
+    // If no methods are assigned to any worker yet, return legacy unassigned methods cleanly
+    if (eligibleWorkerIds.length === 0) {
+      return {
+        methods: unassignedMethods.length > 0 ? unassignedMethods : allMethods,
+        assigned_worker: null,
+        session_expires_at: null,
+        remaining_seconds: null,
+        sticky_until_submit: false,
+      };
+    }
+
+    const { sessions, useFallback } = sessionsStore;
+
+    // Count recent open sessions (< 30 mins window) for real-time concurrency load balancing,
+    // WITHOUT deleting unsubmitted sticky sessions so returning users (>30m) STILL keep priority!
+    const activeSessionsByWorker: Record<string, number> = {};
+    for (const wid of eligibleWorkerIds) activeSessionsByWorker[wid] = 0;
+
+    for (const [, sess] of Object.entries(sessions)) {
+      const expMs = Date.parse(sess.expires_at || '');
+      if (expMs > nowMs && activeSessionsByWorker[sess.worker_telegram_id] !== undefined) {
+        activeSessionsByWorker[sess.worker_telegram_id] += 1;
+      }
+    }
+
+    // Priority rule: If this user already opened Deposit and hasn't submitted yet,
+    // ALWAYS keep priority on their first opened/assigned worker (even past 30 mins)!
+    const existingSession = cleanUserId ? sessions[cleanUserId] : undefined;
+    let activeSession: DepositWorkerSession | null = null;
+    if (
+      existingSession &&
+      methodsByWorker.has(existingSession.worker_telegram_id)
+    ) {
+      activeSession = existingSession;
+    }
+
+    if (!activeSession) {
+      // Fair load-balanced random pick across eligible workers (only runs when user has NO unsubmitted open session,
+      // e.g. first visit OR after their previous deposit submission cleared the hold):
+      const pendingByWorker: Record<string, number> = {};
+      for (const wid of eligibleWorkerIds) pendingByWorker[wid] = 0;
+
+      let pendingRows = pendingDepsRes.data;
+      if (pendingDepsRes.error && isMissingRoutingColumnError(pendingDepsRes.error)) {
+        const fbPend = await supabase.from('deposits').select('id, method_id').eq('status', 'pending');
+        pendingRows = fbPend.data as any;
+      }
+      const enrichedPending = await enrichDepositsWithWorkerRouting(pendingRows || []);
+      for (const pd of enrichedPending) {
+        const pwid = pd.assigned_worker_id ? String(pd.assigned_worker_id).trim() : '';
+        if (pwid && pendingByWorker[pwid] !== undefined) {
+          pendingByWorker[pwid] += 1;
+        }
+      }
+
+      let minLoad = Infinity;
+      const loadScores: Record<string, number> = {};
+      for (const wid of eligibleWorkerIds) {
+        const score = (activeSessionsByWorker[wid] || 0) + (pendingByWorker[wid] || 0);
+        loadScores[wid] = score;
+        if (score < minLoad) minLoad = score;
+      }
+
+      let leastLoaded = eligibleWorkerIds.filter(wid => loadScores[wid] === minLoad);
+      const lastSubmittedWorkerId = cleanUserId ? lastWorkerMap[cleanUserId] : undefined;
+      if (leastLoaded.length > 1 && lastSubmittedWorkerId) {
+        const rotated = leastLoaded.filter(wid => wid !== lastSubmittedWorkerId);
+        if (rotated.length > 0) leastLoaded = rotated;
+      }
+
+      const chosenWorkerId = leastLoaded[Math.floor(Math.random() * leastLoaded.length)];
+      const chosenMeta = activeWorkerMap.get(chosenWorkerId);
+      const assignedAtIso = new Date(nowMs).toISOString();
+      const expiresAtIso = new Date(nowMs + DEPOSIT_SESSION_DURATION_MS).toISOString();
+
+      activeSession = {
+        telegram_id: cleanUserId || `anon_${nowMs}`,
+        worker_telegram_id: chosenWorkerId,
+        worker_name: chosenMeta?.name || chosenWorkerId,
+        assigned_at: assignedAtIso,
+        expires_at: expiresAtIso,
+      };
+
+      if (cleanUserId) {
+        await saveSessionRecord(activeSession, useFallback, sessions);
+      }
+    }
+
+    const chosenMethods = methodsByWorker.get(activeSession.worker_telegram_id) || [];
+    // Include unassigned global methods only for bank types not already provided by this worker
+    const coveredTypes = new Set(chosenMethods.map(m => String(m.type || '').toLowerCase()));
+    const fallbackUnassigned = unassignedMethods.filter(m => !coveredTypes.has(String(m.type || '').toLowerCase()));
+
+    // Deduplicate: strictly 1 method card per bank type for this user
+    const seenTypes = new Set<string>();
+    const visibleMethods: any[] = [];
+    for (const m of [...chosenMethods, ...fallbackUnassigned]) {
+      const tKey = String(m.type || '').toLowerCase();
+      if (seenTypes.has(tKey)) continue;
+      seenTypes.add(tKey);
+      visibleMethods.push(m);
+    }
+
+    const remainingSeconds = Math.max(
+      0,
+      Math.ceil((Date.parse(activeSession.expires_at) - nowMs) / 1000)
+    );
+
+    return {
+      methods: visibleMethods,
+      assigned_worker: {
+        telegram_id: activeSession.worker_telegram_id,
+        name: activeSession.worker_name,
+      },
+      session_expires_at: activeSession.expires_at,
+      remaining_seconds: remainingSeconds,
+      sticky_until_submit: true,
     };
   });
 }

@@ -100,7 +100,94 @@ export default function Deposit() {
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
 
+  // Priority per-user assigned worker session lock & display timer
+  const [sessionDeadlineMs, setSessionDeadlineMs] = useState<number | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+
+  const trackMethodOpen = (methodId?: string | null) => {
+    try {
+      const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
+      const pwaToken = typeof window !== 'undefined'
+        ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
+        : null;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (initData) headers['x-telegram-init-data'] = initData;
+      if (pwaToken) {
+        headers['x-pwa-token'] = pwaToken;
+        headers['x-pwa-auth'] = pwaToken;
+        headers['Authorization'] = `Bearer ${pwaToken}`;
+      }
+      fetch(`${API_URL}/deposit/track-open`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ method_id: methodId || null }),
+      }).catch(() => {});
+    } catch {}
+  };
+
+  const formatCountdown = (totalSeconds: number) => {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
+  const renderSessionTimerBanner = () => {
+    if (secondsLeft === null) return null;
+    const isOver30 = secondsLeft <= 0;
+    return (
+      <div
+        className={`rounded-2xl border px-3.5 py-2.5 flex items-center justify-between gap-2.5 transition-colors ${
+          isOver30
+            ? 'bg-emerald-50/90 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
+            : 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60'
+        }`}
+      >
+        <div className="flex items-start gap-2.5 min-w-0">
+          <div
+            className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+              isOver30
+                ? 'bg-emerald-600 text-white'
+                : 'bg-amber-500 text-white'
+            }`}
+          >
+            {isOver30 ? <UserCheck size={16} /> : <Clock size={16} />}
+          </div>
+          <div className="min-w-0">
+            <p
+              className={`text-[11px] font-black uppercase tracking-wide leading-tight ${
+                isOver30 ? 'text-emerald-800 dark:text-emerald-200' : 'text-amber-800 dark:text-amber-200'
+              }`}
+            >
+              {language === 'am'
+                ? 'የመጀመሪያ ተቀባይ አካውንት ለእርስዎ ተይዟል'
+                : 'Receiver Account Priority Locked'}
+            </p>
+            <p
+              className={`text-[10px] font-semibold leading-snug mt-0.5 ${
+                isOver30 ? 'text-emerald-700/90 dark:text-emerald-300/90' : 'text-amber-700/90 dark:text-amber-300/90'
+              }`}
+            >
+              {language === 'am'
+                ? 'SMS ወይም ፎቶ እስኪልኩ ድረስ (ከ30 ደቂቃ በላይ ቢቆይም) አካውንቱ አይቀየርም። ከላኩ በኋላ ለሚቀጥለው ሊቀየር ይችላል።'
+                : 'Locked for you until you submit SMS/photo (even over 30 mins). Future deposits may rotate only after you submit.'}
+            </p>
+          </div>
+        </div>
+        <div
+          className={`px-2.5 py-1.5 rounded-xl font-mono font-black text-xs sm:text-sm tabular-nums shrink-0 shadow-xs border ${
+            isOver30
+              ? 'bg-emerald-600 text-white border-emerald-500'
+              : 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-700'
+          }`}
+        >
+          {isOver30 ? (language === 'am' ? 'ተጠብቋል' : 'LOCKED') : formatCountdown(secondsLeft)}
+        </div>
+      </div>
+    );
+  };
+
   const copyToClipboard = (text: string) => {
+    if (selected?.id) trackMethodOpen(selected.id);
     navigator.clipboard.writeText(text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
@@ -188,6 +275,18 @@ export default function Deposit() {
 
   useEffect(() => { fetchMethods(); }, []);
 
+  // Live 1-second display timer; keeps the user's priority lock intact even past 30 mins until submission
+  useEffect(() => {
+    if (sessionDeadlineMs === null) return;
+    const updateTimer = () => {
+      const left = Math.max(0, Math.ceil((sessionDeadlineMs - Date.now()) / 1000));
+      setSecondsLeft(left);
+    };
+    updateTimer();
+    const interval = setInterval(updateTimer, 1000);
+    return () => clearInterval(interval);
+  }, [sessionDeadlineMs]);
+
   // Auto-dismiss success notification after 1 second
   useEffect(() => {
     if (step === 'success') {
@@ -218,7 +317,22 @@ export default function Deposit() {
         fetch(`${API_URL}/player/support-videos?category=deposit`, { headers })
       ]);
 
-      if (methodsRes.ok) setMethods(await methodsRes.json());
+      if (methodsRes.ok) {
+        const raw = await methodsRes.json();
+        const list: DepositMethod[] = Array.isArray(raw) ? raw : (raw.methods || []);
+        const remSecs = !Array.isArray(raw) && typeof raw.remaining_seconds === 'number'
+          ? Math.max(0, Number(raw.remaining_seconds))
+          : null;
+
+        setMethods(list);
+        if (remSecs !== null && list.length > 0) {
+          setSessionDeadlineMs(Date.now() + remSecs * 1000);
+          setSecondsLeft(remSecs);
+        } else {
+          setSessionDeadlineMs(null);
+          setSecondsLeft(null);
+        }
+      }
       
       if (historyRes.ok) {
         const history = await historyRes.json();
@@ -304,6 +418,7 @@ export default function Deposit() {
   }, [step, fetchUser, refreshBalance, navigate]);
 
   const selectMethod = (method: DepositMethod) => {
+    trackMethodOpen(method.id);
     setSelected(method);
     setAmount('');
     setFile(null);
@@ -751,55 +866,10 @@ export default function Deposit() {
         </div>
 
         <div className="p-3.5 space-y-3">
-          {/* Card 1: Bank & Account Details with Receiver Switcher (when 2+ workers share the same bank), 1-Tap Copy & Min Deposit */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-3">
-            {(() => {
-              const sameTypeMethods = methods.filter(m => m.type === selected.type);
-              if (sameTypeMethods.length <= 1) return null;
-              return (
-                <div className="bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 rounded-xl p-2.5 space-y-1.5">
-                  <p className="text-[10px] font-black text-amber-800 dark:text-amber-300 uppercase tracking-wider">
-                    {language === 'am'
-                      ? 'የላኩበትን አካውንት / ወኪል ይምረጡ *'
-                      : `Select ${typeLabels[selected.type] || selected.type} Receiver Account *`}
-                  </p>
-                  <div className="grid grid-cols-1 gap-1.5">
-                    {sameTypeMethods.map((m) => {
-                      const isPicked = m.id === selected.id;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => {
-                            setSelected(m);
-                            setCopied(false);
-                            setError('');
-                          }}
-                          className={`w-full text-left px-3 py-2 rounded-xl border flex items-center justify-between gap-2 transition-all cursor-pointer ${
-                            isPicked
-                              ? 'bg-white dark:bg-slate-800 border-amber-500 shadow-xs ring-1 ring-amber-400/50'
-                              : 'bg-white/60 dark:bg-slate-900/60 border-slate-200 dark:border-slate-700 hover:bg-white'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <p className="text-xs font-black text-slate-800 dark:text-slate-100 truncate">
-                              {m.name} • <span className="font-mono">{m.account_number}</span>
-                            </p>
-                            {m.worker_name && (
-                              <p className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 truncate">
-                                {language === 'am' ? `ተቀባይ: ${m.worker_name}` : `Verifier: ${m.worker_name}`}
-                              </p>
-                            )}
-                          </div>
-                          {isPicked && <CheckCircle2 size={16} className="text-emerald-500 shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })()}
+          {renderSessionTimerBanner()}
 
+          {/* Card 1: Single Assigned Worker Bank & Account Details, 1-Tap Copy & Min Deposit */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-3">
             <div>
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider">
@@ -1224,6 +1294,7 @@ export default function Deposit() {
           </div>
         ) : (
           <>
+            {renderSessionTimerBanner()}
             <div className="flex items-center justify-between px-1 pt-1">
               <p className="text-[11px] font-black text-slate-400 tracking-widest uppercase">
                 {t[language].deposit.availableMethods}

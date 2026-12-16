@@ -3,26 +3,38 @@ import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
 import { notifyWorkersDeposit } from '../services/botNotifications';
 import {
+  clearUserDepositSession,
   enrichDepositMethodsWithWorkers,
+  getOrAssignUserDepositMethods,
   isMissingRoutingColumnError,
   saveDepositWorkerFallback,
+  trackUserDepositOpen,
 } from '../services/workerRouting';
 
 const router = Router();
 
 router.use(validateTelegramAuth);
 
-// GET /api/deposit/methods — all active deposit methods for users
-router.get('/methods', async (_req, res) => {
-  const { data, error } = await supabase
-    .from('deposit_methods')
-    .select('*')
-    .eq('is_active', true)
-    .order('created_at', { ascending: true });
+// GET /api/deposit/methods — return strictly ONE fairly-assigned worker's methods (locked with priority until submit)
+router.get('/methods', async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+    const assignment = await getOrAssignUserDepositMethods(telegramId);
+    res.json(assignment);
+  } catch (error: any) {
+    res.status(500).json({ error: error.message || 'Failed to load deposit methods' });
+  }
+});
 
-  if (error) { res.status(500).json({ error: error.message }); return; }
-  const enriched = await enrichDepositMethodsWithWorkers(data || []);
-  res.json(enriched);
+// POST /api/deposit/track-open — record when user opens or copies an account number
+router.post('/track-open', async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+    await trackUserDepositOpen(telegramId, req.body?.method_id || null);
+    res.json({ ok: true });
+  } catch {
+    res.json({ ok: false });
+  }
 });
 
 // POST /api/deposit/request — submit a deposit request
@@ -127,6 +139,9 @@ router.post('/request', async (req: AuthRequest, res) => {
       assigned_worker_name: assignedWorkerName,
     });
   }
+
+  // Clear user's sticky worker session only after successful submission so future deposits rotate fairly
+  await clearUserDepositSession(telegramId, assignedWorkerId);
 
   // Notify ONLY the assigned worker (or fallback to all deposit workers for unassigned legacy methods)
   const typeLabels: Record<string, string> = {
