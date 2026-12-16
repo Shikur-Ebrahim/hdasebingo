@@ -45,6 +45,20 @@ interface Reduction {
   created_at: string;
 }
 
+interface WorkerBreakdown {
+  worker_id: string;
+  worker_name: string;
+  totalDeposits: number;
+  totalWithdrawals: number;
+  grossRequested: number;
+  totalFees: number;
+  netProfit: number;
+  transfersReduced: number;
+  netRemaining: number;
+  depositCount: number;
+  withdrawalCount: number;
+}
+
 interface AuditData {
   totalDeposits: number;
   totalWithdrawals: number;
@@ -53,6 +67,8 @@ interface AuditData {
   netProfit: number;
   totalReduced: number;
   netRemaining: number;
+  workers?: WorkerBreakdown[];
+  selectedWorkerId?: string;
   reductions: Reduction[];
   transfers: WorkerTransfer[];
 }
@@ -85,6 +101,7 @@ export default function AdminAudit() {
   const [data, setData] = useState<AuditData | null>(null);
   const [loading, setLoading] = useState(true);
   const [activePreset, setActivePreset] = useState('Today');
+  const [selectedWorkerId, setSelectedWorkerId] = useState<string>('all');
   const [showCustom, setShowCustom] = useState(false);
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
@@ -109,12 +126,25 @@ export default function AdminAudit() {
     return { 'Content-Type': 'application/json', 'x-telegram-init-data': initData };
   };
 
-  const fetchAudit = useCallback(async (fromIso = '', toIso = '') => {
+  const PRESET_TO_API: Record<string, string> = {
+    'All Time': 'all',
+    'Today': 'today',
+    'Yesterday': 'yesterday',
+    '7 Days': '7d',
+    '1 Month': '1m',
+    '3 Months': '3m',
+  };
+
+  const fetchAudit = useCallback(async (opts: { preset?: string; dateFrom?: string; dateTo?: string; workerId?: string } = {}) => {
     setLoading(true);
     try {
       const params = new URLSearchParams();
-      if (fromIso) params.append('from', fromIso);
-      if (toIso) params.append('to', toIso);
+      if (opts.preset) params.append('preset', opts.preset);
+      if (opts.dateFrom) params.append('dateFrom', opts.dateFrom);
+      if (opts.dateTo) params.append('dateTo', opts.dateTo);
+      const wid = opts.workerId ?? selectedWorkerId;
+      if (wid && wid !== 'all') params.append('worker_id', wid);
+
       const res = await fetch(`${API_URL}/admin/audit?${params}`, { headers: getHeaders() });
       if (res.ok) setData(await res.json());
     } catch (e) {
@@ -122,7 +152,7 @@ export default function AdminAudit() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedWorkerId]);
 
   const fetchManagerAccounts = async () => {
     setLoadingAccounts(true);
@@ -196,37 +226,38 @@ export default function AdminAudit() {
     finally { setReviewingId(null); }
   };
 
-  const startOf = (d: Date) => { const c = new Date(d); c.setHours(0, 0, 0, 0); return c.toISOString(); };
-  const endOf   = (d: Date) => { const c = new Date(d); c.setHours(23, 59, 59, 999); return c.toISOString(); };
-
-  const applyPreset = useCallback((preset: string) => {
+  const applyPreset = useCallback((preset: string, workerOverride?: string) => {
     setActivePreset(preset);
     setShowCustom(false);
-    const now = new Date();
-    if (preset === 'Today')     { fetchAudit(startOf(now), endOf(now)); return; }
-    if (preset === 'Yesterday') { const y = new Date(now); y.setDate(y.getDate() - 1); fetchAudit(startOf(y), endOf(y)); return; }
-    if (preset === '7 Days')    { const d = new Date(now); d.setDate(d.getDate() - 7); fetchAudit(startOf(d), endOf(now)); return; }
-    if (preset === '1 Month')   { const d = new Date(now); d.setMonth(d.getMonth() - 1); fetchAudit(startOf(d), endOf(now)); return; }
-    if (preset === '3 Months')  { const d = new Date(now); d.setMonth(d.getMonth() - 3); fetchAudit(startOf(d), endOf(now)); return; }
-    fetchAudit('', '');
+    const apiPreset = PRESET_TO_API[preset] || 'all';
+    fetchAudit({ preset: apiPreset, workerId: workerOverride });
   }, [fetchAudit]);
 
   const applyCustom = () => {
     if (!customFrom || !customTo) return;
     setActivePreset('Custom');
     setShowCustom(false);
-    fetchAudit(startOf(new Date(customFrom)), endOf(new Date(customTo)));
+    fetchAudit({ dateFrom: customFrom, dateTo: customTo });
+  };
+
+  const handleSelectWorker = (wid: string) => {
+    setSelectedWorkerId(wid);
+    if (activePreset === 'Custom' && customFrom && customTo) {
+      fetchAudit({ dateFrom: customFrom, dateTo: customTo, workerId: wid });
+    } else {
+      fetchAudit({ preset: PRESET_TO_API[activePreset] || 'all', workerId: wid });
+    }
   };
 
   const refreshActiveFilter = () => {
     if (activePreset === 'Custom' && customFrom && customTo) {
-      fetchAudit(startOf(new Date(customFrom)), endOf(new Date(customTo)));
+      fetchAudit({ dateFrom: customFrom, dateTo: customTo });
       return;
     }
     applyPreset(activePreset);
   };
 
-  useEffect(() => { applyPreset('Today'); }, [applyPreset]);
+  useEffect(() => { applyPreset('Today'); }, []);
 
   if (!user || user.role !== 'admin') return <Navigate to="/" replace />;
 
@@ -313,6 +344,35 @@ export default function AdminAudit() {
             <span>Custom</span>
           </button>
         </div>
+
+        {/* ── Worker Filter Pills (Admin switches between All Workers & Individual Worker) ── */}
+        {(data?.workers && data.workers.length > 0) && (
+          <div className="flex overflow-x-auto gap-1.5 pb-1 no-scrollbar snap-x">
+            <button
+              onClick={() => handleSelectWorker('all')}
+              className={`snap-start shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all active:scale-95 ${
+                selectedWorkerId === 'all'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'bg-white text-slate-600 border border-slate-200'
+              }`}
+            >
+              All Workers ({data.workers.length})
+            </button>
+            {data.workers.map(w => (
+              <button
+                key={w.worker_id}
+                onClick={() => handleSelectWorker(w.worker_id)}
+                className={`snap-start shrink-0 whitespace-nowrap px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all active:scale-95 ${
+                  selectedWorkerId === w.worker_id
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'bg-white text-slate-600 border border-slate-200'
+                }`}
+              >
+                {w.worker_name}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* ── Custom Date Picker ─────────────────────────────────────── */}
         {showCustom && (
@@ -441,6 +501,64 @@ export default function AdminAudit() {
               </div>
               <TrendingUp size={30} className={data.netProfit >= 0 ? 'text-emerald-300' : 'text-rose-300'} />
             </div>
+
+            {/* ── Per-Worker Breakdown (shown when viewing All Workers) ── */}
+            {selectedWorkerId === 'all' && data.workers && data.workers.length > 0 && (
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xs font-black text-slate-900 uppercase tracking-wide">Per-Worker Audit Breakdown</h3>
+                    <p className="text-[10px] text-slate-400 font-medium">Individual worker balances &amp; activity ({activePreset})</p>
+                  </div>
+                  <span className="text-[10px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                    {data.workers.length} Worker{data.workers.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {data.workers.map((w) => (
+                    <button
+                      key={w.worker_id}
+                      type="button"
+                      onClick={() => handleSelectWorker(w.worker_id)}
+                      className="w-full p-3.5 text-left hover:bg-slate-50/80 active:bg-slate-100/70 transition-colors space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-black text-slate-900 truncate">{w.worker_name}</p>
+                          <p className="text-[10px] text-slate-400 font-semibold">
+                            {w.depositCount} dep · {w.withdrawalCount} wd
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className={`text-sm font-black ${w.netRemaining >= 0 ? 'text-emerald-700' : 'text-rose-600'}`}>
+                            {w.netRemaining >= 0 ? '+' : ''}{fmt(w.netRemaining)} ETB
+                          </p>
+                          <p className="text-[9.5px] font-bold text-slate-400 uppercase">Net Remaining</p>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5 text-[10px] bg-slate-50 rounded-xl p-2 border border-slate-100">
+                        <div>
+                          <span className="text-slate-400 block font-semibold">Deposits</span>
+                          <span className="font-black text-emerald-700">+{fmt(w.totalDeposits)}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block font-semibold">Payouts</span>
+                          <span className="font-black text-rose-600">-{fmt(w.totalWithdrawals)}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block font-semibold">Fees</span>
+                          <span className="font-black text-amber-600">+{fmt(w.totalFees)}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block font-semibold">Transfers</span>
+                          <span className="font-black text-purple-600">-{fmt(w.transfersReduced)}</span>
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* ── Pending Worker Sends Banner ───────────────────────────── */}
             <button

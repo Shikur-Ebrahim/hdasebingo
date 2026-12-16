@@ -178,13 +178,27 @@ export default function Worker() {
     return n.toFixed(0);
   };
 
-  const fetchReport = useCallback(async (fromIso: string, toIso: string) => {
+  const WORKER_PRESET_TO_API: Record<string, string> = {
+    'Today': 'today',
+    'Yesterday': 'yesterday',
+    '7 Days': '7d',
+    '1 Month': '1m',
+    '3 Months': '3m',
+    '6 Months': '6m',
+    '1 Year': '1y',
+    'All Time': 'all',
+  };
+
+  const fetchReport = useCallback(async (opts: { preset?: string; dateFrom?: string; dateTo?: string; fromIso?: string; toIso?: string } = {}) => {
     setLoading(true);
     try {
       const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
       const params = new URLSearchParams();
-      if (fromIso) params.append('from', fromIso);
-      if (toIso) params.append('to', toIso);
+      if (opts.preset) params.append('preset', opts.preset);
+      if (opts.dateFrom) params.append('dateFrom', opts.dateFrom);
+      if (opts.dateTo) params.append('dateTo', opts.dateTo);
+      if (opts.fromIso) params.append('from', opts.fromIso);
+      if (opts.toIso) params.append('to', opts.toIso);
 
       const res = await fetch(`${API_URL}/admin/profit-report?${params}`, {
         headers: { 'x-telegram-init-data': initData }
@@ -232,56 +246,14 @@ export default function Worker() {
   const applyPreset = (preset: string) => {
     setActivePreset(preset);
     setShowCustom(false);
-    const now = new Date();
-
-    let fromIso = '';
-    let toIso = '';
-
-    if (preset === 'Today') {
-      fromIso = startOf(now);
-      toIso = endOf(now);
-    } else if (preset === 'Yesterday') {
-      const yest = new Date(now);
-      yest.setDate(yest.getDate() - 1);
-      fromIso = startOf(yest);
-      toIso = endOf(yest);
-    } else if (preset === '7 Days') {
-      const d = new Date(now);
-      d.setDate(d.getDate() - 7);
-      fromIso = startOf(d);
-      toIso = endOf(now);
-    } else if (preset === '1 Month') {
-      const d = new Date(now);
-      d.setMonth(d.getMonth() - 1);
-      fromIso = startOf(d);
-      toIso = endOf(now);
-    } else if (preset === '3 Months') {
-      const d = new Date(now);
-      d.setMonth(d.getMonth() - 3);
-      fromIso = startOf(d);
-      toIso = endOf(now);
-    } else if (preset === '6 Months') {
-      const d = new Date(now);
-      d.setMonth(d.getMonth() - 6);
-      fromIso = startOf(d);
-      toIso = endOf(now);
-    } else if (preset === '1 Year') {
-      const d = new Date(now);
-      d.setFullYear(d.getFullYear() - 1);
-      fromIso = startOf(d);
-      toIso = endOf(now);
-    }
-
-    fetchReport(fromIso, toIso);
+    fetchReport({ preset: WORKER_PRESET_TO_API[preset] || 'all' });
   };
 
   const applyCustomRange = () => {
     if (!customFrom || !customTo) return;
     setActivePreset('Custom');
     setShowCustom(false);
-    const from = new Date(customFrom);
-    const to = new Date(customTo);
-    fetchReport(startOf(from), endOf(to));
+    fetchReport({ dateFrom: customFrom, dateTo: customTo });
   };
 
   const fetchPendingCounts = useCallback(async () => {

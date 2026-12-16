@@ -17,6 +17,7 @@ import {
   saveDepositWorkerFallback,
   saveMethodWorkerFallback,
 } from '../services/workerRouting';
+import { getFinancialAuditReport } from '../services/financialAuditService';
 
 const router = Router();
 
@@ -1081,12 +1082,27 @@ router.post('/worker-deposits/create-and-approve', async (req: AuthRequest, res:
       console.error('Weekend bonus calculation error:', err);
     }
 
-    // 3. Insert deposit into deposits table with status = 'approved'
+    // 3. Insert deposit into deposits table with status = 'approved' & stamp worker attribution
     const workerName = req.telegramUser?.first_name || 'Worker';
-    const workerTgId = req.telegramUser?.id || '';
-    const depositNote = note 
-      ? `${note} (Direct entry by worker ${workerName})`
-      : `Direct deposit by worker ${workerName} [${workerTgId}]`;
+    const workerTgId = String((req as any).callerTelegramId || req.telegramUser?.id || '');
+    const callerDisplayName = String((req as any).callerDisplayName || workerName);
+
+    let assignedWorkerId = workerTgId;
+    let assignedWorkerName = callerDisplayName;
+    if (method_id && typeof method_id === 'string' && method_id.trim()) {
+      const { data: rawMethod } = await supabase
+        .from('deposit_methods')
+        .select('*')
+        .eq('id', method_id.trim())
+        .maybeSingle();
+      if (rawMethod) {
+        const [enrichedM] = await enrichDepositMethodsWithWorkers([rawMethod]);
+        if (enrichedM?.worker_telegram_id) {
+          assignedWorkerId = String(enrichedM.worker_telegram_id).trim();
+          assignedWorkerName = enrichedM.worker_name || assignedWorkerId;
+        }
+      }
+    }
 
     const insertPayload: any = {
       telegram_id: String(telegram_id),
@@ -1094,6 +1110,10 @@ router.post('/worker-deposits/create-and-approve', async (req: AuthRequest, res:
       status: 'approved',
       screenshot_url: cleanScreenshotUrl || (cleanTxRef ? `ft:${cleanTxRef}` : null),
       transaction_ref: cleanTxRef || null,
+      assigned_worker_id: assignedWorkerId || null,
+      assigned_worker_name: assignedWorkerName || null,
+      verified_by_worker_id: workerTgId || null,
+      verified_by_worker_name: callerDisplayName || null,
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString()
     };
@@ -1109,7 +1129,8 @@ router.post('/worker-deposits/create-and-approve', async (req: AuthRequest, res:
       .single();
 
     // Handle missing optional columns if schema differs
-    if (insertErr && (insertErr.message.includes('transaction_ref') || insertErr.message.includes('method_id'))) {
+    let needRoutingFallback = false;
+    if (insertErr && (insertErr.message.includes('transaction_ref') || insertErr.message.includes('method_id') || isMissingRoutingColumnError(insertErr))) {
       const fallbackPayload: any = {
         telegram_id: String(telegram_id),
         amount: depAmount,
@@ -1118,8 +1139,19 @@ router.post('/worker-deposits/create-and-approve', async (req: AuthRequest, res:
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       };
+      if (!insertErr.message.includes('transaction_ref') && cleanTxRef) {
+        fallbackPayload.transaction_ref = cleanTxRef;
+      }
       if (!insertErr.message.includes('method_id') && method_id) {
         fallbackPayload.method_id = method_id;
+      }
+      if (isMissingRoutingColumnError(insertErr)) {
+        needRoutingFallback = true;
+      } else {
+        fallbackPayload.assigned_worker_id = assignedWorkerId || null;
+        fallbackPayload.assigned_worker_name = assignedWorkerName || null;
+        fallbackPayload.verified_by_worker_id = workerTgId || null;
+        fallbackPayload.verified_by_worker_name = callerDisplayName || null;
       }
       const retry = await supabase
         .from('deposits')
@@ -1133,6 +1165,15 @@ router.post('/worker-deposits/create-and-approve', async (req: AuthRequest, res:
     if (insertErr || !newDep) {
       res.status(500).json({ error: 'Failed to record deposit: ' + (insertErr?.message || 'Database error') });
       return;
+    }
+
+    if (needRoutingFallback && newDep.id && (assignedWorkerId || workerTgId)) {
+      await saveDepositWorkerFallback(newDep.id, {
+        assigned_worker_id: assignedWorkerId || null,
+        assigned_worker_name: assignedWorkerName || null,
+        verified_by_worker_id: workerTgId || null,
+        verified_by_worker_name: callerDisplayName || null,
+      });
     }
 
     // 4. Update user balance in users table
@@ -1592,114 +1633,62 @@ router.delete('/withdrawals/:id/reject', async (req, res) => {
 
 // ─── PROFIT REPORT ────────────────────────────────────────────────────────────
 router.get('/profit-report', validateTelegramAuth, requireAdmin, async (req, res) => {
-  const { from, to } = req.query;
+  try {
+    const userRole = (req as any).userRole;
+    const callerId = String((req as any).callerTelegramId || '');
+    const workerIdParam = userRole === 'worker'
+      ? callerId
+      : (req.query.worker_id ? String(req.query.worker_id).trim() : null);
 
-  let dQuery = supabase.from('deposits').select('amount, created_at').eq('status', 'approved');
-  // Select net_amount so we can show actual payout (after fee) for withdrawals
-  let wQuery = supabase.from('withdrawals').select('amount, net_amount, fee_amount, created_at').eq('status', 'approved');
+    const report = await getFinancialAuditReport({
+      preset: req.query.preset ? String(req.query.preset) : undefined,
+      dateFrom: req.query.dateFrom ? String(req.query.dateFrom) : undefined,
+      dateTo: req.query.dateTo ? String(req.query.dateTo) : undefined,
+      from: req.query.from ? String(req.query.from) : undefined,
+      to: req.query.to ? String(req.query.to) : undefined,
+      workerId: workerIdParam,
+    });
 
-  if (from) {
-    dQuery = dQuery.gte('created_at', from as string);
-    wQuery = wQuery.gte('created_at', from as string);
-  }
-  if (to) {
-    dQuery = dQuery.lte('created_at', to as string);
-    wQuery = wQuery.lte('created_at', to as string);
-  }
-
-  const [dRes, wRes] = await Promise.all([dQuery, wQuery]);
-
-  if (dRes.error) return res.status(500).json({ error: dRes.error.message });
-  if (wRes.error) return res.status(500).json({ error: wRes.error.message });
-
-  const deposits = dRes.data || [];
-  const withdrawals = wRes.data || [];
-
-  const totalDeposits = deposits.reduce((sum: number, d: any) => sum + Number(d.amount || 0), 0);
-  const totalWithdrawals = withdrawals.reduce((sum: number, w: any) => {
-    const netAmt = Number((w as any).net_amount);
-    const amt = Number(w.amount || 0);
-    return sum + (netAmt > 0 ? netAmt : amt);
-  }, 0);
-  const totalFees = withdrawals.reduce((sum: number, w: any) => sum + Number((w as any).fee_amount || 0), 0);
-  const netProfit = totalDeposits - totalWithdrawals;
-
-  // Build daily buckets for chart
-  const now = new Date();
-  const DAY_MS = 86400000;
-  let numDays = 7;
-  let endDate = now;
-
-  if (to) {
-    const pt = new Date(to as string);
-    if (!isNaN(pt.getTime())) endDate = pt;
-  }
-
-  if (from && to) {
-    const start = new Date(from as string);
-    const end = new Date(to as string);
-    const diffDays = Math.round((end.getTime() - start.getTime()) / DAY_MS);
-    if (diffDays <= 1) {
-      numDays = 7;
-    } else {
-      numDays = Math.min(30, Math.max(7, diffDays + 1));
+    const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const nowMs = Date.now() + EAT_OFFSET_MS;
+    const endDate = report.dateTo ? new Date(`${report.dateTo}T00:00:00Z`) : new Date(nowMs);
+    let numDays = 14;
+    if (report.dateFrom && report.dateTo) {
+      const diff = Math.round((new Date(`${report.dateTo}T00:00:00Z`).getTime() - new Date(`${report.dateFrom}T00:00:00Z`).getTime()) / 86400000);
+      numDays = diff <= 1 ? 7 : Math.min(30, Math.max(7, diff + 1));
     }
-  } else {
-    numDays = 14;
-  }
 
-  const chartBuckets: Record<string, { deposits: number; withdrawals: number; net_profit: number; deposit_count: number; withdrawal_count: number }> = {};
-  for (let i = numDays - 1; i >= 0; i--) {
-    const d = new Date(endDate.getTime() - i * DAY_MS);
-    const key = d.toISOString().slice(0, 10);
-    chartBuckets[key] = { deposits: 0, withdrawals: 0, net_profit: 0, deposit_count: 0, withdrawal_count: 0 };
-  }
-
-  deposits.forEach((d: any) => {
-    const key = d.created_at?.slice(0, 10);
-    if (key && chartBuckets[key]) {
-      const amt = Number(d.amount || 0);
-      chartBuckets[key].deposits += amt;
-      chartBuckets[key].net_profit += amt;
-      chartBuckets[key].deposit_count++;
+    const dailyLookup = new Map(report.daily.map(d => [d.date, d]));
+    const chart_data = [];
+    for (let i = numDays - 1; i >= 0; i--) {
+      const d = new Date(endDate.getTime() - i * 86400000);
+      const key = d.toISOString().slice(0, 10);
+      const vals = dailyLookup.get(key);
+      chart_data.push({
+        date: key,
+        label: DAYS[d.getUTCDay()],
+        deposits: vals ? Math.round(vals.deposits * 100) / 100 : 0,
+        withdrawals: vals ? Math.round(vals.withdrawals * 100) / 100 : 0,
+        net_profit: vals ? Math.round(vals.net_profit * 100) / 100 : 0,
+        deposit_count: vals?.deposit_count || 0,
+        withdrawal_count: vals?.withdrawal_count || 0,
+      });
     }
-  });
 
-  withdrawals.forEach((w: any) => {
-    const key = w.created_at?.slice(0, 10);
-    if (key && chartBuckets[key]) {
-      const netAmt = Number((w as any).net_amount);
-      const amt = Number(w.amount || 0);
-      const payout = netAmt > 0 ? netAmt : amt;
-      chartBuckets[key].withdrawals += payout;
-      chartBuckets[key].net_profit -= payout;
-      chartBuckets[key].withdrawal_count++;
-    }
-  });
-
-  const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  const chart_data = Object.entries(chartBuckets).map(([date, vals]) => {
-    const d = new Date(date);
-    return {
-      date,
-      label: DAYS[d.getDay()],
-      deposits: Math.round(vals.deposits * 100) / 100,
-      withdrawals: Math.round(vals.withdrawals * 100) / 100,
-      net_profit: Math.round(vals.net_profit * 100) / 100,
-      deposit_count: vals.deposit_count,
-      withdrawal_count: vals.withdrawal_count,
-    };
-  });
-
-  res.json({
-    totalDeposits,
-    totalWithdrawals,
-    totalFees,
-    netProfit,
-    depositCount: deposits.length,
-    withdrawalCount: withdrawals.length,
-    chart_data,
-  });
+    res.json({
+      totalDeposits: report.summary.totalDeposits,
+      totalWithdrawals: report.summary.totalWithdrawals,
+      totalFees: report.summary.totalFees,
+      netProfit: report.summary.netProfit,
+      depositCount: report.summary.depositCount,
+      withdrawalCount: report.summary.withdrawalCount,
+      chart_data,
+      workers: userRole === 'admin' ? report.workers : undefined,
+      usingLedgerRpc: report.usingLedgerRpc,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // ─── USER MANAGEMENT ──────────────────────────────────────────────────────────
@@ -2959,57 +2948,50 @@ router.delete('/support-videos/:id', async (req, res) => {
 
 // ─── FINANCIAL AUDIT & TRANSFERS ROUTES ─────────────────────────────────────
 
-// GET /admin/audit — full financial summary (deposits, withdrawals, fees, reductions, worker transfers)
+// GET /admin/audit — full scalable financial summary (global + per-worker breakdown)
 router.get('/audit', validateTelegramAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
-    const { from, to } = req.query;
+    const userRole = (req as any).userRole;
+    const callerId = String((req as any).callerTelegramId || '');
+    const requestedWorkerId = userRole === 'worker'
+      ? callerId
+      : (req.query.worker_id ? String(req.query.worker_id).trim() : null);
 
-    let dQuery = supabase.from('deposits').select('amount').eq('status', 'approved');
-    let wQuery = supabase.from('withdrawals').select('amount, net_amount, fee_amount').eq('status', 'approved');
+    let trQuery = supabase.from('worker_transfers').select('*').order('created_at', { ascending: false }).limit(200);
+    if (requestedWorkerId && requestedWorkerId !== 'all') {
+      trQuery = trQuery.eq('worker_telegram_id', requestedWorkerId);
+    }
 
-    if (from) { dQuery = dQuery.gte('created_at', from); wQuery = wQuery.gte('created_at', from); }
-    if (to)   { dQuery = dQuery.lte('created_at', to);   wQuery = wQuery.lte('created_at', to); }
-
-    const [dRes, wRes, redRes, trRes] = await Promise.all([
-      dQuery,
-      wQuery,
-      supabase.from('audit_reductions').select('*').order('created_at', { ascending: false }),
-      supabase.from('worker_transfers').select('*').order('created_at', { ascending: false }),
+    const [report, redRes, trRes] = await Promise.all([
+      getFinancialAuditReport({
+        preset: req.query.preset ? String(req.query.preset) : undefined,
+        dateFrom: req.query.dateFrom ? String(req.query.dateFrom) : undefined,
+        dateTo: req.query.dateTo ? String(req.query.dateTo) : undefined,
+        from: req.query.from ? String(req.query.from) : undefined,
+        to: req.query.to ? String(req.query.to) : undefined,
+        workerId: requestedWorkerId,
+      }),
+      supabase.from('audit_reductions').select('*').order('created_at', { ascending: false }).limit(100),
+      trQuery,
     ]);
 
-    if (dRes.error) return res.status(500).json({ error: dRes.error.message });
-    if (wRes.error) return res.status(500).json({ error: wRes.error.message });
-
-    const totalDeposits   = (dRes.data || []).reduce((s, d) => s + Number(d.amount), 0);
-    const totalWithdrawals = (wRes.data || []).reduce((s, w) => {
-      const net = Number((w as any).net_amount);
-      return s + (net > 0 ? net : Number(w.amount));
-    }, 0);
-    const totalFees = (wRes.data || []).reduce((s, w) => s + Number((w as any).fee_amount || 0), 0);
-    const grossRequested = (wRes.data || []).reduce((s, w) => s + Number(w.amount), 0);
-
-    const manualReductions = (redRes.data || []) as any[];
-    const transfers = (trRes.data || []) as any[];
-
-    // Approved transfers count as reductions towards net profit
-    const approvedTransfers = transfers.filter(t => t.status === 'approved');
-    const transfersReduced = approvedTransfers.reduce((s, t) => s + Number(t.amount), 0);
-    const manualReduced = manualReductions.reduce((s, r) => s + Number(r.amount), 0);
-    const totalReduced = transfersReduced + manualReduced;
-
-    const netProfit    = totalDeposits - totalWithdrawals;
-    const netRemaining = netProfit - totalReduced;
-
     res.json({
-      totalDeposits,
-      totalWithdrawals,   // actual payout (net_amount)
-      grossRequested,     // full amount user requested
-      totalFees,          // fees collected
-      netProfit,          // deposits - actual payouts
-      totalReduced,       // sum of manual reductions + approved transfers
-      netRemaining,       // netProfit - totalReduced
-      reductions: manualReductions,
-      transfers,          // all worker transfer requests (pending, approved, rejected)
+      totalDeposits: report.summary.totalDeposits,
+      totalWithdrawals: report.summary.totalWithdrawals,
+      grossRequested: report.summary.grossRequested,
+      totalFees: report.summary.totalFees,
+      netProfit: report.summary.netProfit,
+      transfersReduced: report.summary.transfersReduced,
+      manualReduced: report.summary.manualReduced,
+      totalReduced: report.summary.totalReduced,
+      netRemaining: report.summary.netRemaining,
+      depositCount: report.summary.depositCount,
+      withdrawalCount: report.summary.withdrawalCount,
+      workers: userRole === 'admin' ? report.workers : [],
+      selectedWorkerId: requestedWorkerId || 'all',
+      reductions: redRes.data || [],
+      transfers: trRes.data || [],
+      usingLedgerRpc: report.usingLedgerRpc,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -3050,45 +3032,43 @@ router.delete('/audit/reduce/:id', validateTelegramAuth, requireAdmin, async (re
   }
 });
 
-// GET /admin/audit/worker-balance — worker sees live net remaining + transfer history
+// GET /admin/audit/worker-balance — worker sees THEIR individual live net remaining + transfer history
 router.get('/audit/worker-balance', validateTelegramAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
+    const userRole = (req as any).userRole;
     const workerTelegramId = req.telegramUser!.id.toString();
+    const targetWorkerId = userRole === 'worker'
+      ? workerTelegramId
+      : (req.query.worker_id ? String(req.query.worker_id).trim() : null);
 
-    const [dRes, wRes, redRes, trRes] = await Promise.all([
-      supabase.from('deposits').select('amount').eq('status', 'approved'),
-      supabase.from('withdrawals').select('amount, net_amount').eq('status', 'approved'),
-      supabase.from('audit_reductions').select('*').order('created_at', { ascending: false }),
-      supabase.from('worker_transfers').select('*').order('created_at', { ascending: false }),
+    let trQuery = supabase.from('worker_transfers').select('*').order('created_at', { ascending: false }).limit(100);
+    if (userRole === 'worker') {
+      trQuery = trQuery.eq('worker_telegram_id', workerTelegramId);
+    } else if (targetWorkerId && targetWorkerId !== 'all') {
+      trQuery = trQuery.eq('worker_telegram_id', targetWorkerId);
+    }
+
+    const [report, redRes, trRes] = await Promise.all([
+      getFinancialAuditReport({
+        preset: 'all',
+        workerId: targetWorkerId,
+      }),
+      userRole === 'admin'
+        ? supabase.from('audit_reductions').select('*').order('created_at', { ascending: false }).limit(50)
+        : Promise.resolve({ data: [] }),
+      trQuery,
     ]);
 
-    const totalDeposits    = (dRes.data || []).reduce((s, d) => s + Number(d.amount), 0);
-    const totalWithdrawals = (wRes.data || []).reduce((s, w) => {
-      const net = Number((w as any).net_amount);
-      return s + (net > 0 ? net : Number(w.amount));
-    }, 0);
-    const netProfit      = totalDeposits - totalWithdrawals;
-
-    const manualReductions = (redRes.data || []) as any[];
-    const allTransfers = (trRes.data || []) as any[];
-
-    // Only approved transfers reduce the balance
-    const approvedTransfers = allTransfers.filter(t => t.status === 'approved');
-    const transfersReduced = approvedTransfers.reduce((s, t) => s + Number(t.amount), 0);
-    const manualReduced = manualReductions.reduce((s, r) => s + Number(r.amount), 0);
-    const totalReduced = transfersReduced + manualReduced;
-
-    const netRemaining = netProfit - totalReduced;
-
-    // Filter transfers: workers see all transfers or their own
-    const workerTransfers = allTransfers.filter(t => t.worker_telegram_id === workerTelegramId || (req as any).userRole === 'admin');
-
     res.json({
-      netRemaining,
-      netProfit,
-      totalReduced,
-      transfers: workerTransfers,
-      reductions: manualReductions,
+      netRemaining: report.summary.netRemaining,
+      netProfit: report.summary.netProfit,
+      totalDeposits: report.summary.totalDeposits,
+      totalWithdrawals: report.summary.totalWithdrawals,
+      totalFees: report.summary.totalFees,
+      totalReduced: report.summary.totalReduced,
+      transfers: trRes.data || [],
+      reductions: redRes.data || [],
+      usingLedgerRpc: report.usingLedgerRpc,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
