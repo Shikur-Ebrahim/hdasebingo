@@ -6,7 +6,7 @@ import { getAgencyWithdrawalFeeSettings, saveAgencyWithdrawalFeeSettings, calcul
 import { checkAndAutoPostProofs, countUnpostedRealRows } from './channelProofs';
 import { systemPlayerService, normalizeStakeConfigs, normalizeScheduleEnd } from '../services/systemPlayerService';
 import { invalidatePoolsCache } from './bingo';
-import { removeBotNotificationButtons, deleteBotNotificationMessages } from '../services/botNotifications';
+import { notifyWorkersDeposit, removeBotNotificationButtons, deleteBotNotificationMessages } from '../services/botNotifications';
 import { getAllLoyaltyRewards, createLoyaltyReward, revokeLoyaltyReward } from '../services/loyaltyService';
 import { trackInviterDepositPending, DEFAULT_INVITER_RATE_PCT } from '../services/inviterService';
 import {
@@ -378,6 +378,201 @@ async function findMatchingUserTelegramIds(rawSearch: string): Promise<string[]>
     .limit(50);
   return (data || []).map((u: any) => String(u.telegram_id)).filter(Boolean);
 }
+
+// Get eligible deposit-verification workers ONLY (excludes withdrawal-only & inactive workers)
+router.get('/deposits/workers', async (_req, res) => {
+  try {
+    let { data: workers, error } = await supabase
+      .from('users')
+      .select('id, telegram_id, username, first_name, role, status, permissions, created_at')
+      .eq('role', 'worker')
+      .order('created_at', { ascending: true });
+
+    if (error && error.message?.includes('permissions')) {
+      const fb = await supabase
+        .from('users')
+        .select('id, telegram_id, username, first_name, role, status, created_at')
+        .eq('role', 'worker')
+        .order('created_at', { ascending: true });
+      workers = (fb.data || []).map((w: any) => ({ ...w, permissions: {} }));
+    }
+
+    const { data: rawMethods } = await supabase.from('deposit_methods').select('*').eq('is_active', true);
+    const enrichedMethods = await enrichDepositMethodsWithWorkers(rawMethods || []);
+    const methodsByWorker: Record<string, Array<{ id: string; type: string; name: string; account_number: string }>> = {};
+    for (const m of enrichedMethods) {
+      const wid = String((m as any).worker_telegram_id || '').trim();
+      if (!wid) continue;
+      if (!methodsByWorker[wid]) methodsByWorker[wid] = [];
+      methodsByWorker[wid].push({ id: m.id, type: m.type, name: m.name, account_number: m.account_number });
+    }
+
+    const depositWorkers = (workers || [])
+      .filter((w: any) => {
+        if (String(w.status || 'active').toLowerCase() === 'inactive') return false;
+        const perms = w.permissions || {};
+        // Strict: exclude withdrawal-only workers (deposits === false)
+        return perms.deposits !== false;
+      })
+      .map((w: any) => {
+        const wid = String(w.telegram_id).trim();
+        const display = w.first_name?.trim()
+          ? `${w.first_name.trim()}${w.username ? ` (@${w.username.replace(/^@/, '')})` : ''}`
+          : (w.username ? `@${w.username.replace(/^@/, '')}` : wid);
+        return {
+          telegram_id: wid,
+          first_name: w.first_name || '',
+          username: w.username || '',
+          display_name: display,
+          assigned_methods: methodsByWorker[wid] || [],
+        };
+      });
+
+    res.json({ workers: depositWorkers });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Forward/Transfer a pending deposit to another eligible deposit worker & send them full notification
+router.post('/deposits/:id/reassign-worker', async (req, res) => {
+  try {
+    const targetWorkerId = String(req.body?.target_worker_id || '').trim();
+    if (!targetWorkerId) {
+      res.status(400).json({ error: 'target_worker_id is required' });
+      return;
+    }
+
+    const { data: rawDeposit, error: fetchErr } = await supabase
+      .from('deposits')
+      .select('*, deposit_methods(id, type, name, account_number), users!deposits_telegram_id_fkey(first_name, username)')
+      .eq('id', req.params.id)
+      .single();
+
+    if (fetchErr || !rawDeposit) {
+      res.status(404).json({ error: 'Deposit not found' });
+      return;
+    }
+
+    if (rawDeposit.status !== 'pending') {
+      res.status(400).json({ error: 'Only pending deposits can be transferred to another worker.' });
+      return;
+    }
+
+    const [deposit] = await enrichDepositsWithWorkerRouting([rawDeposit]);
+    const userRole = (req as any).userRole;
+    const callerId = String((req as any).callerTelegramId || '');
+    const callerDisplayName = String((req as any).callerDisplayName || callerId);
+
+    if (
+      userRole === 'worker' &&
+      deposit.assigned_worker_id &&
+      String(deposit.assigned_worker_id) !== callerId
+    ) {
+      res.status(403).json({
+        error: `This deposit is assigned to ${deposit.assigned_worker_name || 'another worker'}. Only they or an Admin can forward it.`,
+      });
+      return;
+    }
+
+    // Validate target is an active worker with deposit verification permission
+    let { data: targetUser, error: tErr } = await supabase
+      .from('users')
+      .select('telegram_id, first_name, username, role, status, permissions')
+      .eq('telegram_id', targetWorkerId)
+      .eq('role', 'worker')
+      .maybeSingle();
+
+    if (tErr && tErr.message?.includes('permissions')) {
+      const fb = await supabase
+        .from('users')
+        .select('telegram_id, first_name, username, role, status')
+        .eq('telegram_id', targetWorkerId)
+        .eq('role', 'worker')
+        .maybeSingle();
+      targetUser = fb.data ? { ...fb.data, permissions: { deposits: true } } : null;
+    }
+
+    if (!targetUser || String(targetUser.status || 'active').toLowerCase() === 'inactive') {
+      res.status(404).json({ error: 'Target worker is not active.' });
+      return;
+    }
+    if ((targetUser as any).permissions?.deposits === false) {
+      res.status(400).json({ error: 'Selected worker does not have deposit verification permission.' });
+      return;
+    }
+
+    const targetDisplayName = targetUser.first_name?.trim()
+      ? `${targetUser.first_name.trim()}${targetUser.username ? ` (@${targetUser.username.replace(/^@/, '')})` : ''}`
+      : (targetUser.username ? `@${targetUser.username.replace(/^@/, '')}` : targetWorkerId);
+
+    // Update deposit assigned_worker_id & assigned_worker_name atomically
+    const { data: updatedDep, error: updErr } = await supabase
+      .from('deposits')
+      .update({
+        assigned_worker_id: targetWorkerId,
+        assigned_worker_name: targetDisplayName,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', req.params.id)
+      .eq('status', 'pending')
+      .select('id')
+      .maybeSingle();
+
+    if (updErr && isMissingRoutingColumnError(updErr)) {
+      await saveDepositWorkerFallback(req.params.id, {
+        assigned_worker_id: targetWorkerId,
+        assigned_worker_name: targetDisplayName,
+      });
+    } else if (updErr) {
+      res.status(500).json({ error: updErr.message });
+      return;
+    } else if (!updatedDep) {
+      res.status(400).json({ error: 'Deposit is no longer pending.' });
+      return;
+    }
+
+    // Delete old worker's stale Telegram alert buttons/messages, then send full forwarded alert to target worker
+    await deleteBotNotificationMessages('deposit', req.params.id).catch(() => {});
+
+    const typeLabels: Record<string, string> = {
+      cbe: '🏦 Commercial Bank of Ethiopia',
+      boa: '🏛️ Bank of Abyssinia',
+      telebirr: '📱 Telebirr',
+      mpesa: '💚 M-Pesa',
+    };
+    const dm = (rawDeposit as any).deposit_methods;
+    const depUser = (rawDeposit as any).users;
+    const methodName = dm ? (typeLabels[dm.type] || dm.name || 'Bank') : 'Unknown';
+    const rawScreenshot = String(rawDeposit.screenshot_url || '').trim();
+    const txRef = String(rawDeposit.transaction_ref || (rawScreenshot.startsWith('ft:') ? rawScreenshot.slice(3) : '')).trim();
+    const screenshotUrl = rawScreenshot.startsWith('http') ? rawScreenshot : undefined;
+
+    await notifyWorkersDeposit({
+      depositId: rawDeposit.id,
+      telegramId: String(rawDeposit.telegram_id),
+      username: depUser?.username,
+      firstName: depUser?.first_name,
+      amount: Number(rawDeposit.amount || 0),
+      methodName,
+      accountName: dm?.name,
+      accountNumber: dm?.account_number,
+      assignedWorkerId: targetWorkerId,
+      assignedWorkerName: targetDisplayName,
+      forwardedByName: callerDisplayName,
+      screenshotUrl,
+      txRef,
+    });
+
+    res.json({
+      success: true,
+      assigned_worker_id: targetWorkerId,
+      assigned_worker_name: targetDisplayName,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 // Get deposits (supports fast paginated, status, time, and search filtering; isolated per assigned worker for workers)
 router.get('/deposits', async (req, res) => {

@@ -17,6 +17,8 @@ import {
   Copy,
   Check,
   Search,
+  Send,
+  Users,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
@@ -39,6 +41,14 @@ interface DepositRequest {
   updated_at?: string;
   deposit_methods: { type: string; name: string; logo_url: string } | null;
   users: { first_name: string; username: string } | null;
+}
+
+interface DepositWorkerOption {
+  telegram_id: string;
+  first_name: string;
+  username: string;
+  display_name: string;
+  assigned_methods: Array<{ id: string; type: string; name: string; account_number: string }>;
 }
 
 const typeBadge: Record<string, string> = {
@@ -288,6 +298,10 @@ export default function AdminDeposits() {
   const [hasMore, setHasMore] = useState(false);
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
   const [copiedRefId, setCopiedRefId] = useState<string | null>(null);
+  const [depositWorkers, setDepositWorkers] = useState<DepositWorkerOption[]>([]);
+  const [transferTargetDep, setTransferTargetDep] = useState<DepositRequest | null>(null);
+  const [reassigningWorkerId, setReassigningWorkerId] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const searchTimerRef = useRef<any>(null);
 
   const getHeaders = () => {
@@ -306,6 +320,25 @@ export default function AdminDeposits() {
     setCopiedRefId(id);
     setTimeout(() => setCopiedRefId(null), 2000);
   };
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(null), 3200);
+  };
+
+  const fetchDepositWorkers = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_URL}/admin/deposits/workers`, { headers: getHeaders() });
+      if (res.ok) {
+        const data = await res.json();
+        setDepositWorkers(Array.isArray(data.workers) ? data.workers : []);
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    fetchDepositWorkers();
+  }, [fetchDepositWorkers]);
 
   const fetchDeposits = useCallback(async (
     targetPage = 1,
@@ -412,6 +445,47 @@ export default function AdminDeposits() {
     }
   };
 
+  const handleReassignWorker = async (deposit: DepositRequest, targetWorker: DepositWorkerOption) => {
+    setReassigningWorkerId(targetWorker.telegram_id);
+    try {
+      const res = await fetch(`${API_URL}/admin/deposits/${deposit.id}/reassign-worker`, {
+        method: 'POST',
+        headers: { ...getHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_worker_id: targetWorker.telegram_id }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'Failed to transfer deposit');
+        return;
+      }
+
+      setTransferTargetDep(null);
+      if (user?.role === 'worker' && String(targetWorker.telegram_id) !== String(user.telegram_id)) {
+        // Transferred to another worker -> remove from sender's pending list cleanly
+        setDeposits((prev) => prev.filter((d) => d.id !== deposit.id));
+        setPendingCount((c) => Math.max(0, c - 1));
+        setTotal((t) => Math.max(0, t - 1));
+      } else {
+        setDeposits((prev) =>
+          prev.map((d) =>
+            d.id === deposit.id
+              ? {
+                  ...d,
+                  assigned_worker_id: data.assigned_worker_id,
+                  assigned_worker_name: data.assigned_worker_name,
+                }
+              : d
+          )
+        );
+      }
+      showToast(`✅ Forwarded to ${targetWorker.display_name}`);
+    } catch (err: any) {
+      alert('Transfer failed: ' + err.message);
+    } finally {
+      setReassigningWorkerId(null);
+    }
+  };
+
   const formatExactTime = (dateStr?: string | null) => {
     if (!dateStr) return '';
     const d = new Date(dateStr);
@@ -444,12 +518,132 @@ export default function AdminDeposits() {
 
   return (
     <div className="min-h-screen bg-slate-50 pb-24">
+      {toastMsg && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white text-xs font-black px-4 py-2.5 rounded-full shadow-xl border border-white/15 animate-in fade-in whitespace-nowrap">
+          {toastMsg}
+        </div>
+      )}
+
       {/* Zoom Modal */}
       {zoomImageUrl && (
         <ImageZoomModal
           imageUrl={zoomImageUrl}
           onClose={() => setZoomImageUrl(null)}
         />
+      )}
+
+      {/* Mobile-First Bottom Sheet Picker: Forward Deposit to Another Deposit Worker */}
+      {transferTargetDep && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-0 sm:p-4 animate-in fade-in duration-150"
+          onClick={() => !reassigningWorkerId && setTransferTargetDep(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 shadow-2xl space-y-3.5 max-h-[85vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1.5 rounded-full bg-slate-200 mx-auto -mt-1 sm:hidden" />
+
+            <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-indigo-600">
+                  <Users size={15} />
+                  <span className="text-[10px] font-black uppercase tracking-wider">Deposit Workers Only</span>
+                </div>
+                <h3 className="text-base font-black text-slate-900 leading-tight mt-0.5">
+                  Send Deposit to Other Worker
+                </h3>
+                <p className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                  {transferTargetDep.users?.first_name || 'User'} •{' '}
+                  <strong className="text-emerald-600">
+                    {Number(transferTargetDep.amount || 0).toLocaleString('en-US')} ETB
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(reassigningWorkerId)}
+                onClick={() => setTransferTargetDep(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 shrink-0 active:scale-90 transition-all"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {(() => {
+              const candidates = depositWorkers.filter(
+                (w) => String(w.telegram_id) !== String(transferTargetDep.assigned_worker_id || '')
+              );
+              if (candidates.length === 0) {
+                return (
+                  <div className="py-8 text-center bg-slate-50 rounded-2xl border border-slate-200/80 px-4">
+                    <Users size={28} className="mx-auto mb-2 text-slate-300" />
+                    <p className="text-xs font-black text-slate-700">No Other Deposit Workers Available</p>
+                    <p className="text-[11px] text-slate-400 font-medium mt-1">
+                      Only active workers with "Verify Deposits" permission appear here.
+                    </p>
+                  </div>
+                );
+              }
+              return (
+                <div className="space-y-2">
+                  {candidates.map((w) => {
+                    const isSending = reassigningWorkerId === w.telegram_id;
+                    const initial = (w.first_name || w.username || 'W')[0].toUpperCase();
+                    return (
+                      <button
+                        key={w.telegram_id}
+                        type="button"
+                        disabled={Boolean(reassigningWorkerId)}
+                        onClick={() => handleReassignWorker(transferTargetDep, w)}
+                        className="w-full p-3 rounded-2xl bg-slate-50 hover:bg-indigo-50/70 active:scale-[0.98] border border-slate-200/90 hover:border-indigo-300 flex items-center justify-between gap-2.5 transition-all text-left disabled:opacity-60"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-blue-600 text-white font-black text-sm flex items-center justify-center shrink-0 shadow-xs">
+                            {initial}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-black text-slate-900 truncate">
+                              {w.display_name}
+                            </p>
+                            {w.assigned_methods.length > 0 ? (
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {w.assigned_methods.slice(0, 3).map((m) => (
+                                  <span
+                                    key={m.id}
+                                    className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 uppercase"
+                                  >
+                                    {m.type}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-[10px] font-semibold text-slate-400">Deposit Verifier</p>
+                            )}
+                          </div>
+                        </div>
+
+                        <span className="shrink-0 px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-[11px] font-black flex items-center gap-1 shadow-xs">
+                          {isSending ? (
+                            <>
+                              <RefreshCw size={12} className="animate-spin" />
+                              <span>Sending</span>
+                            </>
+                          ) : (
+                            <>
+                              <Send size={12} />
+                              <span>Send</span>
+                            </>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
+        </div>
       )}
 
       {/* Header */}
@@ -732,29 +926,49 @@ export default function AdminDeposits() {
 
                 {/* Action buttons (Only show if pending) */}
                 {activeTab === 'pending' ? (
-                  <div className="grid grid-cols-2 border-t border-gray-100">
-                    <button
-                      onClick={() => handleReject(dep.id)}
-                      disabled={isProcessing}
-                      className="flex items-center justify-center space-x-2 py-3.5 text-rose-600 font-black text-sm bg-rose-50 hover:bg-rose-100 transition-colors border-r border-gray-100 disabled:opacity-40"
-                    >
-                      <XCircle size={18} />
-                      <span>Reject</span>
-                    </button>
-                    <button
-                      onClick={() => handleApprove(dep.id)}
-                      disabled={isProcessing}
-                      className="flex items-center justify-center space-x-2 py-3.5 text-emerald-600 font-black text-sm bg-emerald-50 hover:bg-emerald-100 transition-colors disabled:opacity-40"
-                    >
-                      {isProcessing ? (
-                        <span>Processing...</span>
-                      ) : (
-                        <>
-                          <CheckCircle2 size={18} />
-                          <span>Approve</span>
-                        </>
-                      )}
-                    </button>
+                  <div className="border-t border-gray-100">
+                    {depositWorkers.filter((w) => String(w.telegram_id) !== String(dep.assigned_worker_id || '')).length > 0 && (
+                      <div className="px-3 py-2 bg-indigo-50/70 border-b border-indigo-100/80 flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] font-bold text-indigo-800 truncate">
+                          {dep.assigned_worker_name
+                            ? `Desk: ${dep.assigned_worker_name}`
+                            : 'Transfer to another verifier'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setTransferTargetDep(dep)}
+                          disabled={isProcessing}
+                          className="shrink-0 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-[11px] font-black flex items-center gap-1.5 shadow-xs transition-all disabled:opacity-40"
+                        >
+                          <Send size={12} />
+                          <span>Send to Worker</span>
+                        </button>
+                      </div>
+                    )}
+                    <div className="grid grid-cols-2">
+                      <button
+                        onClick={() => handleReject(dep.id)}
+                        disabled={isProcessing}
+                        className="flex items-center justify-center space-x-2 py-3.5 text-rose-600 font-black text-sm bg-rose-50 hover:bg-rose-100 transition-colors border-r border-gray-100 disabled:opacity-40"
+                      >
+                        <XCircle size={18} />
+                        <span>Reject</span>
+                      </button>
+                      <button
+                        onClick={() => handleApprove(dep.id)}
+                        disabled={isProcessing}
+                        className="flex items-center justify-center space-x-2 py-3.5 text-emerald-600 font-black text-sm bg-emerald-50 hover:bg-emerald-100 transition-colors disabled:opacity-40"
+                      >
+                        {isProcessing ? (
+                          <span>Processing...</span>
+                        ) : (
+                          <>
+                            <CheckCircle2 size={18} />
+                            <span>Approve</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="bg-emerald-50/80 border-t border-emerald-100 px-4 py-2.5 flex items-center justify-between text-xs">

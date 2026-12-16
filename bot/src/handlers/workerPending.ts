@@ -5,6 +5,7 @@ import {
   formatWithdrawalAlertPayloads,
   getBotDepositWorkersFallbackMap,
   getBotMethodWorkersFallbackMap,
+  getEligibleDepositWorkersDetailsFromBot,
   mergeTrackedBotNotification,
   notifyWorkersDepositFromBot,
   notifyWorkersWithdrawalFromBot,
@@ -72,7 +73,7 @@ export async function handleWorkerPendingCommand(ctx: Context): Promise<void> {
   const canDeposits = caller.role === 'admin' || caller.permissions?.deposits !== false;
   const canWithdrawals = caller.role === 'admin' || caller.permissions?.withdrawals !== false;
 
-  const [depRes, wdRes, depFbMap, methodFbMap] = await Promise.all([
+  const [depRes, wdRes, depFbMap, methodFbMap, depositWorkersList] = await Promise.all([
     canDeposits
       ? supabase
           .from('deposits')
@@ -91,6 +92,7 @@ export async function handleWorkerPendingCommand(ctx: Context): Promise<void> {
       : Promise.resolve({ data: [] as any[] }),
     getBotDepositWorkersFallbackMap(),
     getBotMethodWorkersFallbackMap(),
+    getEligibleDepositWorkersDetailsFromBot(),
   ]);
 
   const rawPendingDeposits = (depRes as any).data || [];
@@ -135,6 +137,9 @@ export async function handleWorkerPendingCommand(ctx: Context): Promise<void> {
       firstName: u.first_name,
       amount: Number(d.amount || 0),
       methodName,
+      accountName: d.deposit_methods?.name,
+      accountNumber: d.deposit_methods?.account_number,
+      showTransferButton: depositWorkersList.length > 1,
       screenshotUrl,
       txRef,
     });

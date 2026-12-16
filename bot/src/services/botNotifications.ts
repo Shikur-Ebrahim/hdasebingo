@@ -372,6 +372,59 @@ export async function getBotDepositWorkersFallbackMap(): Promise<Record<string, 
   }
 }
 
+export async function getEligibleDepositWorkersDetailsFromBot(): Promise<
+  Array<{ telegram_id: string; first_name: string; username: string; display_name: string }>
+> {
+  let { data: workers, error } = await supabase
+    .from('users')
+    .select('telegram_id, first_name, username, role, status, permissions')
+    .eq('role', 'worker');
+
+  if (error && error.message?.includes('permissions')) {
+    const fb = await supabase
+      .from('users')
+      .select('telegram_id, first_name, username, role, status')
+      .eq('role', 'worker');
+    workers = (fb.data || []).map((w: any) => ({ ...w, permissions: {} }));
+  }
+
+  return (workers || [])
+    .filter((w: any) => {
+      if (!w.telegram_id) return false;
+      if (w.status && String(w.status).toLowerCase() === 'inactive') return false;
+      return !w.permissions || w.permissions.deposits !== false;
+    })
+    .map((w: any) => {
+      const wid = String(w.telegram_id).trim();
+      const display = w.first_name?.trim()
+        ? `${w.first_name.trim()}${w.username ? ` (@${w.username.replace(/^@/, '')})` : ''}`
+        : (w.username ? `@${w.username.replace(/^@/, '')}` : wid);
+      return {
+        telegram_id: wid,
+        first_name: w.first_name || '',
+        username: w.username || '',
+        display_name: display,
+      };
+    });
+}
+
+export async function saveBotDepositWorkerFallback(
+  depositId: string,
+  info: { assigned_worker_id?: string | null; assigned_worker_name?: string | null }
+): Promise<void> {
+  try {
+    const existing = await getBotDepositWorkersFallbackMap();
+    existing[depositId] = { ...(existing[depositId] || {}), ...info };
+    await supabase.from('settings').upsert({
+      key: 'deposit_workers_map',
+      value: JSON.stringify(existing),
+      updated_at: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.warn('saveBotDepositWorkerFallback warning:', err);
+  }
+}
+
 export async function resolveAssignedDepositWorkerFromBot(assignedWorkerId?: string | null): Promise<string[]> {
   const cleanAssigned = String(assignedWorkerId || '').trim();
   if (cleanAssigned) {
@@ -410,6 +463,8 @@ export function formatDepositAlertPayloads(params: {
   methodName: string;
   accountName?: string;
   accountNumber?: string;
+  forwardedByName?: string | null;
+  showTransferButton?: boolean;
   screenshotUrl?: string;
   txRef?: string;
 }) {
@@ -425,8 +480,15 @@ export function formatDepositAlertPayloads(params: {
     ? `🧾 Account: ${params.accountName}${params.accountNumber ? ` (${params.accountNumber})` : ''}\n`
     : '';
 
+  const headerHtml = params.forwardedByName
+    ? `🔁 <b>Forwarded Deposit Request!</b>\n📩 Sent by: <b>${escapeHtml(params.forwardedByName)}</b>\n\n`
+    : `🔔 <b>New Deposit Request!</b>\n\n`;
+  const headerPlain = params.forwardedByName
+    ? `🔁 Forwarded Deposit Request!\n📩 Sent by: ${params.forwardedByName}\n\n`
+    : `🔔 New Deposit Request!\n\n`;
+
   const htmlText =
-    `🔔 <b>New Deposit Request!</b>\n\n` +
+    headerHtml +
     `👤 User: ${escapeHtml(displayUser)} (ID: <code>${escapeHtml(params.telegramId)}</code>)\n` +
     `💰 Amount: <b>${amtFormatted} ETB</b>\n` +
     `🏦 Method: <b>${escapeHtml(params.methodName)}</b>\n` +
@@ -435,7 +497,7 @@ export function formatDepositAlertPayloads(params: {
     `\n👇 Choose an action below:`;
 
   const plainText =
-    `🔔 New Deposit Request!\n\n` +
+    headerPlain +
     `👤 User: ${displayUser} (ID: ${params.telegramId})\n` +
     `💰 Amount: ${amtFormatted} ETB\n` +
     `🏦 Method: ${params.methodName}\n` +
@@ -443,14 +505,18 @@ export function formatDepositAlertPayloads(params: {
     (shortRef ? `🧾 FT / Ref: ${shortRef}\n` : '') +
     `\n👇 Choose an action below:`;
 
-  const replyMarkup = {
-    inline_keyboard: [
-      [
-        { text: '✅ Approve Deposit', callback_data: `dep_app_${params.depositId}` },
-        { text: '❌ Reject Deposit', callback_data: `dep_rej_${params.depositId}` },
-      ],
+  const inlineRows: Array<Array<{ text: string; callback_data: string }>> = [
+    [
+      { text: '✅ Approve Deposit', callback_data: `dep_app_${params.depositId}` },
+      { text: '❌ Reject Deposit', callback_data: `dep_rej_${params.depositId}` },
     ],
-  };
+  ];
+  if (params.showTransferButton) {
+    inlineRows.push([
+      { text: '🔁 Transfer to Other Worker', callback_data: `dep_xm_${params.depositId}` },
+    ]);
+  }
+  const replyMarkup = { inline_keyboard: inlineRows };
 
   const photoUrl = params.screenshotUrl && params.screenshotUrl.startsWith('http') ? params.screenshotUrl : undefined;
   return { htmlText, plainText, replyMarkup, photoUrl };
@@ -525,16 +591,23 @@ export async function notifyWorkersDepositFromBot(params: {
   accountName?: string;
   accountNumber?: string;
   assignedWorkerId?: string | null;
+  forwardedByName?: string | null;
   screenshotUrl?: string;
   txRef?: string;
 }): Promise<number> {
   const botToken = process.env.BOT_TOKEN;
   if (!botToken) return 0;
 
-  const workerIds = await resolveAssignedDepositWorkerFromBot(params.assignedWorkerId);
+  const [workerIds, eligibleDepositWorkers] = await Promise.all([
+    resolveAssignedDepositWorkerFromBot(params.assignedWorkerId),
+    getEligibleWorkersFromBot('deposits'),
+  ]);
   if (workerIds.length === 0) return 0;
 
-  const { htmlText, plainText, replyMarkup, photoUrl } = formatDepositAlertPayloads(params);
+  const { htmlText, plainText, replyMarkup, photoUrl } = formatDepositAlertPayloads({
+    ...params,
+    showTransferButton: eligibleDepositWorkers.length > 1,
+  });
   const results = await Promise.all(
     workerIds.map((chatId) =>
       sendBotWorkerAlertWithFallback(botToken, chatId, htmlText, plainText, replyMarkup, photoUrl)

@@ -370,6 +370,7 @@ export async function notifyWorkersDeposit(params: {
   accountNumber?: string;
   assignedWorkerId?: string | null;
   assignedWorkerName?: string | null;
+  forwardedByName?: string | null;
   screenshotUrl?: string;
   txRef?: string;
 }): Promise<void> {
@@ -377,7 +378,10 @@ export async function notifyWorkersDeposit(params: {
   if (!botToken) return;
 
   try {
-    const workerIds = await resolveAssignedDepositWorker(params.assignedWorkerId);
+    const [workerIds, allDepositWorkers] = await Promise.all([
+      resolveAssignedDepositWorker(params.assignedWorkerId),
+      getEligibleWorkers('deposits'),
+    ]);
     if (workerIds.length === 0) {
       console.warn('[notifyWorkersDeposit] No active workers found for deposit', params.depositId);
       return;
@@ -395,8 +399,15 @@ export async function notifyWorkersDeposit(params: {
       ? `🧾 Account: ${params.accountName}${params.accountNumber ? ` (${params.accountNumber})` : ''}\n`
       : '';
 
+    const forwardHeaderHtml = params.forwardedByName
+      ? `🔁 <b>Forwarded Deposit Request!</b>\n📩 Sent by: <b>${escapeHtml(params.forwardedByName)}</b>\n\n`
+      : `🔔 <b>New Deposit Request!</b>\n\n`;
+    const forwardHeaderPlain = params.forwardedByName
+      ? `🔁 Forwarded Deposit Request!\n📩 Sent by: ${params.forwardedByName}\n\n`
+      : `🔔 New Deposit Request!\n\n`;
+
     const htmlMessage =
-      `🔔 <b>New Deposit Request!</b>\n\n` +
+      forwardHeaderHtml +
       `👤 User: ${escapeHtml(displayUser)} (ID: <code>${escapeHtml(params.telegramId)}</code>)\n` +
       `💰 Amount: <b>${amtFormatted} ETB</b>\n` +
       `🏦 Method: <b>${escapeHtml(params.methodName)}</b>\n` +
@@ -405,7 +416,7 @@ export async function notifyWorkersDeposit(params: {
       `\n👇 Choose an action below:`;
 
     const plainMessage =
-      `🔔 New Deposit Request!\n\n` +
+      forwardHeaderPlain +
       `👤 User: ${displayUser} (ID: ${params.telegramId})\n` +
       `💰 Amount: ${amtFormatted} ETB\n` +
       `🏦 Method: ${params.methodName}\n` +
@@ -413,14 +424,18 @@ export async function notifyWorkersDeposit(params: {
       (shortRef ? `🧾 FT / Ref: ${shortRef}\n` : '') +
       `\n👇 Choose an action below:`;
 
-    const replyMarkup = {
-      inline_keyboard: [
-        [
-          { text: '✅ Approve Deposit', callback_data: `dep_app_${params.depositId}` },
-          { text: '❌ Reject Deposit', callback_data: `dep_rej_${params.depositId}` },
-        ],
+    const inlineRows: Array<Array<{ text: string; callback_data: string }>> = [
+      [
+        { text: '✅ Approve Deposit', callback_data: `dep_app_${params.depositId}` },
+        { text: '❌ Reject Deposit', callback_data: `dep_rej_${params.depositId}` },
       ],
-    };
+    ];
+    if (allDepositWorkers.length > 1) {
+      inlineRows.push([
+        { text: '🔁 Transfer to Other Worker', callback_data: `dep_xm_${params.depositId}` },
+      ]);
+    }
+    const replyMarkup = { inline_keyboard: inlineRows };
 
     const photoUrl = params.screenshotUrl && params.screenshotUrl.startsWith('http') ? params.screenshotUrl : undefined;
     const results = await Promise.all(

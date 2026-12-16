@@ -1,6 +1,12 @@
 import { Context } from 'grammy';
 import { startDeposit, handleMethodSelect, cancelDeposit, handleCopyAccount } from './deposit';
-import { handleDepositAction, handleWithdrawalAction } from './workerActions';
+import {
+  handleDepositAction,
+  handleDepositTransferBack,
+  handleDepositTransferConfirm,
+  handleDepositTransferMenu,
+  handleWithdrawalAction,
+} from './workerActions';
 import { handleWorkerPendingCommand } from './workerPending';
 
 export async function handleCallback(ctx: Context) {
@@ -17,6 +23,29 @@ export async function handleCallback(ctx: Context) {
     const depositId = data.replace('dep_rej_', '');
     await handleDepositAction(ctx, 'reject', depositId);
     return;
+  }
+
+  if (data.startsWith('dep_xm_')) {
+    const depositId = data.replace('dep_xm_', '');
+    await handleDepositTransferMenu(ctx, depositId);
+    return;
+  }
+
+  if (data.startsWith('dep_xb_')) {
+    const depositId = data.replace('dep_xb_', '');
+    await handleDepositTransferBack(ctx, depositId);
+    return;
+  }
+
+  if (data.startsWith('dep_xt_')) {
+    const rest = data.replace('dep_xt_', '');
+    const sepIdx = rest.lastIndexOf('_');
+    if (sepIdx > 0) {
+      const depositId = rest.slice(0, sepIdx);
+      const targetWorkerId = rest.slice(sepIdx + 1);
+      await handleDepositTransferConfirm(ctx, depositId, targetWorkerId);
+      return;
+    }
   }
 
   if (data.startsWith('wd_app_')) {

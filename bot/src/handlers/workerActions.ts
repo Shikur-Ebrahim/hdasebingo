@@ -1,6 +1,14 @@
 import { Context } from 'grammy';
 import { supabase } from '../services/supabase';
-import { removeBotNotificationButtons, deleteBotNotificationMessages } from '../services/botNotifications';
+import {
+  deleteBotNotificationMessages,
+  getBotDepositWorkersFallbackMap,
+  getBotMethodWorkersFallbackMap,
+  getEligibleDepositWorkersDetailsFromBot,
+  notifyWorkersDepositFromBot,
+  removeBotNotificationButtons,
+  saveBotDepositWorkerFallback,
+} from '../services/botNotifications';
 
 // In-memory lock to prevent concurrent / double-click execution on the same deposit or withdrawal
 const processingLocks = new Set<string>();
@@ -111,14 +119,30 @@ export async function handleDepositAction(ctx: Context, action: 'approve' | 'rej
       return;
     }
 
-    // Verify per-worker assignment if caller is a worker
+    // Verify per-worker assignment if caller is a worker (checks DB column, fallback map & deposit_methods)
+    const [depFbMap, methodFbMap] = await Promise.all([
+      getBotDepositWorkersFallbackMap(),
+      getBotMethodWorkersFallbackMap(),
+    ]);
+    let effectiveAssignedId: string | null = (deposit as any).assigned_worker_id || depFbMap[depositId]?.assigned_worker_id || null;
+    let effectiveAssignedName: string | null = (deposit as any).assigned_worker_name || depFbMap[depositId]?.assigned_worker_name || null;
+    if (!effectiveAssignedId && deposit.method_id) {
+      effectiveAssignedId = methodFbMap[deposit.method_id]?.worker_telegram_id || null;
+      effectiveAssignedName = methodFbMap[deposit.method_id]?.worker_name || null;
+      if (!effectiveAssignedId) {
+        const { data: dm } = await supabase.from('deposit_methods').select('worker_telegram_id, worker_name').eq('id', deposit.method_id).maybeSingle();
+        effectiveAssignedId = (dm as any)?.worker_telegram_id || null;
+        effectiveAssignedName = (dm as any)?.worker_name || null;
+      }
+    }
+
     if (
       worker.role === 'worker' &&
-      (deposit as any).assigned_worker_id &&
-      String((deposit as any).assigned_worker_id) !== callerId
+      effectiveAssignedId &&
+      String(effectiveAssignedId) !== callerId
     ) {
       await safeAnswerCallback(ctx, {
-        text: `⚠️ This deposit is assigned to ${(deposit as any).assigned_worker_name || 'another worker'}.`,
+        text: `⚠️ This deposit is assigned to ${effectiveAssignedName || 'another worker'}.`,
         show_alert: true,
       });
       return;
@@ -833,4 +857,200 @@ async function updateWorkerMessage(ctx: Context, htmlBadge: string, plainBadge: 
 
   // Last-resort guarantee: always clear inline buttons
   await clearInlineButtons(ctx);
+}
+
+/**
+ * Show eligible Deposit-Verification workers inline in Telegram Bot so worker can transfer a pending deposit
+ */
+export async function handleDepositTransferMenu(ctx: Context, depositId: string) {
+  const callerId = String(ctx.from?.id || '');
+  const auth = await authorizeWorker(callerId, 'deposits');
+  if (!auth.authorized || !auth.worker) {
+    await safeAnswerCallback(ctx, { text: auth.reason || '⚠️ Unauthorized.', show_alert: true });
+    return;
+  }
+
+  const [{ data: deposit }, depFbMap, depositWorkers] = await Promise.all([
+    supabase.from('deposits').select('id, status, assigned_worker_id').eq('id', depositId).maybeSingle(),
+    getBotDepositWorkersFallbackMap(),
+    getEligibleDepositWorkersDetailsFromBot(),
+  ]);
+
+  if (!deposit) {
+    await safeAnswerCallback(ctx, { text: '❌ Deposit not found.', show_alert: true });
+    return;
+  }
+  if (deposit.status !== 'pending') {
+    await safeAnswerCallback(ctx, { text: `⚠️ Deposit is already ${deposit.status}.`, show_alert: true });
+    await clearInlineButtons(ctx);
+    return;
+  }
+
+  const currentAssigned = (deposit as any).assigned_worker_id || depFbMap[depositId]?.assigned_worker_id || callerId;
+  const candidates = depositWorkers.filter((w) => String(w.telegram_id) !== String(currentAssigned));
+
+  if (candidates.length === 0) {
+    await safeAnswerCallback(ctx, { text: 'No other active deposit workers available.', show_alert: true });
+    return;
+  }
+
+  await safeAnswerCallback(ctx, { text: 'Select target deposit worker below' });
+  const rows: Array<Array<{ text: string; callback_data: string }>> = candidates.map((w) => [
+    {
+      text: `👤 Forward to ${w.display_name}`,
+      callback_data: `dep_xt_${depositId}_${w.telegram_id}`,
+    },
+  ]);
+  rows.push([{ text: '🔙 Back', callback_data: `dep_xb_${depositId}` }]);
+
+  try {
+    await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: rows } });
+  } catch (err) {
+    console.warn('handleDepositTransferMenu editMessageReplyMarkup warning:', err);
+  }
+}
+
+/**
+ * Restore normal Approve / Reject + Transfer buttons in Telegram Bot
+ */
+export async function handleDepositTransferBack(ctx: Context, depositId: string) {
+  await safeAnswerCallback(ctx);
+  const depositWorkers = await getEligibleDepositWorkersDetailsFromBot();
+  const rows: Array<Array<{ text: string; callback_data: string }>> = [
+    [
+      { text: '✅ Approve Deposit', callback_data: `dep_app_${depositId}` },
+      { text: '❌ Reject Deposit', callback_data: `dep_rej_${depositId}` },
+    ],
+  ];
+  if (depositWorkers.length > 1) {
+    rows.push([{ text: '🔁 Transfer to Other Worker', callback_data: `dep_xm_${depositId}` }]);
+  }
+  try {
+    await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: rows } });
+  } catch {}
+}
+
+/**
+ * Execute deposit transfer to selected Deposit Worker from Telegram Bot:
+ * Updates assigned worker in DB, removes sender message, and sends full forwarded alert to target worker!
+ */
+export async function handleDepositTransferConfirm(
+  ctx: Context,
+  depositId: string,
+  targetWorkerId: string
+) {
+  const lockKey = `deposit:${depositId}`;
+  if (processingLocks.has(lockKey)) {
+    await safeAnswerCallback(ctx, { text: '⏳ Already processing, please wait...' });
+    return;
+  }
+
+  processingLocks.add(lockKey);
+  try {
+    const callerId = String(ctx.from?.id || '');
+    const auth = await authorizeWorker(callerId, 'deposits');
+    if (!auth.authorized || !auth.worker) {
+      await safeAnswerCallback(ctx, { text: auth.reason || '⚠️ Unauthorized.', show_alert: true });
+      return;
+    }
+
+    const [{ data: deposit }, depWorkers, depFbMap] = await Promise.all([
+      supabase
+        .from('deposits')
+        .select('*, deposit_methods(type, name, account_number), users!deposits_telegram_id_fkey(first_name, username)')
+        .eq('id', depositId)
+        .maybeSingle(),
+      getEligibleDepositWorkersDetailsFromBot(),
+      getBotDepositWorkersFallbackMap(),
+    ]);
+
+    if (!deposit) {
+      await safeAnswerCallback(ctx, { text: '❌ Deposit not found.', show_alert: true });
+      return;
+    }
+    if (deposit.status !== 'pending') {
+      await safeAnswerCallback(ctx, { text: `⚠️ Deposit was already ${deposit.status}.`, show_alert: true });
+      await clearInlineButtons(ctx);
+      return;
+    }
+
+    const curAssigned = (deposit as any).assigned_worker_id || depFbMap[depositId]?.assigned_worker_id || null;
+    if (auth.worker.role === 'worker' && curAssigned && String(curAssigned) !== callerId) {
+      await safeAnswerCallback(ctx, { text: '⚠️ Assigned to another worker.', show_alert: true });
+      return;
+    }
+
+    const target = depWorkers.find((w) => String(w.telegram_id) === String(targetWorkerId));
+    if (!target) {
+      await safeAnswerCallback(ctx, { text: '❌ Target deposit worker not found or lacks permission.', show_alert: true });
+      return;
+    }
+
+    const { error: updErr } = await supabase
+      .from('deposits')
+      .update({
+        assigned_worker_id: target.telegram_id,
+        assigned_worker_name: target.display_name,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', depositId)
+      .eq('status', 'pending');
+
+    if (updErr && (updErr.message?.includes('assigned_worker') || updErr.code === '42703')) {
+      await saveBotDepositWorkerFallback(depositId, {
+        assigned_worker_id: target.telegram_id,
+        assigned_worker_name: target.display_name,
+      });
+    } else if (updErr) {
+      await safeAnswerCallback(ctx, { text: '❌ Error: ' + updErr.message, show_alert: true });
+      return;
+    }
+
+    await safeAnswerCallback(ctx, { text: `✅ Transferred to ${target.display_name}!` });
+
+    // Remove sender's message cleanly and purge old tracked alerts
+    try {
+      await ctx.deleteMessage();
+    } catch {
+      await clearInlineButtons(ctx);
+    }
+    await deleteBotNotificationMessages('deposit', depositId, ctx.from?.id).catch(() => {});
+
+    const callerName = auth.worker.first_name?.trim()
+      ? `${auth.worker.first_name.trim()}${auth.worker.username ? ` (@${auth.worker.username.replace(/^@/, '')})` : ''}`
+      : (auth.worker.username ? `@${auth.worker.username.replace(/^@/, '')}` : callerId);
+
+    const typeLabels: Record<string, string> = {
+      cbe: '🏦 Commercial Bank of Ethiopia',
+      boa: '🏛️ Bank of Abyssinia',
+      telebirr: '📱 Telebirr',
+      mpesa: '💚 M-Pesa',
+    };
+    const dm = (deposit as any).deposit_methods;
+    const depUser = (deposit as any).users;
+    const methodName = dm ? (typeLabels[dm.type] || dm.name || 'Bank') : 'Unknown';
+    const rawScreen = String(deposit.screenshot_url || '').trim();
+    const txRef = String((deposit as any).transaction_ref || (rawScreen.startsWith('ft:') ? rawScreen.slice(3) : '')).trim();
+    const screenshotUrl = rawScreen.startsWith('http') ? rawScreen : undefined;
+
+    await notifyWorkersDepositFromBot({
+      depositId: deposit.id,
+      telegramId: String(deposit.telegram_id),
+      username: depUser?.username,
+      firstName: depUser?.first_name,
+      amount: Number(deposit.amount || 0),
+      methodName,
+      accountName: dm?.name,
+      accountNumber: dm?.account_number,
+      assignedWorkerId: target.telegram_id,
+      forwardedByName: callerName,
+      screenshotUrl,
+      txRef,
+    });
+  } catch (err: any) {
+    console.error('handleDepositTransferConfirm error:', err);
+    await safeAnswerCallback(ctx, { text: '❌ Failed to transfer deposit.', show_alert: true });
+  } finally {
+    processingLocks.delete(lockKey);
+  }
 }
