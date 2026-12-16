@@ -100,14 +100,36 @@ ALTER TABLE public.financial_audit_worker_totals ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "anon_all_fin_totals" ON public.financial_audit_worker_totals;
 CREATE POLICY "anon_all_fin_totals" ON public.financial_audit_worker_totals FOR ALL TO anon USING (true) WITH CHECK (true);
 
--- 5. Helper: Resolve default primary worker (oldest active worker, e.g. Murad) for legacy/unattributed records
-CREATE OR REPLACE FUNCTION public._fin_default_worker_id()
+-- 5. Helper: Resolve default Deposit Worker & default Withdrawal Worker based on role/permissions
+CREATE OR REPLACE FUNCTION public._fin_default_deposit_worker_id()
 RETURNS TEXT
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
 AS $$
   SELECT COALESCE(
+    -- 1. Prefer active deposit-dedicated worker (deposits=true, withdrawals=false)
+    (
+      SELECT u.telegram_id
+      FROM public.users u
+      WHERE u.role = 'worker'
+        AND COALESCE(LOWER(u.status), 'active') <> 'inactive'
+        AND COALESCE((u.permissions->>'deposits')::BOOLEAN, TRUE) = TRUE
+        AND COALESCE((u.permissions->>'withdrawals')::BOOLEAN, TRUE) = FALSE
+      ORDER BY u.created_at ASC
+      LIMIT 1
+    ),
+    -- 2. Any active worker allowed to handle deposits
+    (
+      SELECT u.telegram_id
+      FROM public.users u
+      WHERE u.role = 'worker'
+        AND COALESCE(LOWER(u.status), 'active') <> 'inactive'
+        AND COALESCE((u.permissions->>'deposits')::BOOLEAN, TRUE) = TRUE
+      ORDER BY u.created_at ASC
+      LIMIT 1
+    ),
+    -- 3. Any active worker, else oldest worker
     (
       SELECT u.telegram_id
       FROM public.users u
@@ -124,6 +146,48 @@ AS $$
     ),
     'admin'
   );
+$$;
+
+CREATE OR REPLACE FUNCTION public._fin_default_withdrawal_worker_id()
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+AS $$
+  SELECT COALESCE(
+    -- 1. Prefer active withdrawal-dedicated worker (withdrawals=true, deposits=false)
+    (
+      SELECT u.telegram_id
+      FROM public.users u
+      WHERE u.role = 'worker'
+        AND COALESCE(LOWER(u.status), 'active') <> 'inactive'
+        AND COALESCE((u.permissions->>'withdrawals')::BOOLEAN, TRUE) = TRUE
+        AND COALESCE((u.permissions->>'deposits')::BOOLEAN, TRUE) = FALSE
+      ORDER BY u.created_at ASC
+      LIMIT 1
+    ),
+    -- 2. Any active worker allowed to handle withdrawals
+    (
+      SELECT u.telegram_id
+      FROM public.users u
+      WHERE u.role = 'worker'
+        AND COALESCE(LOWER(u.status), 'active') <> 'inactive'
+        AND COALESCE((u.permissions->>'withdrawals')::BOOLEAN, TRUE) = TRUE
+      ORDER BY u.created_at ASC
+      LIMIT 1
+    ),
+    -- 3. Fallback to any active/oldest worker
+    public._fin_default_deposit_worker_id()
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public._fin_default_worker_id()
+RETURNS TEXT
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+AS $$
+  SELECT public._fin_default_deposit_worker_id();
 $$;
 
 CREATE OR REPLACE FUNCTION public._fin_is_worker(p_wid TEXT)
@@ -323,9 +387,14 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- Resolve worker: prefer assigned_worker (receiving account), then method owner, then verifier (if worker), else primary worker
-  v_wid := COALESCE(NULLIF(TRIM(NEW.assigned_worker_id), ''), NULLIF(TRIM(NEW.verified_by_worker_id), ''));
-  v_wname := COALESCE(NULLIF(TRIM(NEW.assigned_worker_name), ''), NULLIF(TRIM(NEW.verified_by_worker_name), ''));
+  -- Resolve worker strictly checking each candidate against real workers in order,
+  -- so even if Admin approves a deposit, it ALWAYS credits the receiving worker!
+  v_wid := NULL;
+  v_wname := NULL;
+  IF NULLIF(TRIM(NEW.assigned_worker_id), '') IS NOT NULL AND public._fin_is_worker(TRIM(NEW.assigned_worker_id)) THEN
+    v_wid := TRIM(NEW.assigned_worker_id);
+    v_wname := NULLIF(TRIM(NEW.assigned_worker_name), '');
+  END IF;
 
   IF v_wid IS NULL AND NEW.method_id IS NOT NULL THEN
     SELECT NULLIF(TRIM(dm.worker_telegram_id), ''), NULLIF(TRIM(dm.worker_name), '')
@@ -333,10 +402,19 @@ BEGIN
     FROM public.deposit_methods dm
     WHERE dm.id = NEW.method_id
     LIMIT 1;
+    IF v_wid IS NOT NULL AND NOT public._fin_is_worker(v_wid) THEN
+      v_wid := NULL;
+      v_wname := NULL;
+    END IF;
   END IF;
 
-  IF v_wid IS NULL OR NOT public._fin_is_worker(v_wid) THEN
-    v_wid := public._fin_default_worker_id();
+  IF v_wid IS NULL AND NULLIF(TRIM(NEW.verified_by_worker_id), '') IS NOT NULL AND public._fin_is_worker(TRIM(NEW.verified_by_worker_id)) THEN
+    v_wid := TRIM(NEW.verified_by_worker_id);
+    v_wname := NULLIF(TRIM(NEW.verified_by_worker_name), '');
+  END IF;
+
+  IF v_wid IS NULL THEN
+    v_wid := public._fin_default_deposit_worker_id();
     v_wname := NULL;
   END IF;
   v_ts := COALESCE(NEW.updated_at, NEW.created_at, NOW());
@@ -378,11 +456,15 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  v_wid := COALESCE(NULLIF(TRIM(NEW.verified_by_worker_id), ''), NULLIF(TRIM(NEW.assigned_worker_id), ''));
-  v_wname := NULLIF(TRIM(NEW.verified_by_worker_name), '');
-  IF v_wid IS NULL OR NOT public._fin_is_worker(v_wid) THEN
-    v_wid := public._fin_default_worker_id();
-    v_wname := NULL;
+  v_wid := NULL;
+  v_wname := NULL;
+  IF NULLIF(TRIM(NEW.verified_by_worker_id), '') IS NOT NULL AND public._fin_is_worker(TRIM(NEW.verified_by_worker_id)) THEN
+    v_wid := TRIM(NEW.verified_by_worker_id);
+    v_wname := NULLIF(TRIM(NEW.verified_by_worker_name), '');
+  ELSIF NULLIF(TRIM(NEW.assigned_worker_id), '') IS NOT NULL AND public._fin_is_worker(TRIM(NEW.assigned_worker_id)) THEN
+    v_wid := TRIM(NEW.assigned_worker_id);
+  ELSE
+    v_wid := public._fin_default_withdrawal_worker_id();
   END IF;
   v_ts := COALESCE(NEW.updated_at, NEW.created_at, NOW());
 
@@ -490,7 +572,7 @@ CREATE TRIGGER trg_audit_reductions_financial_audit
 -- 7. Complete Idempotent Historical Backfill (populates all approved deposits, withdrawals, transfers, reductions to date)
 TRUNCATE TABLE public.financial_audit_ledger, public.financial_audit_daily, public.financial_audit_worker_totals;
 
--- 7a. Backfill approved deposits (attributes legacy/non-worker records to primary worker)
+-- 7a. Backfill approved deposits (attributes legacy/admin-approved deposits to receiving or primary deposit worker)
 INSERT INTO public.financial_audit_ledger (
   source_type, source_id, worker_id, worker_name, audit_date, occurred_at,
   deposits_amount, deposits_count
@@ -502,7 +584,7 @@ SELECT
     WHEN COALESCE(NULLIF(TRIM(d.assigned_worker_id), ''), NULLIF(TRIM(dm.worker_telegram_id), ''), NULLIF(TRIM(d.verified_by_worker_id), '')) IS NOT NULL
          AND public._fin_is_worker(COALESCE(NULLIF(TRIM(d.assigned_worker_id), ''), NULLIF(TRIM(dm.worker_telegram_id), ''), NULLIF(TRIM(d.verified_by_worker_id), '')))
     THEN COALESCE(NULLIF(TRIM(d.assigned_worker_id), ''), NULLIF(TRIM(dm.worker_telegram_id), ''), NULLIF(TRIM(d.verified_by_worker_id), ''))
-    ELSE public._fin_default_worker_id()
+    ELSE public._fin_default_deposit_worker_id()
   END AS worker_id,
   COALESCE(u.first_name, u.username, NULLIF(TRIM(d.assigned_worker_name), ''), NULLIF(TRIM(dm.worker_name), ''), NULLIF(TRIM(d.verified_by_worker_name), '')) AS worker_name,
   (COALESCE(d.updated_at, d.created_at, NOW()) AT TIME ZONE 'Africa/Addis_Ababa')::DATE AS audit_date,
@@ -516,13 +598,13 @@ LEFT JOIN public.users u ON u.telegram_id = (
     WHEN COALESCE(NULLIF(TRIM(d.assigned_worker_id), ''), NULLIF(TRIM(dm.worker_telegram_id), ''), NULLIF(TRIM(d.verified_by_worker_id), '')) IS NOT NULL
          AND public._fin_is_worker(COALESCE(NULLIF(TRIM(d.assigned_worker_id), ''), NULLIF(TRIM(dm.worker_telegram_id), ''), NULLIF(TRIM(d.verified_by_worker_id), '')))
     THEN COALESCE(NULLIF(TRIM(d.assigned_worker_id), ''), NULLIF(TRIM(dm.worker_telegram_id), ''), NULLIF(TRIM(d.verified_by_worker_id), ''))
-    ELSE public._fin_default_worker_id()
+    ELSE public._fin_default_deposit_worker_id()
   END
 )
 WHERE d.status = 'approved'
 ON CONFLICT (source_type, source_id) DO NOTHING;
 
--- 7b. Backfill approved withdrawals (attributes legacy/non-worker records to primary worker)
+-- 7b. Backfill approved withdrawals (attributes admin-approved withdrawals to withdrawal worker)
 INSERT INTO public.financial_audit_ledger (
   source_type, source_id, worker_id, worker_name, audit_date, occurred_at,
   withdrawals_payout, withdrawals_gross, withdrawals_fee, withdrawals_count
@@ -534,7 +616,7 @@ SELECT
     WHEN COALESCE(NULLIF(TRIM(w.verified_by_worker_id), ''), NULLIF(TRIM(w.assigned_worker_id), '')) IS NOT NULL
          AND public._fin_is_worker(COALESCE(NULLIF(TRIM(w.verified_by_worker_id), ''), NULLIF(TRIM(w.assigned_worker_id), '')))
     THEN COALESCE(NULLIF(TRIM(w.verified_by_worker_id), ''), NULLIF(TRIM(w.assigned_worker_id), ''))
-    ELSE public._fin_default_worker_id()
+    ELSE public._fin_default_withdrawal_worker_id()
   END AS worker_id,
   COALESCE(u.first_name, u.username, NULLIF(TRIM(w.verified_by_worker_name), '')) AS worker_name,
   (COALESCE(w.updated_at, w.created_at, NOW()) AT TIME ZONE 'Africa/Addis_Ababa')::DATE AS audit_date,
@@ -549,7 +631,7 @@ LEFT JOIN public.users u ON u.telegram_id = (
     WHEN COALESCE(NULLIF(TRIM(w.verified_by_worker_id), ''), NULLIF(TRIM(w.assigned_worker_id), '')) IS NOT NULL
          AND public._fin_is_worker(COALESCE(NULLIF(TRIM(w.verified_by_worker_id), ''), NULLIF(TRIM(w.assigned_worker_id), '')))
     THEN COALESCE(NULLIF(TRIM(w.verified_by_worker_id), ''), NULLIF(TRIM(w.assigned_worker_id), ''))
-    ELSE public._fin_default_worker_id()
+    ELSE public._fin_default_withdrawal_worker_id()
   END
 )
 WHERE w.status = 'approved'
@@ -700,6 +782,7 @@ BEGIN
         'date',             to_char(d.audit_date, 'YYYY-MM-DD'),
         'deposits',         COALESCE(SUM(d.total_deposits), 0)::FLOAT8,
         'withdrawals',      COALESCE(SUM(d.total_withdrawals), 0)::FLOAT8,
+        'withdrawals_gross', COALESCE(SUM(d.gross_requested), 0)::FLOAT8,
         'fees',             COALESCE(SUM(d.total_fees), 0)::FLOAT8,
         'net_profit',       (COALESCE(SUM(d.total_deposits), 0) - COALESCE(SUM(d.total_withdrawals), 0))::FLOAT8,
         'deposit_count',    COALESCE(SUM(d.deposit_count), 0)::BIGINT,
@@ -760,6 +843,7 @@ BEGIN
         'date',             to_char(d.audit_date, 'YYYY-MM-DD'),
         'deposits',         COALESCE(SUM(d.total_deposits), 0)::FLOAT8,
         'withdrawals',      COALESCE(SUM(d.total_withdrawals), 0)::FLOAT8,
+        'withdrawals_gross', COALESCE(SUM(d.gross_requested), 0)::FLOAT8,
         'fees',             COALESCE(SUM(d.total_fees), 0)::FLOAT8,
         'net_profit',       (COALESCE(SUM(d.total_deposits), 0) - COALESCE(SUM(d.total_withdrawals), 0))::FLOAT8,
         'deposit_count',    COALESCE(SUM(d.deposit_count), 0)::BIGINT,

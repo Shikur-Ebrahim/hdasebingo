@@ -38,6 +38,7 @@ export interface AuditDailyPoint {
   date: string;
   deposits: number;
   withdrawals: number;
+  withdrawals_gross?: number;
   fees: number;
   net_profit: number;
   deposit_count: number;
@@ -187,21 +188,33 @@ function isRpcMissingError(err: any): boolean {
 }
 
 /**
- * Loads known workers ordered oldest-first so the primary existing worker (e.g. Murad)
- * receives legacy/unattributed historical transactions cleanly, with no fake "Admin / Legacy Pool".
+ * Loads known workers ordered oldest-first along with their role permissions,
+ * resolving dedicated deposit vs withdrawal workers so Admin-approved transactions
+ * ALWAYS attribute accurately to the exact responsible worker.
  */
 async function loadKnownWorkers(): Promise<{
-  list: Array<{ worker_id: string; worker_name: string; is_active: boolean }>;
+  list: Array<{ worker_id: string; worker_name: string; is_active: boolean; can_deposits: boolean; can_withdrawals: boolean }>;
   idSet: Set<string>;
   defaultWorker: { worker_id: string; worker_name: string } | null;
+  defaultDepositWorker: { worker_id: string; worker_name: string } | null;
+  defaultWithdrawalWorker: { worker_id: string; worker_name: string } | null;
 }> {
-  const { data: userWorkers } = await supabase
+  let { data: userWorkers, error } = await supabase
     .from('users')
-    .select('telegram_id, first_name, username, status, created_at')
+    .select('telegram_id, first_name, username, status, permissions, created_at')
     .eq('role', 'worker')
     .order('created_at', { ascending: true });
 
-  const list: Array<{ worker_id: string; worker_name: string; is_active: boolean }> = [];
+  if (error && error.message?.includes('permissions')) {
+    const fb = await supabase
+      .from('users')
+      .select('telegram_id, first_name, username, status, created_at')
+      .eq('role', 'worker')
+      .order('created_at', { ascending: true });
+    userWorkers = (fb.data || []).map((w: any) => ({ ...w, permissions: {} }));
+  }
+
+  const list: Array<{ worker_id: string; worker_name: string; is_active: boolean; can_deposits: boolean; can_withdrawals: boolean }> = [];
   const idSet = new Set<string>();
   for (const uw of userWorkers || []) {
     const wid = String(uw.telegram_id || '').trim();
@@ -210,15 +223,29 @@ async function loadKnownWorkers(): Promise<{
       ? `${uw.first_name.trim()}${uw.username ? ` (@${uw.username.replace(/^@/, '')})` : ''}`
       : (uw.username ? `@${uw.username.replace(/^@/, '')}` : wid);
     const isActive = String(uw.status || 'active').toLowerCase() !== 'inactive';
-    list.push({ worker_id: wid, worker_name: display, is_active: isActive });
+    const perms = (uw as any).permissions || {};
+    const canDeposits = perms.deposits !== false;
+    const canWithdrawals = perms.withdrawals !== false;
+    list.push({ worker_id: wid, worker_name: display, is_active: isActive, can_deposits: canDeposits, can_withdrawals: canWithdrawals });
     idSet.add(wid);
   }
 
   const firstActive = list.find(w => w.is_active) || list[0] || null;
+  const depWorker =
+    list.find(w => w.is_active && w.can_deposits && !w.can_withdrawals) ||
+    list.find(w => w.is_active && w.can_deposits) ||
+    firstActive;
+  const wdWorker =
+    list.find(w => w.is_active && w.can_withdrawals && !w.can_deposits) ||
+    list.find(w => w.is_active && w.can_withdrawals) ||
+    firstActive;
+
   return {
     list,
     idSet,
     defaultWorker: firstActive ? { worker_id: firstActive.worker_id, worker_name: firstActive.worker_name } : null,
+    defaultDepositWorker: depWorker ? { worker_id: depWorker.worker_id, worker_name: depWorker.worker_name } : null,
+    defaultWithdrawalWorker: wdWorker ? { worker_id: wdWorker.worker_id, worker_name: wdWorker.worker_name } : null,
   };
 }
 
@@ -414,17 +441,27 @@ export async function getFinancialAuditReport(params: {
   };
 
   const workerMap = new Map<string, WorkerFinancialSummary>();
-  const resolveAttributedWorker = (rawWid?: string | null, rawName?: string | null) => {
-    const candidate = String(rawWid || '').trim();
-    if (candidate && knownWorkers.idSet.has(candidate)) {
-      const matched = knownWorkers.list.find(w => w.worker_id === candidate);
-      return { wid: candidate, wname: matched?.worker_name || rawName || candidate };
+  const resolveAttributedWorker = (
+    candidates: Array<string | null | undefined>,
+    rawName?: string | null,
+    txKind: 'deposit' | 'withdrawal' | 'transfer' = 'deposit'
+  ) => {
+    for (const c of candidates) {
+      const tid = String(c || '').trim();
+      if (tid && knownWorkers.idSet.has(tid)) {
+        const matched = knownWorkers.list.find(w => w.worker_id === tid);
+        return { wid: tid, wname: matched?.worker_name || rawName || tid };
+      }
     }
-    // Any unattributed/legacy/non-worker transaction belongs cleanly to the primary worker (e.g. Murad)
-    if (knownWorkers.defaultWorker) {
-      return { wid: knownWorkers.defaultWorker.worker_id, wname: knownWorkers.defaultWorker.worker_name };
+    const fallbackWorker =
+      txKind === 'withdrawal'
+        ? knownWorkers.defaultWithdrawalWorker
+        : knownWorkers.defaultDepositWorker;
+    if (fallbackWorker) {
+      return { wid: fallbackWorker.worker_id, wname: fallbackWorker.worker_name };
     }
-    return { wid: candidate || 'worker', wname: rawName || 'Worker' };
+    const firstNonEmpty = candidates.map(c => String(c || '').trim()).find(Boolean);
+    return { wid: firstNonEmpty || 'worker', wname: rawName || 'Worker' };
   };
 
   const ensureWorker = (wid: string, wname?: string | null) => {
@@ -455,7 +492,7 @@ export async function getFinancialAuditReport(params: {
   const ensureDay = (dateKey: string) => {
     let d = dailyMap.get(dateKey);
     if (!d) {
-      d = { date: dateKey, deposits: 0, withdrawals: 0, fees: 0, net_profit: 0, deposit_count: 0, withdrawal_count: 0 };
+      d = { date: dateKey, deposits: 0, withdrawals: 0, withdrawals_gross: 0, fees: 0, net_profit: 0, deposit_count: 0, withdrawal_count: 0 };
       dailyMap.set(dateKey, d);
     }
     return d;
@@ -475,9 +512,18 @@ export async function getFinancialAuditReport(params: {
     if (!inRange(ts)) continue;
     const dfb = depFbMap[dep.id];
     const mInfo = dep.method_id ? methodWorkerMap.get(dep.method_id) : undefined;
-    const rawWid = dep.assigned_worker_id || dfb?.assigned_worker_id || mInfo?.wid || dep.verified_by_worker_id || dfb?.verified_by_worker_id || '';
     const rawWname = dep.assigned_worker_name || dfb?.assigned_worker_name || mInfo?.wname || dep.verified_by_worker_name || dfb?.verified_by_worker_name || null;
-    const { wid, wname } = resolveAttributedWorker(rawWid, rawWname);
+    const { wid, wname } = resolveAttributedWorker(
+      [
+        dep.assigned_worker_id,
+        dfb?.assigned_worker_id,
+        mInfo?.wid,
+        dep.verified_by_worker_id,
+        dfb?.verified_by_worker_id,
+      ],
+      rawWname,
+      'deposit'
+    );
     const amt = Number(dep.amount || 0);
 
     const wEntry = ensureWorker(wid, wname);
@@ -498,9 +544,12 @@ export async function getFinancialAuditReport(params: {
   for (const w of allWithdrawals as any[]) {
     const ts = w.updated_at || w.created_at;
     if (!inRange(ts)) continue;
-    const rawWid = w.verified_by_worker_id || w.assigned_worker_id || '';
     const rawWname = w.verified_by_worker_name || null;
-    const { wid, wname } = resolveAttributedWorker(rawWid, rawWname);
+    const { wid, wname } = resolveAttributedWorker(
+      [w.verified_by_worker_id, w.assigned_worker_id],
+      rawWname,
+      'withdrawal'
+    );
     const gross = Number(w.amount || 0);
     const netAmt = Number(w.net_amount || 0);
     const payout = netAmt > 0 ? netAmt : gross;
@@ -520,6 +569,7 @@ export async function getFinancialAuditReport(params: {
       const dayKey = toEatDateStr(Date.parse(ts));
       const dEntry = ensureDay(dayKey);
       dEntry.withdrawals = round2(dEntry.withdrawals + payout);
+      dEntry.withdrawals_gross = round2((dEntry.withdrawals_gross || 0) + gross);
       dEntry.fees = round2(dEntry.fees + fee);
       dEntry.net_profit = round2(dEntry.net_profit - payout);
       dEntry.withdrawal_count += 1;
@@ -529,7 +579,7 @@ export async function getFinancialAuditReport(params: {
   for (const tr of allTransfers as any[]) {
     const ts = tr.reviewed_at || tr.created_at;
     if (!inRange(ts)) continue;
-    const { wid, wname } = resolveAttributedWorker(tr.worker_telegram_id, tr.worker_name);
+    const { wid, wname } = resolveAttributedWorker([tr.worker_telegram_id], tr.worker_name, 'transfer');
     const amt = Number(tr.amount || 0);
     const wEntry = ensureWorker(wid, wname);
     wEntry.transfersReduced = round2(wEntry.transfersReduced + amt);

@@ -26,6 +26,8 @@ interface ChartDay {
   label: string;
   deposits: number;
   withdrawals: number;
+  withdrawals_gross?: number;
+  fees?: number;
   net_profit: number;
   deposit_count: number;
   withdrawal_count: number;
@@ -34,6 +36,7 @@ interface ChartDay {
 interface WorkerProfitStats {
   totalDeposits: number;
   totalWithdrawals: number;
+  grossRequested?: number;
   totalFees: number;
   netProfit: number;
   depositCount?: number;
@@ -74,6 +77,10 @@ interface Reduction {
 interface BalanceResponse {
   netRemaining: number;
   netProfit?: number;
+  totalDeposits?: number;
+  totalWithdrawals?: number;
+  grossRequested?: number;
+  totalFees?: number;
   totalReduced?: number;
   transfers?: WorkerTransfer[];
   reductions?: Reduction[];
@@ -218,16 +225,38 @@ export default function Worker() {
     }
   }, []);
 
+  const perms = user?.permissions || {};
+  const canDeposits = Boolean(perms.deposits);
+  const canWithdrawals = Boolean(perms.withdrawals);
+  const workerMode: 'deposit_only' | 'withdrawal_only' | 'both' =
+    canDeposits && !canWithdrawals
+      ? 'deposit_only'
+      : !canDeposits && canWithdrawals
+      ? 'withdrawal_only'
+      : 'both';
+
+  const effectiveChartMetric: 'profit' | 'deposits' | 'withdrawals' =
+    workerMode === 'deposit_only'
+      ? 'deposits'
+      : workerMode === 'withdrawal_only'
+      ? 'withdrawals'
+      : chartMetric;
+
+  const getDayWithdrawalGross = (d: ChartDay) =>
+    d.withdrawals_gross !== undefined ? d.withdrawals_gross : d.withdrawals + (d.fees || 0);
+
   const maxChartValue = useMemo(() => {
     if (!chartData || chartData.length === 0) return 10;
     const values = chartData.map(d => {
-      if (chartMetric === 'deposits') return d.deposits;
-      if (chartMetric === 'withdrawals') return d.withdrawals;
+      if (effectiveChartMetric === 'deposits') return d.deposits;
+      if (effectiveChartMetric === 'withdrawals') {
+        return workerMode === 'withdrawal_only' ? getDayWithdrawalGross(d) : d.withdrawals;
+      }
       return Math.abs(d.net_profit);
     });
     const max = Math.max(...values, 0);
     return max === 0 ? 10 : max;
-  }, [chartData, chartMetric]);
+  }, [chartData, effectiveChartMetric, workerMode]);
 
   const selectedDay = useMemo(() => {
     if (selectedDayIdx !== null && chartData[selectedDayIdx]) {
@@ -238,6 +267,10 @@ export default function Worker() {
 
   const depositVolume = stats.totalDeposits || 0;
   const withdrawalVolume = stats.totalWithdrawals || 0;
+  const withdrawalGrossVolume =
+    stats.grossRequested !== undefined && stats.grossRequested > 0
+      ? stats.grossRequested
+      : withdrawalVolume + (stats.totalFees || 0);
   const totalVolume = depositVolume + withdrawalVolume;
   const depositPct = totalVolume > 0 ? Math.round((depositVolume / totalVolume) * 100) : 50;
   const withdrawalPct = totalVolume > 0 ? 100 - depositPct : 50;
@@ -622,7 +655,6 @@ export default function Worker() {
     return <Navigate to="/" replace />;
   }
 
-  const perms = user.permissions || {};
   const selectedAccount = managerAccounts.find(a => a.id === selectedAccountId);
   const workerTransfers = balanceData?.transfers || [];
   const manualReductions = balanceData?.reductions || [];
@@ -631,87 +663,198 @@ export default function Worker() {
   return (
     <>
     <div className="min-h-screen bg-slate-50 flex flex-col pb-36">
-      {/* Header */}
-      <div className="bg-orange-600 text-white px-4 py-6 rounded-b-[2rem] shadow-md relative z-10 shrink-0">
-        <div className="flex justify-between items-center mb-6">
+      {/* Header — dynamically themed & scoped to Worker's assigned role */}
+      <div className={`text-white px-4 py-6 rounded-b-[2rem] shadow-md relative z-10 shrink-0 ${
+        workerMode === 'deposit_only'
+          ? 'bg-gradient-to-br from-emerald-600 via-teal-600 to-emerald-700'
+          : workerMode === 'withdrawal_only'
+          ? 'bg-gradient-to-br from-rose-600 via-red-600 to-rose-700'
+          : 'bg-orange-600'
+      }`}>
+        <div className="flex justify-between items-start mb-4">
           <div>
-            <h1 className="text-2xl font-black">Worker Profile</h1>
-            <p className="text-orange-200 text-sm font-medium mt-1">
+            <div className="flex items-center gap-2">
+              <h1 className="text-2xl font-black">Worker Profile</h1>
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wide bg-black/25 border border-white/20 text-white">
+                {workerMode === 'deposit_only'
+                  ? 'Deposit Only'
+                  : workerMode === 'withdrawal_only'
+                  ? 'Withdrawal Only'
+                  : 'Deposits & Withdrawals'}
+              </span>
+            </div>
+            <p className="text-white/85 text-sm font-medium mt-1">
               Welcome back, {user.first_name}
             </p>
           </div>
         </div>
 
-        {/* Quick Actions */}
-        <div className="space-y-2 mt-4">
-          <div className="grid grid-cols-2 gap-3">
-            <Link
-              to="/admin/deposits"
-              className={`flex items-center p-3 rounded-2xl transition-all shadow-sm ${perms.deposits ? 'bg-white text-emerald-700 active:scale-95' : 'bg-white/20 text-white/50 pointer-events-none'}`}
-            >
-              <div className={`p-2 rounded-xl mr-3 ${perms.deposits ? 'bg-emerald-100' : 'bg-white/10'}`}>
-                <ArrowDownToLine size={20} />
-              </div>
-              <div className="flex-1">
-                <p className="font-bold text-sm leading-tight">Verify</p>
-                <p className={`text-[11px] ${perms.deposits ? 'text-emerald-600/70' : 'text-white/40'}`}>Deposits</p>
-              </div>
-              {pendingDeposits > 0 && (
-                <span className="ml-auto bg-rose-500 text-white text-[10px] font-black rounded-full min-w-[20px] h-5 px-1.5 flex items-center justify-center">
-                  {pendingDeposits}
-                </span>
-              )}
-            </Link>
+        {/* Role-Specific Quick Actions */}
+        {workerMode === 'deposit_only' ? (
+          <div className="space-y-2.5 mt-3">
+            <div className="grid grid-cols-2 gap-3">
+              <Link
+                to="/admin/deposits"
+                className="flex items-center p-3.5 rounded-2xl transition-all shadow-sm bg-white text-emerald-700 active:scale-95"
+              >
+                <div className="p-2 rounded-xl mr-3 bg-emerald-100">
+                  <ArrowDownToLine size={20} />
+                </div>
+                <div className="flex-1">
+                  <p className="font-black text-sm leading-tight">Verify</p>
+                  <p className="text-[11px] font-bold text-emerald-600/80">Deposits</p>
+                </div>
+                {pendingDeposits > 0 && (
+                  <span className="ml-auto bg-rose-500 text-white text-[10px] font-black rounded-full min-w-[20px] h-5 px-1.5 flex items-center justify-center animate-pulse">
+                    {pendingDeposits}
+                  </span>
+                )}
+              </Link>
 
-            <Link
-              to="/admin/withdrawals"
-              className={`flex items-center p-3 rounded-2xl transition-all shadow-sm ${perms.withdrawals ? 'bg-white text-rose-700 active:scale-95' : 'bg-white/20 text-white/50 pointer-events-none'}`}
-            >
-              <div className={`p-2 rounded-xl mr-3 ${perms.withdrawals ? 'bg-rose-100' : 'bg-white/10'}`}>
-                <ArrowUpFromLine size={20} />
-              </div>
-              <div className="flex-1">
-                <p className="font-bold text-sm leading-tight">Verify</p>
-                <p className={`text-[11px] ${perms.withdrawals ? 'text-rose-600/70' : 'text-white/40'}`}>Withdrawals</p>
-              </div>
-              {pendingWithdrawals > 0 && (
-                <span className="ml-auto bg-rose-500 text-white text-[10px] font-black rounded-full min-w-[20px] h-5 px-1.5 flex items-center justify-center">
-                  {pendingWithdrawals}
-                </span>
-              )}
-            </Link>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <button
-              type="button"
-              onClick={() => { setShowDirectDepositModal(true); fetchDepositMethods(); }}
-              className={`flex items-center p-3 rounded-2xl transition-all shadow-sm ${perms.deposits ? 'bg-white text-emerald-800 hover:bg-emerald-50 active:scale-95' : 'bg-white/20 text-white/50 pointer-events-none'}`}
-            >
-              <div className={`p-2 rounded-xl mr-2.5 ${perms.deposits ? 'bg-emerald-100 text-emerald-700' : 'bg-white/10 text-white/40'}`}>
-                <PlusCircle size={20} />
-              </div>
-              <div className="flex-1 text-left">
-                <p className="font-black text-xs leading-tight">Direct Deposit</p>
-                <p className={`text-[10px] font-bold ${perms.deposits ? 'text-emerald-600/80' : 'text-white/40'}`}>ተቀማጭ መዝግብ</p>
-              </div>
-            </button>
+              <button
+                type="button"
+                onClick={() => { setShowDirectDepositModal(true); fetchDepositMethods(); }}
+                className="flex items-center p-3.5 rounded-2xl transition-all shadow-sm bg-white text-emerald-800 hover:bg-emerald-50 active:scale-95"
+              >
+                <div className="p-2 rounded-xl mr-2.5 bg-emerald-100 text-emerald-700">
+                  <PlusCircle size={20} />
+                </div>
+                <div className="flex-1 text-left">
+                  <p className="font-black text-xs leading-tight">Direct Deposit</p>
+                  <p className="text-[10px] font-bold text-emerald-600/80">ተቀማጭ መዝግብ</p>
+                </div>
+              </button>
+            </div>
 
             <button
               type="button"
               onClick={openBalanceModal}
-              className="flex items-center p-3 rounded-2xl transition-all shadow-sm bg-black/25 hover:bg-black/35 text-white active:scale-95 border border-white/20"
+              className="w-full flex items-center justify-between p-3 rounded-2xl transition-all shadow-sm bg-black/25 hover:bg-black/35 text-white active:scale-95 border border-white/20"
             >
-              <div className="p-2 rounded-xl mr-2.5 bg-white/20 text-orange-200">
-                <Scan size={20} className="animate-pulse" />
+              <div className="flex items-center">
+                <div className="p-2 rounded-xl mr-3 bg-white/20 text-emerald-200">
+                  <Scan size={18} className="animate-pulse" />
+                </div>
+                <div className="text-left">
+                  <p className="font-black text-xs leading-tight">Scan Collected Cash &amp; Transfers</p>
+                  <p className="text-[10px] font-bold text-emerald-100/80">የተሰበሰበ ገንዘብና ማስተላለፊያ ፈትሽ</p>
+                </div>
               </div>
-              <div className="flex-1 text-left">
-                <p className="font-black text-xs leading-tight">Scan Net Profit</p>
-                <p className="text-[10px] font-bold text-orange-100/80">ትርፍና ሂሳብ ፈትሽ</p>
-              </div>
+              <ChevronRight size={16} className="text-white/70" />
             </button>
           </div>
-        </div>
+        ) : workerMode === 'withdrawal_only' ? (
+          <div className="space-y-2.5 mt-3">
+            <Link
+              to="/admin/withdrawals"
+              className="flex items-center justify-between p-4 rounded-2xl transition-all shadow-sm bg-white text-rose-700 active:scale-95"
+            >
+              <div className="flex items-center">
+                <div className="p-2.5 rounded-xl mr-3 bg-rose-100">
+                  <ArrowUpFromLine size={22} />
+                </div>
+                <div>
+                  <p className="font-black text-sm leading-tight">Verify User Withdrawals</p>
+                  <p className="text-[11px] font-bold text-rose-500/80">Review &amp; send requested payouts</p>
+                </div>
+              </div>
+              {pendingWithdrawals > 0 ? (
+                <span className="bg-rose-500 text-white text-xs font-black rounded-full min-w-[24px] h-6 px-2 flex items-center justify-center animate-pulse">
+                  {pendingWithdrawals} Pending
+                </span>
+              ) : (
+                <ChevronRight size={18} className="text-rose-400" />
+              )}
+            </Link>
+
+            <button
+              type="button"
+              onClick={openBalanceModal}
+              className="w-full flex items-center justify-between p-3 rounded-2xl transition-all shadow-sm bg-black/25 hover:bg-black/35 text-white active:scale-95 border border-white/20"
+            >
+              <div className="flex items-center">
+                <div className="p-2 rounded-xl mr-3 bg-white/20 text-rose-200">
+                  <Scan size={18} />
+                </div>
+                <div className="text-left">
+                  <p className="font-black text-xs leading-tight">Withdrawal Totals (With Fee Summary)</p>
+                  <p className="text-[10px] font-bold text-rose-100/80">የተከፈለ ጠቅላላ ወጪ ከኮሚሽን ጋር ይመልከቱ</p>
+                </div>
+              </div>
+              <ChevronRight size={16} className="text-white/70" />
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-2 mt-4">
+            <div className="grid grid-cols-2 gap-3">
+              <Link
+                to="/admin/deposits"
+                className={`flex items-center p-3 rounded-2xl transition-all shadow-sm ${perms.deposits ? 'bg-white text-emerald-700 active:scale-95' : 'bg-white/20 text-white/50 pointer-events-none'}`}
+              >
+                <div className={`p-2 rounded-xl mr-3 ${perms.deposits ? 'bg-emerald-100' : 'bg-white/10'}`}>
+                  <ArrowDownToLine size={20} />
+                </div>
+                <div className="flex-1">
+                  <p className="font-bold text-sm leading-tight">Verify</p>
+                  <p className={`text-[11px] ${perms.deposits ? 'text-emerald-600/70' : 'text-white/40'}`}>Deposits</p>
+                </div>
+                {pendingDeposits > 0 && (
+                  <span className="ml-auto bg-rose-500 text-white text-[10px] font-black rounded-full min-w-[20px] h-5 px-1.5 flex items-center justify-center">
+                    {pendingDeposits}
+                  </span>
+                )}
+              </Link>
+
+              <Link
+                to="/admin/withdrawals"
+                className={`flex items-center p-3 rounded-2xl transition-all shadow-sm ${perms.withdrawals ? 'bg-white text-rose-700 active:scale-95' : 'bg-white/20 text-white/50 pointer-events-none'}`}
+              >
+                <div className={`p-2 rounded-xl mr-3 ${perms.withdrawals ? 'bg-rose-100' : 'bg-white/10'}`}>
+                  <ArrowUpFromLine size={20} />
+                </div>
+                <div className="flex-1">
+                  <p className="font-bold text-sm leading-tight">Verify</p>
+                  <p className={`text-[11px] ${perms.withdrawals ? 'text-rose-600/70' : 'text-white/40'}`}>Withdrawals</p>
+                </div>
+                {pendingWithdrawals > 0 && (
+                  <span className="ml-auto bg-rose-500 text-white text-[10px] font-black rounded-full min-w-[20px] h-5 px-1.5 flex items-center justify-center">
+                    {pendingWithdrawals}
+                  </span>
+                )}
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => { setShowDirectDepositModal(true); fetchDepositMethods(); }}
+                className={`flex items-center p-3 rounded-2xl transition-all shadow-sm ${perms.deposits ? 'bg-white text-emerald-800 hover:bg-emerald-50 active:scale-95' : 'bg-white/20 text-white/50 pointer-events-none'}`}
+              >
+                <div className={`p-2 rounded-xl mr-2.5 ${perms.deposits ? 'bg-emerald-100 text-emerald-700' : 'bg-white/10 text-white/40'}`}>
+                  <PlusCircle size={20} />
+                </div>
+                <div className="flex-1 text-left">
+                  <p className="font-black text-xs leading-tight">Direct Deposit</p>
+                  <p className={`text-[10px] font-bold ${perms.deposits ? 'text-emerald-600/80' : 'text-white/40'}`}>ተቀማጭ መዝግብ</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={openBalanceModal}
+                className="flex items-center p-3 rounded-2xl transition-all shadow-sm bg-black/25 hover:bg-black/35 text-white active:scale-95 border border-white/20"
+              >
+                <div className="p-2 rounded-xl mr-2.5 bg-white/20 text-orange-200">
+                  <Scan size={20} className="animate-pulse" />
+                </div>
+                <div className="flex-1 text-left">
+                  <p className="font-black text-xs leading-tight">Scan Net Profit</p>
+                  <p className="text-[10px] font-bold text-orange-100/80">ትርፍና ሂሳብ ፈትሽ</p>
+                </div>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="flex-1 p-4 -mt-2 relative z-0">
@@ -719,8 +862,22 @@ export default function Worker() {
         {/* Report Header */}
         <div className="flex items-center justify-between mb-4 mt-2">
           <h2 className="font-black text-slate-800 text-lg flex items-center space-x-2">
-            <TrendingUp size={20} className="text-orange-500" />
-            <span>Profit Report</span>
+            {workerMode === 'deposit_only' ? (
+              <>
+                <ArrowDownToLine size={20} className="text-emerald-600" />
+                <span>Deposit Collection Report</span>
+              </>
+            ) : workerMode === 'withdrawal_only' ? (
+              <>
+                <ArrowUpFromLine size={20} className="text-rose-600" />
+                <span>Withdrawal Payout Report</span>
+              </>
+            ) : (
+              <>
+                <TrendingUp size={20} className="text-orange-500" />
+                <span>Profit Report</span>
+              </>
+            )}
           </h2>
           <div className="flex items-center space-x-2">
             {loading && <RefreshCw size={16} className="text-slate-400 animate-spin" />}
@@ -792,154 +949,316 @@ export default function Worker() {
           ))}
         </div>
 
-        {/* ── REDESIGNED FINANCIAL ANALYTICS & PROFIT REPORT ── */}
+        {/* ── ROLE-ADAPTIVE FINANCIAL ANALYTICS & REPORT ── */}
         <div className="space-y-4 mb-6">
-          {/* 1. Hero Net Profit Spotlight Card */}
-          <div className={`rounded-3xl p-5 text-white shadow-md transition-all relative overflow-hidden ${
-            stats.netProfit >= 0
-              ? 'bg-gradient-to-br from-emerald-600 via-teal-600 to-emerald-700 shadow-emerald-500/20'
-              : 'bg-gradient-to-br from-rose-600 via-red-600 to-rose-700 shadow-rose-500/20'
-          }`}>
-            <div className="absolute -right-6 -bottom-6 w-32 h-32 bg-white/10 rounded-full blur-2xl pointer-events-none" />
-
-            <div className="flex items-center justify-between relative z-10">
-              <div className="flex items-center space-x-2">
-                <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center backdrop-blur-xs">
-                  <TrendingUp size={18} className="text-white" />
+          {/* 1. Hero Spotlight Card */}
+          {workerMode === 'deposit_only' ? (
+            <div className="rounded-3xl p-5 text-white shadow-md transition-all relative overflow-hidden bg-gradient-to-br from-emerald-600 via-teal-600 to-emerald-700 shadow-emerald-500/20">
+              <div className="absolute -right-6 -bottom-6 w-32 h-32 bg-white/10 rounded-full blur-2xl pointer-events-none" />
+              <div className="flex items-center justify-between relative z-10">
+                <div className="flex items-center space-x-2">
+                  <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center backdrop-blur-xs">
+                    <ArrowDownToLine size={18} className="text-white" />
+                  </div>
+                  <span className="text-xs font-bold text-white/90">Total Verified Deposits</span>
                 </div>
-                <span className="text-xs font-bold text-white/90">
-                  Net Period Profit
-                </span>
-              </div>
-              <div className="flex items-center space-x-2">
-                <button
-                  type="button"
-                  onClick={openBalanceModal}
-                  className="flex items-center space-x-1.5 bg-black/30 hover:bg-black/40 active:scale-95 px-3 py-1.5 rounded-full text-white text-[11px] font-black border border-white/25 shadow-sm transition-all"
-                  title="Click scan to view net profit & balance breakdown"
-                >
-                  <Scan size={14} className="text-emerald-300 animate-pulse" />
-                  <span>Scan Net</span>
-                </button>
                 <span className="text-[10px] font-bold bg-white/20 px-2.5 py-1 rounded-full text-white backdrop-blur-xs">
-                  {stats.netProfit >= 0 ? 'Profitable' : 'Deficit'}
+                  {activePreset}
                 </span>
               </div>
+              <div className="pt-2 relative z-10">
+                <p className="text-3xl font-black tracking-tight leading-none">
+                  +{fmtAmt(stats.totalDeposits)} <span className="text-base font-bold text-white/80">ETB</span>
+                </p>
+                <p className="text-xs text-white/85 font-bold mt-2">
+                  {stats.depositCount || 0} deposit{(stats.depositCount || 0) === 1 ? '' : 's'} approved &amp; credited
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openBalanceModal}
+                className="w-full mt-4 py-2.5 px-3.5 rounded-2xl bg-black/25 hover:bg-black/35 active:scale-98 transition-all flex items-center justify-between text-xs font-black text-white border border-white/20 shadow-sm relative z-10"
+              >
+                <span className="flex items-center space-x-2">
+                  <Scan size={15} className="text-emerald-300 animate-pulse" />
+                  <span>Scan Collected Cash Balance</span>
+                </span>
+                <ChevronRight size={15} className="text-white/70" />
+              </button>
             </div>
+          ) : workerMode === 'withdrawal_only' ? (
+            <div className="rounded-3xl p-5 text-white shadow-md transition-all relative overflow-hidden bg-gradient-to-br from-rose-600 via-red-600 to-rose-700 shadow-rose-500/20">
+              <div className="absolute -right-6 -bottom-6 w-32 h-32 bg-white/10 rounded-full blur-2xl pointer-events-none" />
+              <div className="flex items-center justify-between relative z-10">
+                <div className="flex items-center space-x-2">
+                  <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center backdrop-blur-xs">
+                    <ArrowUpFromLine size={18} className="text-white" />
+                  </div>
+                  <span className="text-xs font-bold text-white/90">Total Withdrawals (With Fee)</span>
+                </div>
+                <span className="text-[10px] font-bold bg-white/20 px-2.5 py-1 rounded-full text-white backdrop-blur-xs">
+                  {activePreset}
+                </span>
+              </div>
+              <div className="pt-2 relative z-10">
+                <p className="text-3xl font-black tracking-tight leading-none">
+                  {fmtAmt(withdrawalGrossVolume)} <span className="text-base font-bold text-white/80">ETB</span>
+                </p>
+                <p className="text-[11px] text-white/85 font-semibold mt-1.5">
+                  User total requested amount (Net Payout + Fee) across {stats.withdrawalCount || 0} request{(stats.withdrawalCount || 0) === 1 ? '' : 's'}
+                </p>
+              </div>
+              <div className="mt-3 pt-3 border-t border-white/20 grid grid-cols-2 gap-2 relative z-10">
+                <div className="bg-black/20 rounded-xl px-3 py-2">
+                  <span className="text-[10px] text-white/75 font-semibold block">Actual Sent (Net)</span>
+                  <span className="text-xs font-black text-white">{fmtAmt(stats.totalWithdrawals)} ETB</span>
+                </div>
+                <div className="bg-black/20 rounded-xl px-3 py-2">
+                  <span className="text-[10px] text-white/75 font-semibold block">Platform Fees</span>
+                  <span className="text-xs font-black text-amber-300">+{fmtAmt(stats.totalFees)} ETB</span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className={`rounded-3xl p-5 text-white shadow-md transition-all relative overflow-hidden ${
+              stats.netProfit >= 0
+                ? 'bg-gradient-to-br from-emerald-600 via-teal-600 to-emerald-700 shadow-emerald-500/20'
+                : 'bg-gradient-to-br from-rose-600 via-red-600 to-rose-700 shadow-rose-500/20'
+            }`}>
+              <div className="absolute -right-6 -bottom-6 w-32 h-32 bg-white/10 rounded-full blur-2xl pointer-events-none" />
 
-            <div className="pt-2 relative z-10">
-              <p className="text-3xl font-black tracking-tight leading-none">
-                {stats.netProfit >= 0 ? '+' : ''}{fmtAmt(stats.netProfit)}{' '}
-                <span className="text-base font-bold text-white/80">ETB</span>
-              </p>
-              <div className="flex items-center gap-1.5 text-xs text-white/90 font-bold mt-2">
-                {profitMargin >= 0 ? (
-                  <span className="flex items-center gap-0.5 bg-white/20 px-2 py-0.5 rounded-lg text-[11px] font-bold">
-                    <ArrowUpRight size={13} /> {profitMargin}%
+              <div className="flex items-center justify-between relative z-10">
+                <div className="flex items-center space-x-2">
+                  <div className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center backdrop-blur-xs">
+                    <TrendingUp size={18} className="text-white" />
+                  </div>
+                  <span className="text-xs font-bold text-white/90">
+                    Net Period Profit
                   </span>
-                ) : (
-                  <span className="flex items-center gap-0.5 bg-white/20 px-2 py-0.5 rounded-lg text-[11px] font-bold">
-                    <ArrowDownRight size={13} /> {profitMargin}%
+                </div>
+                <div className="flex items-center space-x-2">
+                  <button
+                    type="button"
+                    onClick={openBalanceModal}
+                    className="flex items-center space-x-1.5 bg-black/30 hover:bg-black/40 active:scale-95 px-3 py-1.5 rounded-full text-white text-[11px] font-black border border-white/25 shadow-sm transition-all"
+                    title="Click scan to view net profit & balance breakdown"
+                  >
+                    <Scan size={14} className="text-emerald-300 animate-pulse" />
+                    <span>Scan Net</span>
+                  </button>
+                  <span className="text-[10px] font-bold bg-white/20 px-2.5 py-1 rounded-full text-white backdrop-blur-xs">
+                    {stats.netProfit >= 0 ? 'Profitable' : 'Deficit'}
                   </span>
-                )}
-                <span className="text-white/75 text-[11px]">net margin of gross deposits</span>
-              </div>
-            </div>
-
-            {/* Inflow vs Outflow Cash Ratio Progress Bar */}
-            <div className="pt-3.5 mt-3 border-t border-white/20 space-y-1.5 relative z-10">
-              <div className="flex justify-between items-center text-[10px] font-semibold text-white/90">
-                <span className="flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-emerald-300" />
-                  Inflow: {depositPct}%
-                </span>
-                <span className="flex items-center gap-1">
-                  Outflow: {withdrawalPct}%
-                  <span className="w-2 h-2 rounded-full bg-rose-300" />
-                </span>
-              </div>
-              <div className="h-2 w-full bg-black/25 rounded-full overflow-hidden flex p-0.5">
-                <div style={{ width: `${depositPct}%` }} className="bg-emerald-300 h-full rounded-l-full transition-all duration-500" />
-                <div style={{ width: `${withdrawalPct}%` }} className="bg-rose-300 h-full rounded-r-full transition-all duration-500" />
-              </div>
-            </div>
-
-            {/* Click scan icon to view net profit and remaining balance */}
-            <button
-              type="button"
-              onClick={openBalanceModal}
-              className="w-full mt-3.5 py-2.5 px-3.5 rounded-2xl bg-black/25 hover:bg-black/35 active:scale-98 transition-all flex items-center justify-between text-xs font-black text-white border border-white/20 shadow-sm"
-            >
-              <div className="flex items-center space-x-2.5">
-                <div className="p-1.5 rounded-xl bg-white/20 text-emerald-300 shadow-xs">
-                  <Scan size={16} />
-                </div>
-                <div className="text-left">
-                  <span className="block leading-tight font-black">Scan Net Remaining Balance Audit</span>
-                  <span className="text-[10px] text-white/75 font-semibold">View gross receipts, reductions & worker transfers</span>
                 </div>
               </div>
-              <ChevronRight size={16} className="text-white/60 shrink-0" />
-            </button>
-          </div>
 
-          {/* 2. Dual Inflow (Deposits) & Outflow (Withdrawals) Cards */}
-          <div className="grid grid-cols-2 gap-3">
-            {/* Total Deposits Card */}
-            <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center">
-                  <ArrowDownToLine size={20} />
+              <div className="pt-2 relative z-10">
+                <p className="text-3xl font-black tracking-tight leading-none">
+                  {stats.netProfit >= 0 ? '+' : ''}{fmtAmt(stats.netProfit)}{' '}
+                  <span className="text-base font-bold text-white/80">ETB</span>
+                </p>
+                <div className="flex items-center gap-1.5 text-xs text-white/90 font-bold mt-2">
+                  {profitMargin >= 0 ? (
+                    <span className="flex items-center gap-0.5 bg-white/20 px-2 py-0.5 rounded-lg text-[11px] font-bold">
+                      <ArrowUpRight size={13} /> {profitMargin}%
+                    </span>
+                  ) : (
+                    <span className="flex items-center gap-0.5 bg-white/20 px-2 py-0.5 rounded-lg text-[11px] font-bold">
+                      <ArrowDownRight size={13} /> {profitMargin}%
+                    </span>
+                  )}
+                  <span className="text-white/75 text-[11px]">net margin of gross deposits</span>
                 </div>
-                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
-                  Inflow
-                </span>
               </div>
-              <div>
-                <p className="text-[10px] font-semibold text-slate-400">Total Deposits</p>
-                <p className="text-lg font-black text-slate-900 leading-tight mt-0.5">
-                  {fmtAmt(stats.totalDeposits)} <span className="text-[10px] font-bold text-slate-400">ETB</span>
-                </p>
-                <p className="text-[10px] text-slate-400 font-semibold mt-1">
-                  {stats.depositCount !== undefined ? `${stats.depositCount} txs approved` : 'All approved txs'}
-                </p>
+
+              {/* Inflow vs Outflow Cash Ratio Progress Bar */}
+              <div className="pt-3.5 mt-3 border-t border-white/20 space-y-1.5 relative z-10">
+                <div className="flex justify-between items-center text-[10px] font-semibold text-white/90">
+                  <span className="flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-emerald-300" />
+                    Inflow: {depositPct}%
+                  </span>
+                  <span className="flex items-center gap-1">
+                    Outflow: {withdrawalPct}%
+                    <span className="w-2 h-2 rounded-full bg-rose-300" />
+                  </span>
+                </div>
+                <div className="h-2 w-full bg-black/25 rounded-full overflow-hidden flex p-0.5">
+                  <div style={{ width: `${depositPct}%` }} className="bg-emerald-300 h-full rounded-l-full transition-all duration-500" />
+                  <div style={{ width: `${withdrawalPct}%` }} className="bg-rose-300 h-full rounded-r-full transition-all duration-500" />
+                </div>
+              </div>
+
+              {/* Click scan icon to view net profit and remaining balance */}
+              <button
+                type="button"
+                onClick={openBalanceModal}
+                className="w-full mt-3.5 py-2.5 px-3.5 rounded-2xl bg-black/25 hover:bg-black/35 active:scale-98 transition-all flex items-center justify-between text-xs font-black text-white border border-white/20 shadow-sm"
+              >
+                <div className="flex items-center space-x-2.5">
+                  <div className="p-1.5 rounded-xl bg-white/20 text-emerald-300 shadow-xs">
+                    <Scan size={16} />
+                  </div>
+                  <div className="text-left">
+                    <span className="block leading-tight font-black">Scan Net Remaining Balance Audit</span>
+                    <span className="text-[10px] text-white/75 font-semibold">View gross receipts, reductions &amp; worker transfers</span>
+                  </div>
+                </div>
+                <ChevronRight size={16} className="text-white/60 shrink-0" />
+              </button>
+            </div>
+          )}
+
+          {/* 2. Metric Cards Row (Role-Adaptive) */}
+          {workerMode === 'deposit_only' ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center">
+                    <ArrowDownToLine size={20} />
+                  </div>
+                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
+                    Inflow
+                  </span>
+                </div>
+                <div>
+                  <p className="text-[10px] font-semibold text-slate-400">Approved Deposits</p>
+                  <p className="text-lg font-black text-slate-900 leading-tight mt-0.5">
+                    {fmtAmt(stats.totalDeposits)} <span className="text-[10px] font-bold text-slate-400">ETB</span>
+                  </p>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="w-10 h-10 rounded-2xl bg-teal-100 text-teal-600 flex items-center justify-center">
+                    <CheckCircle2 size={20} />
+                  </div>
+                  <span className="text-[10px] font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full border border-teal-100">
+                    Avg / Tx
+                  </span>
+                </div>
+                <div>
+                  <p className="text-[10px] font-semibold text-slate-400">Approved Count</p>
+                  <p className="text-lg font-black text-slate-900 leading-tight mt-0.5">
+                    {stats.depositCount || 0} <span className="text-[10px] font-bold text-slate-400">txs</span>
+                  </p>
+                  <p className="text-[10px] text-slate-400 font-semibold mt-0.5">
+                    Avg: {fmtAmt(stats.depositCount ? Math.round(depositVolume / stats.depositCount) : 0)} ETB
+                  </p>
+                </div>
               </div>
             </div>
-
-            {/* Total Withdrawals Card */}
-            <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center">
-                  <ArrowUpFromLine size={20} />
+          ) : workerMode === 'withdrawal_only' ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center">
+                    <ArrowUpFromLine size={20} />
+                  </div>
+                  <span className="text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-100">
+                    With Fee
+                  </span>
                 </div>
-                <span className="text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-100">
-                  Outflow
-                </span>
+                <div>
+                  <p className="text-[10px] font-semibold text-slate-400">Total Requested (w/ Fee)</p>
+                  <p className="text-lg font-black text-slate-900 leading-tight mt-0.5">
+                    {fmtAmt(withdrawalGrossVolume)} <span className="text-[10px] font-bold text-slate-400">ETB</span>
+                  </p>
+                  <p className="text-[10px] text-slate-400 font-semibold mt-1">
+                    {stats.withdrawalCount || 0} payouts verified
+                  </p>
+                </div>
               </div>
-              <div>
-                <p className="text-[10px] font-semibold text-slate-400">Total Withdrawals</p>
-                <p className="text-lg font-black text-slate-900 leading-tight mt-0.5">
-                  {fmtAmt(stats.totalWithdrawals)} <span className="text-[10px] font-bold text-slate-400">ETB</span>
-                </p>
-                <p className="text-[10px] text-slate-400 font-semibold mt-1">
-                  {stats.withdrawalCount !== undefined ? `${stats.withdrawalCount} txs paid` : 'All approved payouts'}
-                </p>
+
+              <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="w-10 h-10 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center">
+                    <Wallet size={20} />
+                  </div>
+                  <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-100">
+                    Breakdown
+                  </span>
+                </div>
+                <div>
+                  <p className="text-[10px] font-semibold text-slate-400">Actual Sent (Net)</p>
+                  <p className="text-lg font-black text-slate-900 leading-tight mt-0.5">
+                    {fmtAmt(stats.totalWithdrawals)} <span className="text-[10px] font-bold text-slate-400">ETB</span>
+                  </p>
+                  <p className="text-[10px] text-amber-600 font-bold mt-1">
+                    Fees retained: +{fmtAmt(stats.totalFees)} ETB
+                  </p>
+                </div>
               </div>
             </div>
-          </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              {/* Total Deposits Card */}
+              <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center">
+                    <ArrowDownToLine size={20} />
+                  </div>
+                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
+                    Inflow
+                  </span>
+                </div>
+                <div>
+                  <p className="text-[10px] font-semibold text-slate-400">Total Deposits</p>
+                  <p className="text-lg font-black text-slate-900 leading-tight mt-0.5">
+                    {fmtAmt(stats.totalDeposits)} <span className="text-[10px] font-bold text-slate-400">ETB</span>
+                  </p>
+                  <p className="text-[10px] text-slate-400 font-semibold mt-1">
+                    {stats.depositCount !== undefined ? `${stats.depositCount} txs approved` : 'All approved txs'}
+                  </p>
+                </div>
+              </div>
 
-          {/* 3. Interactive Analytical Bar & Trend Chart */}
+              {/* Total Withdrawals Card */}
+              <div className="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center">
+                    <ArrowUpFromLine size={20} />
+                  </div>
+                  <span className="text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-100">
+                    Outflow
+                  </span>
+                </div>
+                <div>
+                  <p className="text-[10px] font-semibold text-slate-400">Total Withdrawals</p>
+                  <p className="text-lg font-black text-slate-900 leading-tight mt-0.5">
+                    {fmtAmt(stats.totalWithdrawals)} <span className="text-[10px] font-bold text-slate-400">ETB</span>
+                  </p>
+                  <p className="text-[10px] text-slate-400 font-semibold mt-1">
+                    {stats.withdrawalCount !== undefined ? `${stats.withdrawalCount} txs` : 'Payouts'} · w/ fee {fmtAmt(withdrawalGrossVolume)}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 3. Interactive Analytical Bar & Trend Chart (Role-Adaptive) */}
           <div className="bg-white rounded-3xl p-4.5 border border-slate-100 shadow-sm space-y-3.5">
             {/* Chart Header */}
             <div className="flex items-center justify-between">
               <div className="space-y-0.5">
                 <div className="flex items-center space-x-1.5 text-slate-800">
-                  <Activity size={16} className="text-orange-500" />
+                  <Activity size={16} className={workerMode === 'deposit_only' ? 'text-emerald-600' : workerMode === 'withdrawal_only' ? 'text-rose-600' : 'text-orange-500'} />
                   <h3 className="text-xs font-bold text-slate-800">
-                    Financial Flow Trends
+                    {workerMode === 'deposit_only'
+                      ? 'Deposit Activity Trends'
+                      : workerMode === 'withdrawal_only'
+                      ? 'Withdrawal Trends (With Fee)'
+                      : 'Financial Flow Trends'}
                   </h3>
                 </div>
-                <p className="text-[10px] text-slate-400 font-medium">Daily Inflow, Outflow & Profit Activity</p>
+                <p className="text-[10px] text-slate-400 font-medium">
+                  {workerMode === 'deposit_only'
+                    ? 'Daily verified deposit inflows'
+                    : workerMode === 'withdrawal_only'
+                    ? 'Daily user withdrawals (with fee), net sent & fees'
+                    : 'Daily Inflow, Outflow & Profit Activity'}
+                </p>
               </div>
 
               {chartData.length > 0 && (
@@ -961,54 +1280,56 @@ export default function Worker() {
               )}
             </div>
 
-            {/* Metric Selector 3-pill toggle */}
-            <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-2xl text-[10px] font-bold">
-              <button
-                type="button"
-                onClick={() => {
-                  haptic('light');
-                  setChartMetric('profit');
-                }}
-                className={`py-2 rounded-xl transition-all flex items-center justify-center space-x-1 ${
-                  chartMetric === 'profit'
-                    ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <TrendingUp size={12} />
-                <span>Net Profit</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  haptic('light');
-                  setChartMetric('deposits');
-                }}
-                className={`py-2 rounded-xl transition-all flex items-center justify-center space-x-1 ${
-                  chartMetric === 'deposits'
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <ArrowDownToLine size={12} />
-                <span>Deposits</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  haptic('light');
-                  setChartMetric('withdrawals');
-                }}
-                className={`py-2 rounded-xl transition-all flex items-center justify-center space-x-1 ${
-                  chartMetric === 'withdrawals'
-                    ? 'bg-rose-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <ArrowUpFromLine size={12} />
-                <span>Withdrawals</span>
-              </button>
-            </div>
+            {/* Metric Selector 3-pill toggle ONLY in 'both' mode */}
+            {workerMode === 'both' && (
+              <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-2xl text-[10px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    haptic('light');
+                    setChartMetric('profit');
+                  }}
+                  className={`py-2 rounded-xl transition-all flex items-center justify-center space-x-1 ${
+                    chartMetric === 'profit'
+                      ? 'bg-gradient-to-r from-orange-500 to-amber-500 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <TrendingUp size={12} />
+                  <span>Net Profit</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    haptic('light');
+                    setChartMetric('deposits');
+                  }}
+                  className={`py-2 rounded-xl transition-all flex items-center justify-center space-x-1 ${
+                    chartMetric === 'deposits'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <ArrowDownToLine size={12} />
+                  <span>Deposits</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    haptic('light');
+                    setChartMetric('withdrawals');
+                  }}
+                  className={`py-2 rounded-xl transition-all flex items-center justify-center space-x-1 ${
+                    chartMetric === 'withdrawals'
+                      ? 'bg-rose-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <ArrowUpFromLine size={12} />
+                  <span>Withdrawals</span>
+                </button>
+              </div>
+            )}
 
             {!showTableView ? (
               <>
@@ -1022,10 +1343,10 @@ export default function Worker() {
                     ) : (
                       chartData.map((d, idx) => {
                         const val =
-                          chartMetric === 'deposits'
+                          effectiveChartMetric === 'deposits'
                             ? d.deposits
-                            : chartMetric === 'withdrawals'
-                            ? d.withdrawals
+                            : effectiveChartMetric === 'withdrawals'
+                            ? (workerMode === 'withdrawal_only' ? getDayWithdrawalGross(d) : d.withdrawals)
                             : d.net_profit;
 
                         const isPositive = val >= 0;
@@ -1050,7 +1371,7 @@ export default function Worker() {
                                   : 'text-slate-400 opacity-70 group-hover:opacity-100'
                               }`}
                             >
-                              {val === 0 ? '0' : (chartMetric === 'profit' ? (isPositive ? `+${fmtCompact(val)}` : `-${fmtCompact(absVal)}`) : fmtCompact(val))}
+                              {val === 0 ? '0' : (effectiveChartMetric === 'profit' ? (isPositive ? `+${fmtCompact(val)}` : `-${fmtCompact(absVal)}`) : fmtCompact(val))}
                             </span>
 
                             {/* Bar Pillar */}
@@ -1058,11 +1379,11 @@ export default function Worker() {
                               <div
                                 style={{ height: `${heightPercent}%` }}
                                 className={`w-full rounded-lg transition-all duration-300 ${
-                                  chartMetric === 'deposits'
+                                  effectiveChartMetric === 'deposits'
                                     ? isSelected
                                       ? 'bg-gradient-to-t from-emerald-600 to-teal-400 shadow-xs'
                                       : 'bg-gradient-to-t from-emerald-400 to-teal-300 group-hover:from-emerald-500 group-hover:to-teal-400'
-                                    : chartMetric === 'withdrawals'
+                                    : effectiveChartMetric === 'withdrawals'
                                     ? isSelected
                                       ? 'bg-gradient-to-t from-rose-600 to-red-400 shadow-xs'
                                       : 'bg-gradient-to-t from-rose-400 to-red-300 group-hover:from-rose-500 group-hover:to-red-400'
@@ -1096,46 +1417,107 @@ export default function Worker() {
                 {selectedDay && (
                   <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-3 flex items-center justify-between text-xs animate-in fade-in">
                     <div className="flex items-center space-x-2">
-                      <div className="w-9 h-9 rounded-xl bg-orange-100 text-orange-600 flex items-center justify-center font-bold text-xs">
+                      <div className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold text-xs ${
+                        workerMode === 'deposit_only'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : workerMode === 'withdrawal_only'
+                          ? 'bg-rose-100 text-rose-700'
+                          : 'bg-orange-100 text-orange-600'
+                      }`}>
                         {selectedDay.label}
                       </div>
                       <div>
                         <p className="text-[10px] font-bold text-slate-400 leading-none">
                           {selectedDay.date}
                         </p>
-                        <div className="flex items-center space-x-2 mt-1">
-                          <span className="text-[10px] font-bold text-emerald-600">
-                            +{fmtAmt(selectedDay.deposits)} ETB
-                          </span>
-                          <span className="text-[10px] text-slate-300">•</span>
-                          <span className="text-[10px] font-bold text-rose-600">
-                            -{fmtAmt(selectedDay.withdrawals)} ETB
-                          </span>
-                        </div>
+                        {workerMode === 'deposit_only' ? (
+                          <div className="flex items-center space-x-2 mt-1">
+                            <span className="text-[10px] font-bold text-emerald-600">
+                              +{fmtAmt(selectedDay.deposits)} ETB
+                            </span>
+                            <span className="text-[10px] text-slate-300">•</span>
+                            <span className="text-[10px] font-bold text-slate-500">
+                              {selectedDay.deposit_count} deposits
+                            </span>
+                          </div>
+                        ) : workerMode === 'withdrawal_only' ? (
+                          <div className="flex items-center space-x-2 mt-1">
+                            <span className="text-[10px] font-bold text-slate-600">
+                              Net: {fmtAmt(selectedDay.withdrawals)} ETB
+                            </span>
+                            <span className="text-[10px] text-slate-300">•</span>
+                            <span className="text-[10px] font-bold text-amber-600">
+                              Fee: +{fmtAmt(selectedDay.fees || 0)} ETB
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="flex items-center space-x-2 mt-1">
+                            <span className="text-[10px] font-bold text-emerald-600">
+                              +{fmtAmt(selectedDay.deposits)} ETB
+                            </span>
+                            <span className="text-[10px] text-slate-300">•</span>
+                            <span className="text-[10px] font-bold text-rose-600">
+                              -{fmtAmt(selectedDay.withdrawals)} ETB
+                            </span>
+                          </div>
+                        )}
                       </div>
                     </div>
 
                     <div className="text-right">
-                      <p className="text-[10px] font-semibold text-slate-400 leading-none">Day Profit</p>
-                      <p className={`text-xs font-black mt-0.5 ${
-                        selectedDay.net_profit >= 0 ? 'text-emerald-600' : 'text-rose-600'
-                      }`}>
-                        {selectedDay.net_profit >= 0 ? '+' : ''}{fmtAmt(selectedDay.net_profit)} ETB
-                      </p>
+                      {workerMode === 'deposit_only' ? (
+                        <>
+                          <p className="text-[10px] font-semibold text-slate-400 leading-none">Day Deposits</p>
+                          <p className="text-xs font-black mt-0.5 text-emerald-600">
+                            +{fmtAmt(selectedDay.deposits)} ETB
+                          </p>
+                        </>
+                      ) : workerMode === 'withdrawal_only' ? (
+                        <>
+                          <p className="text-[10px] font-semibold text-slate-400 leading-none">Total w/ Fee</p>
+                          <p className="text-xs font-black mt-0.5 text-rose-600">
+                            {fmtAmt(getDayWithdrawalGross(selectedDay))} ETB
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="text-[10px] font-semibold text-slate-400 leading-none">Day Profit</p>
+                          <p className={`text-xs font-black mt-0.5 ${
+                            selectedDay.net_profit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                          }`}>
+                            {selectedDay.net_profit >= 0 ? '+' : ''}{fmtAmt(selectedDay.net_profit)} ETB
+                          </p>
+                        </>
+                      )}
                     </div>
                   </div>
                 )}
               </>
             ) : (
-              /* Tabular View */
+              /* Tabular View (Role-Adaptive Columns) */
               <div className="overflow-x-auto pt-1">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-100">
                       <th className="px-2.5 py-2 text-left text-[10px] font-bold text-slate-500 whitespace-nowrap">Date</th>
-                      <th className="px-2.5 py-2 text-right text-[10px] font-bold text-emerald-600 whitespace-nowrap">Deposits</th>
-                      <th className="px-2.5 py-2 text-right text-[10px] font-bold text-rose-600 whitespace-nowrap">Withdrawals</th>
-                      <th className="px-2.5 py-2 text-right text-[10px] font-bold text-slate-700 whitespace-nowrap">Net Profit</th>
+                      {workerMode === 'deposit_only' ? (
+                        <>
+                          <th className="px-2.5 py-2 text-right text-[10px] font-bold text-emerald-600 whitespace-nowrap">Deposits</th>
+                          <th className="px-2.5 py-2 text-right text-[10px] font-bold text-slate-700 whitespace-nowrap">Count</th>
+                        </>
+                      ) : workerMode === 'withdrawal_only' ? (
+                        <>
+                          <th className="px-2.5 py-2 text-right text-[10px] font-bold text-rose-600 whitespace-nowrap">Total (w/ Fee)</th>
+                          <th className="px-2.5 py-2 text-right text-[10px] font-bold text-slate-700 whitespace-nowrap">Sent (Net)</th>
+                          <th className="px-2.5 py-2 text-right text-[10px] font-bold text-amber-600 whitespace-nowrap">Fee</th>
+                        </>
+                      ) : (
+                        <>
+                          <th className="px-2.5 py-2 text-right text-[10px] font-bold text-emerald-600 whitespace-nowrap">Deposits</th>
+                          <th className="px-2.5 py-2 text-right text-[10px] font-bold text-rose-600 whitespace-nowrap">Withdrawals</th>
+                          <th className="px-2.5 py-2 text-right text-[10px] font-bold text-slate-700 whitespace-nowrap">Net Profit</th>
+                        </>
+                      )}
                     </tr>
                   </thead>
                   <tbody>
@@ -1144,17 +1526,42 @@ export default function Worker() {
                         <td className="px-2.5 py-2 font-bold text-slate-700 whitespace-nowrap">
                           {d.date} <span className="text-[9px] text-slate-400 font-semibold">({d.label})</span>
                         </td>
-                        <td className="px-2.5 py-2 text-right font-bold text-emerald-600 whitespace-nowrap">
-                          +{fmtAmt(d.deposits)}
-                        </td>
-                        <td className="px-2.5 py-2 text-right font-bold text-rose-600 whitespace-nowrap">
-                          -{fmtAmt(d.withdrawals)}
-                        </td>
-                        <td className={`px-2.5 py-2 text-right font-black whitespace-nowrap ${
-                          d.net_profit >= 0 ? 'text-emerald-600' : 'text-rose-600'
-                        }`}>
-                          {d.net_profit >= 0 ? '+' : ''}{fmtAmt(d.net_profit)} ETB
-                        </td>
+                        {workerMode === 'deposit_only' ? (
+                          <>
+                            <td className="px-2.5 py-2 text-right font-bold text-emerald-600 whitespace-nowrap">
+                              +{fmtAmt(d.deposits)} ETB
+                            </td>
+                            <td className="px-2.5 py-2 text-right font-black text-slate-700 whitespace-nowrap">
+                              {d.deposit_count}
+                            </td>
+                          </>
+                        ) : workerMode === 'withdrawal_only' ? (
+                          <>
+                            <td className="px-2.5 py-2 text-right font-black text-rose-600 whitespace-nowrap">
+                              {fmtAmt(getDayWithdrawalGross(d))} ETB
+                            </td>
+                            <td className="px-2.5 py-2 text-right font-bold text-slate-700 whitespace-nowrap">
+                              {fmtAmt(d.withdrawals)}
+                            </td>
+                            <td className="px-2.5 py-2 text-right font-bold text-amber-600 whitespace-nowrap">
+                              +{fmtAmt(d.fees || 0)}
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="px-2.5 py-2 text-right font-bold text-emerald-600 whitespace-nowrap">
+                              +{fmtAmt(d.deposits)}
+                            </td>
+                            <td className="px-2.5 py-2 text-right font-bold text-rose-600 whitespace-nowrap">
+                              -{fmtAmt(d.withdrawals)}
+                            </td>
+                            <td className={`px-2.5 py-2 text-right font-black whitespace-nowrap ${
+                              d.net_profit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                            }`}>
+                              {d.net_profit >= 0 ? '+' : ''}{fmtAmt(d.net_profit)} ETB
+                            </td>
+                          </>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -1163,22 +1570,54 @@ export default function Worker() {
             )}
 
             {/* Period Summary Strip */}
-            <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100 text-center">
-              <div className="bg-slate-50/80 p-2.5 rounded-xl">
-                <span className="text-[9px] text-slate-400 font-semibold">Avg Daily Inflow:</span>{' '}
-                <span className="text-xs font-black text-emerald-600">
-                  +{fmtAmt(chartData.length > 0 ? Math.round(depositVolume / chartData.length) : 0)} ETB
-                </span>
+            {workerMode === 'deposit_only' ? (
+              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100 text-center">
+                <div className="bg-slate-50/80 p-2.5 rounded-xl">
+                  <span className="text-[9px] text-slate-400 font-semibold">Avg Daily Deposits:</span>{' '}
+                  <span className="text-xs font-black text-emerald-600">
+                    +{fmtAmt(chartData.length > 0 ? Math.round(depositVolume / chartData.length) : 0)} ETB
+                  </span>
+                </div>
+                <div className="bg-slate-50/80 p-2.5 rounded-xl">
+                  <span className="text-[9px] text-slate-400 font-semibold">Total Deposits:</span>{' '}
+                  <span className="text-xs font-black text-emerald-600">
+                    +{fmtAmt(depositVolume)} ETB
+                  </span>
+                </div>
               </div>
-              <div className="bg-slate-50/80 p-2.5 rounded-xl">
-                <span className="text-[9px] text-slate-400 font-semibold">Period Net Flow:</span>{' '}
-                <span className={`text-xs font-black ${
-                  stats.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
-                }`}>
-                  {stats.netProfit >= 0 ? '+' : ''}{fmtAmt(stats.netProfit)} ETB
-                </span>
+            ) : workerMode === 'withdrawal_only' ? (
+              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100 text-center">
+                <div className="bg-slate-50/80 p-2.5 rounded-xl">
+                  <span className="text-[9px] text-slate-400 font-semibold">Avg Daily (w/ Fee):</span>{' '}
+                  <span className="text-xs font-black text-rose-600">
+                    {fmtAmt(chartData.length > 0 ? Math.round(withdrawalGrossVolume / chartData.length) : 0)} ETB
+                  </span>
+                </div>
+                <div className="bg-slate-50/80 p-2.5 rounded-xl">
+                  <span className="text-[9px] text-slate-400 font-semibold">Period Total (w/ Fee):</span>{' '}
+                  <span className="text-xs font-black text-rose-600">
+                    {fmtAmt(withdrawalGrossVolume)} ETB
+                  </span>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-100 text-center">
+                <div className="bg-slate-50/80 p-2.5 rounded-xl">
+                  <span className="text-[9px] text-slate-400 font-semibold">Avg Daily Inflow:</span>{' '}
+                  <span className="text-xs font-black text-emerald-600">
+                    +{fmtAmt(chartData.length > 0 ? Math.round(depositVolume / chartData.length) : 0)} ETB
+                  </span>
+                </div>
+                <div className="bg-slate-50/80 p-2.5 rounded-xl">
+                  <span className="text-[9px] text-slate-400 font-semibold">Period Net Flow:</span>{' '}
+                  <span className={`text-xs font-black ${
+                    stats.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                  }`}>
+                    {stats.netProfit >= 0 ? '+' : ''}{fmtAmt(stats.netProfit)} ETB
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1220,7 +1659,13 @@ export default function Worker() {
                   </div>
                 )}
                 <h2 className="text-lg font-black text-slate-800">
-                  {showTransferForm ? 'Transfer to Manager' : 'Net Remaining Balance'}
+                  {showTransferForm
+                    ? 'Transfer to Manager'
+                    : workerMode === 'deposit_only'
+                    ? 'Collected Cash Balance'
+                    : workerMode === 'withdrawal_only'
+                    ? 'All-Time Withdrawal Summary'
+                    : 'Net Remaining Balance'}
                 </h2>
               </div>
               <button onClick={() => setShowBalanceModal(false)} className="p-2 rounded-xl hover:bg-slate-100 text-slate-500">
@@ -1420,7 +1865,49 @@ export default function Worker() {
                     </button>
                   </form>
                 ) : (
-                  /* ── BALANCE & HISTORY VIEW ─────────────────────────── */
+                  workerMode === 'withdrawal_only' ? (
+                    /* ── WITHDRAWAL-ONLY SUMMARY VIEW (GROSS WITH FEE + NET + FEE) ── */
+                    (() => {
+                      const allTimeNet = Number(balanceData.totalWithdrawals || 0);
+                      const allTimeFees = Number(balanceData.totalFees || 0);
+                      const allTimeGross = Number(
+                        balanceData.grossRequested !== undefined && balanceData.grossRequested > 0
+                          ? balanceData.grossRequested
+                          : allTimeNet + allTimeFees
+                      );
+                      return (
+                        <div className="space-y-4">
+                          <div className="rounded-3xl p-6 text-center shadow-2xl relative overflow-hidden border bg-gradient-to-br from-rose-950 via-red-950 to-slate-950 text-white border-rose-800/60 shadow-rose-950/40">
+                            <div className="w-14 h-14 mx-auto mb-3 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 flex items-center justify-center text-white shadow-inner">
+                              <ArrowUpFromLine size={30} />
+                            </div>
+                            <p className="text-rose-200/80 text-[11px] font-bold mb-1">All-Time Total Withdrawals (With Fee)</p>
+                            <p className="text-4xl font-black text-white tracking-tight">
+                              {allTimeGross.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </p>
+                            <span className="inline-block mt-2 px-3 py-0.5 rounded-full bg-white/10 text-xs font-black text-amber-300 border border-amber-300/30 backdrop-blur-sm">
+                              ETB
+                            </span>
+                            <div className="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-white/15 text-left">
+                              <div className="bg-black/30 rounded-xl p-2.5">
+                                <span className="text-[10px] text-rose-200/70 font-semibold block">Actual Sent (Net)</span>
+                                <span className="text-sm font-black text-white">
+                                  {allTimeNet.toLocaleString('en-US', { minimumFractionDigits: 2 })} ETB
+                                </span>
+                              </div>
+                              <div className="bg-black/30 rounded-xl p-2.5">
+                                <span className="text-[10px] text-rose-200/70 font-semibold block">Fees Retained</span>
+                                <span className="text-sm font-black text-amber-300">
+                                  +{allTimeFees.toLocaleString('en-US', { minimumFractionDigits: 2 })} ETB
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()
+                  ) : (
+                  /* ── BALANCE & HISTORY VIEW (DEPOSIT-ONLY & DUAL-ROLE WORKERS) ─── */
                   <>
                     {/* Balance Card */}
                     <div className={`rounded-3xl p-6 text-center shadow-2xl relative overflow-hidden border ${
@@ -1431,7 +1918,9 @@ export default function Worker() {
                       <div className="w-14 h-14 mx-auto mb-3 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 flex items-center justify-center text-white shadow-inner">
                         <Fingerprint size={32} />
                       </div>
-                      <p className="text-slate-400 text-[11px] font-bold mb-1">Live Net Remaining Balance</p>
+                      <p className="text-slate-400 text-[11px] font-bold mb-1">
+                        {workerMode === 'deposit_only' ? 'Live Remaining Collected Cash' : 'Live Net Remaining Balance'}
+                      </p>
                       <p className="text-4xl font-black text-white tracking-tight">
                         {balanceData.netRemaining >= 0 ? '+' : ''}
                         {balanceData.netRemaining.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -1440,7 +1929,9 @@ export default function Worker() {
                         ETB
                       </span>
                       <p className="text-slate-400 text-[11px] font-medium mt-3 border-t border-slate-800 pt-2">
-                        Total profit minus approved manager payouts
+                        {workerMode === 'deposit_only'
+                          ? `Collected: +${Number(balanceData.totalDeposits || 0).toLocaleString()} ETB · Transferred: -${Number(balanceData.totalReduced || 0).toLocaleString()} ETB`
+                          : 'Total profit minus approved manager payouts'}
                       </p>
                     </div>
 
@@ -1540,6 +2031,7 @@ export default function Worker() {
                       </div>
                     )}
                   </>
+                  )
                 )}
 
               </div>

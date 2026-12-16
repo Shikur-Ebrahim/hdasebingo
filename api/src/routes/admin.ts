@@ -670,13 +670,17 @@ router.post('/deposits/:id/approve', async (req, res) => {
     console.error('Weekend bonus calculation error:', err);
   }
 
-  // 3. Atomic claim: mark deposit approved ONLY if still pending & record verifying worker
+  // 3. Atomic claim: mark deposit approved ONLY if still pending & preserve receiving worker attribution
   const approveUpdate: any = {
     status: 'approved',
     verified_by_worker_id: callerId,
     verified_by_worker_name: callerDisplayName,
     updated_at: new Date().toISOString(),
   };
+  if (deposit.assigned_worker_id) {
+    approveUpdate.assigned_worker_id = deposit.assigned_worker_id;
+    approveUpdate.assigned_worker_name = deposit.assigned_worker_name || null;
+  }
   let { data: claimedDep, error: claimErr } = await supabase
     .from('deposits')
     .update(approveUpdate)
@@ -688,6 +692,8 @@ router.post('/deposits/:id/approve', async (req, res) => {
   if (claimErr && isMissingRoutingColumnError(claimErr)) {
     delete approveUpdate.verified_by_worker_id;
     delete approveUpdate.verified_by_worker_name;
+    delete approveUpdate.assigned_worker_id;
+    delete approveUpdate.assigned_worker_name;
     const retry = await supabase
       .from('deposits')
       .update(approveUpdate)
@@ -699,6 +705,8 @@ router.post('/deposits/:id/approve', async (req, res) => {
     claimErr = retry.error;
     if (claimedDep) {
       await saveDepositWorkerFallback(req.params.id, {
+        assigned_worker_id: deposit.assigned_worker_id || null,
+        assigned_worker_name: deposit.assigned_worker_name || null,
         verified_by_worker_id: callerId,
         verified_by_worker_name: callerDisplayName,
       });
@@ -1669,6 +1677,14 @@ router.get('/profit-report', validateTelegramAuth, requireAdmin, async (req, res
         label: DAYS[d.getUTCDay()],
         deposits: vals ? Math.round(vals.deposits * 100) / 100 : 0,
         withdrawals: vals ? Math.round(vals.withdrawals * 100) / 100 : 0,
+        withdrawals_gross: vals
+          ? Math.round(
+              (vals.withdrawals_gross !== undefined
+                ? vals.withdrawals_gross
+                : vals.withdrawals + (vals.fees || 0)) * 100
+            ) / 100
+          : 0,
+        fees: vals ? Math.round((vals.fees || 0) * 100) / 100 : 0,
         net_profit: vals ? Math.round(vals.net_profit * 100) / 100 : 0,
         deposit_count: vals?.deposit_count || 0,
         withdrawal_count: vals?.withdrawal_count || 0,
@@ -1678,6 +1694,7 @@ router.get('/profit-report', validateTelegramAuth, requireAdmin, async (req, res
     res.json({
       totalDeposits: report.summary.totalDeposits,
       totalWithdrawals: report.summary.totalWithdrawals,
+      grossRequested: report.summary.grossRequested,
       totalFees: report.summary.totalFees,
       netProfit: report.summary.netProfit,
       depositCount: report.summary.depositCount,
@@ -3064,6 +3081,7 @@ router.get('/audit/worker-balance', validateTelegramAuth, requireAdmin, async (r
       netProfit: report.summary.netProfit,
       totalDeposits: report.summary.totalDeposits,
       totalWithdrawals: report.summary.totalWithdrawals,
+      grossRequested: report.summary.grossRequested,
       totalFees: report.summary.totalFees,
       totalReduced: report.summary.totalReduced,
       transfers: trRes.data || [],
