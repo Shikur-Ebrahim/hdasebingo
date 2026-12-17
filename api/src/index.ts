@@ -26,6 +26,7 @@ import socialMediaRouter from './routes/socialMedia';
 import bonusRouter from './routes/bonus';
 import adminTargetedWinnersRouter from './routes/adminTargetedWinners';
 import { systemPlayerService } from './services/systemPlayerService';
+import { startBonusDropBotScheduler } from './services/bonusDropService';
 import { supabase } from './services/supabase';
 
 const app = express();
@@ -127,5 +128,6 @@ app.listen(PORT, () => {
   bingoEngine.start();
   systemPlayerService.backfillSystemPlayersTelegramId();
   startBroadcastScheduler();
+  startBonusDropBotScheduler();
   ensureHdaseRoomSetup();
 });

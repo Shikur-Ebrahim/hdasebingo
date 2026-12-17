@@ -31,6 +31,7 @@ interface BonusDropClaimRow {
   amount: number;
   first_name?: string | null;
   username?: string | null;
+  is_system?: boolean;
   claimed_at: string;
 }
 
@@ -42,7 +43,11 @@ interface AdminBonusDrop {
   subtitle_am: string;
   reward_amount: number;
   max_claims: number;
+  real_max_claims: number;
+  system_max_claims: number;
   claimed_count: number;
+  real_claimed_count: number;
+  system_claimed_count: number;
   remaining_claims: number;
   mode: 'now' | 'scheduled';
   starts_at: string;
@@ -110,22 +115,25 @@ export default function AdminBonus() {
     scheduledDrops: 0,
     totalDrops: 0,
     totalClaims: 0,
+    realClaims: 0,
+    systemClaims: 0,
     totalEtbDistributed: 0,
   });
   const [loading, setLoading] = useState(true);
   const [expandedDropId, setExpandedDropId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
 
-  // Create Modal state (default: first 10 users, 30 ETB each, Start Now)
+  // Create Modal state (default: 10 real + 10 system = 20 announced spots, 30 ETB each, Start Now)
   const [showCreate, setShowCreate] = useState(false);
   const [rewardAmount, setRewardAmount] = useState('30');
-  const [maxClaims, setMaxClaims] = useState('10');
+  const [realMaxClaims, setRealMaxClaims] = useState('10');
+  const [systemMaxClaims, setSystemMaxClaims] = useState('10');
   const [mode, setMode] = useState<'now' | 'scheduled'>('now');
   const [startsAtEat, setStartsAtEat] = useState(() => toEatLocalInputValue(Date.now() + 15 * 60 * 1000));
   const [endsAtEat, setEndsAtEat] = useState('');
-  const [titleEn, setTitleEn] = useState('🎁 Special 30 ETB Gift! First 10 Players Only');
+  const [titleEn, setTitleEn] = useState('🎁 Special 30 ETB Gift! First 20 Players Only');
   const [subtitleEn, setSubtitleEn] = useState('Tap now to claim your reward before spots fill up!');
-  const [titleAm, setTitleAm] = useState('🎁 ለመጀመሪያ 10 ተጫዋቾች 30 ብር ስጦታ!');
+  const [titleAm, setTitleAm] = useState('🎁 ለመጀመሪያ 20 ተጫዋቾች 30 ብር ስጦታ!');
   const [subtitleAm, setSubtitleAm] = useState('ሳያመልጥዎ አሁኑኑ ይጫኑ እና ስጦታዎን ይውሰዱ!');
   const [customTextsEdited, setCustomTextsEdited] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -161,26 +169,29 @@ export default function AdminBonus() {
     return <Navigate to="/" replace />;
   }
 
-  const syncDefaultTextsIfUntouched = (amtStr: string, maxStr: string) => {
+  const syncDefaultTextsIfUntouched = (amtStr: string, realStr: string, sysStr: string) => {
     if (customTextsEdited) return;
     const amt = Number(amtStr) || 30;
-    const cnt = Number(maxStr) || 10;
-    setTitleEn(`🎁 Special ${amt} ETB Gift! First ${cnt} Players Only`);
+    const realN = Math.max(1, parseInt(realStr, 10) || 10);
+    const sysN = Math.max(0, parseInt(sysStr, 10) || 0);
+    const totalCnt = realN + sysN;
+    setTitleEn(`🎁 Special ${amt} ETB Gift! First ${totalCnt} Players Only`);
     setSubtitleEn('Tap now to claim your reward before spots fill up!');
-    setTitleAm(`🎁 ለመጀመሪያ ${cnt} ተጫዋቾች ${amt} ብር ስጦታ!`);
+    setTitleAm(`🎁 ለመጀመሪያ ${totalCnt} ተጫዋቾች ${amt} ብር ስጦታ!`);
     setSubtitleAm('ሳያመልጥዎ አሁኑኑ ይጫኑ እና ስጦታዎን ይውሰዱ!');
   };
 
   const openNewModal = () => {
     setRewardAmount('30');
-    setMaxClaims('10');
+    setRealMaxClaims('10');
+    setSystemMaxClaims('10');
     setMode('now');
     setStartsAtEat(toEatLocalInputValue(Date.now() + 10 * 60 * 1000));
     setEndsAtEat('');
     setCustomTextsEdited(false);
-    setTitleEn('🎁 Special 30 ETB Gift! First 10 Players Only');
+    setTitleEn('🎁 Special 30 ETB Gift! First 20 Players Only');
     setSubtitleEn('Tap now to claim your reward before spots fill up!');
-    setTitleAm('🎁 ለመጀመሪያ 10 ተጫዋቾች 30 ብር ስጦታ!');
+    setTitleAm('🎁 ለመጀመሪያ 20 ተጫዋቾች 30 ብር ስጦታ!');
     setSubtitleAm('ሳያመልጥዎ አሁኑኑ ይጫኑ እና ስጦታዎን ይውሰዱ!');
     setShowCreate(true);
   };
@@ -188,9 +199,10 @@ export default function AdminBonus() {
   const handleCreateDrop = async (e: React.FormEvent) => {
     e.preventDefault();
     const amt = Number(rewardAmount);
-    const cnt = parseInt(maxClaims, 10);
-    if (!amt || amt <= 0 || !cnt || cnt < 1) {
-      showToast('error', 'Enter a valid reward amount and user limit.');
+    const realCnt = parseInt(realMaxClaims, 10);
+    const sysCnt = Math.max(0, parseInt(systemMaxClaims || '0', 10) || 0);
+    if (!amt || amt <= 0 || !realCnt || realCnt < 1) {
+      showToast('error', 'Enter a valid reward amount and real player limit.');
       return;
     }
 
@@ -213,7 +225,9 @@ export default function AdminBonus() {
         headers: getHeaders(),
         body: JSON.stringify({
           reward_amount: amt,
-          max_claims: cnt,
+          real_max_claims: realCnt,
+          system_max_claims: sysCnt,
+          max_claims: realCnt + sysCnt,
           mode,
           starts_at: startsIso,
           ends_at: endsIso,
@@ -363,7 +377,9 @@ export default function AdminBonus() {
               <Users size={13} className="text-indigo-600" />
             </div>
             <p className="text-xl font-black text-slate-900">{stats.totalClaims}</p>
-            <p className="text-[9.5px] font-semibold text-slate-400">across {stats.totalDrops} drops</p>
+            <p className="text-[9.5px] font-semibold text-slate-400">
+              {stats.realClaims} real • {stats.systemClaims} system
+            </p>
           </div>
 
           <div className="bg-white rounded-2xl p-3 border border-rose-200/80 shadow-2xs">
@@ -385,7 +401,7 @@ export default function AdminBonus() {
             <span>How Bonus Drops Work</span>
           </p>
           <p className="text-[10.5px] font-semibold text-amber-800/90 leading-relaxed">
-            When you click <b>Start Now</b> (or when a <b>Scheduled</b> start time arrives), the <b>Bonus</b> tab appears next to Leaderboard and the top Home banner shows your 2 announcements. The first <b>N</b> users who tap claim receive the reward in their <b>Bonus Balance</b>.
+            Default is <b>10 Real + 10 Official System Players = 20 Total Announced Spots</b> (30 ETB each). The Home banner & announcements display the <b>combined total</b>, while system players claim gradually alongside real players using Official Room profiles without taking real players&apos; slots!
           </p>
         </div>
 
@@ -401,7 +417,7 @@ export default function AdminBonus() {
             <div>
               <p className="text-sm font-black text-slate-800">No bonus drops created yet</p>
               <p className="text-xs text-slate-400 mt-0.5">
-                Launch a flash gift drop (default: first 10 users, 30 ETB each) right now or schedule one.
+                Launch a flash gift drop (default: 10 real + 10 system = 20 announced spots, 30 ETB each) right now or schedule one.
               </p>
             </div>
             <button
@@ -456,11 +472,11 @@ export default function AdminBonus() {
                     </button>
                   </div>
 
-                  {/* Progress */}
-                  <div className="bg-slate-50 rounded-2xl p-2.5 border border-slate-100 space-y-1">
+                  {/* Progress + Real / System Split */}
+                  <div className="bg-slate-50 rounded-2xl p-2.5 border border-slate-100 space-y-1.5">
                     <div className="flex justify-between text-[10.5px] font-black">
-                      <span className="text-slate-500">
-                        Claimed: {d.claimed_count} / {d.max_claims}
+                      <span className="text-slate-600">
+                        Total Claimed: {d.claimed_count} / {d.max_claims}
                       </span>
                       <span className="text-emerald-700">{d.remaining_claims} left</span>
                     </div>
@@ -469,6 +485,14 @@ export default function AdminBonus() {
                         className="h-full bg-gradient-to-r from-amber-500 to-emerald-500 rounded-full transition-all"
                         style={{ width: `${pct}%` }}
                       />
+                    </div>
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <span className="text-[9.5px] font-black px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        Real: {d.real_claimed_count ?? 0} / {d.real_max_claims ?? d.max_claims}
+                      </span>
+                      <span className="text-[9.5px] font-black px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        System: {d.system_claimed_count ?? 0} / {d.system_max_claims ?? 0}
+                      </span>
                     </div>
                   </div>
 
@@ -526,9 +550,20 @@ export default function AdminBonus() {
                             className="bg-slate-50 rounded-xl px-3 py-2 border border-slate-100 flex items-center justify-between text-[11px]"
                           >
                             <div className="min-w-0">
-                              <p className="font-black text-slate-800 truncate">
-                                #{idx + 1} {c.first_name || 'Player'}{' '}
-                                {c.username ? <span className="text-slate-400 font-semibold">@{c.username}</span> : null}
+                              <p className="font-black text-slate-800 truncate flex items-center gap-1">
+                                <span>
+                                  #{idx + 1} {c.first_name || 'Player'}{' '}
+                                  {c.username ? <span className="text-slate-400 font-semibold">@{c.username}</span> : null}
+                                </span>
+                                <span
+                                  className={`text-[8.5px] font-black px-1.5 py-0.2 rounded-md uppercase shrink-0 ${
+                                    c.is_system
+                                      ? 'bg-indigo-100 text-indigo-700'
+                                      : 'bg-emerald-100 text-emerald-700'
+                                  }`}
+                                >
+                                  {c.is_system ? 'System' : 'Real'}
+                                </span>
                               </p>
                               <p className="text-[9.5px] text-slate-400">
                                 ID {c.telegram_id} • {fmtEatDateTime(c.claimed_at)}
@@ -575,26 +610,43 @@ export default function AdminBonus() {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-3 gap-2">
               <div>
-                <label className="text-[10px] font-black text-slate-500 uppercase block mb-1">
-                  First N Users *
+                <label className="text-[9.5px] font-black text-emerald-700 uppercase block mb-1">
+                  Real Users *
                 </label>
                 <input
                   type="number"
                   min={1}
                   max={5000}
-                  value={maxClaims}
+                  value={realMaxClaims}
                   onChange={e => {
-                    setMaxClaims(e.target.value);
-                    syncDefaultTextsIfUntouched(rewardAmount, e.target.value);
+                    setRealMaxClaims(e.target.value);
+                    syncDefaultTextsIfUntouched(rewardAmount, e.target.value, systemMaxClaims);
                   }}
-                  className="w-full bg-slate-50 border border-slate-200 focus:border-amber-500 rounded-xl px-3 py-2.5 text-sm font-black text-slate-900 outline-none"
+                  className="w-full bg-emerald-50/60 border border-emerald-200 focus:border-emerald-500 rounded-xl px-2.5 py-2.5 text-sm font-black text-slate-900 text-center outline-none"
                   required
                 />
               </div>
               <div>
-                <label className="text-[10px] font-black text-slate-500 uppercase block mb-1">
+                <label className="text-[9.5px] font-black text-indigo-700 uppercase block mb-1">
+                  System Bots *
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={5000}
+                  value={systemMaxClaims}
+                  onChange={e => {
+                    setSystemMaxClaims(e.target.value);
+                    syncDefaultTextsIfUntouched(rewardAmount, realMaxClaims, e.target.value);
+                  }}
+                  className="w-full bg-indigo-50/60 border border-indigo-200 focus:border-indigo-500 rounded-xl px-2.5 py-2.5 text-sm font-black text-slate-900 text-center outline-none"
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-[9.5px] font-black text-slate-500 uppercase block mb-1">
                   Reward (ETB) *
                 </label>
                 <input
@@ -604,12 +656,19 @@ export default function AdminBonus() {
                   value={rewardAmount}
                   onChange={e => {
                     setRewardAmount(e.target.value);
-                    syncDefaultTextsIfUntouched(e.target.value, maxClaims);
+                    syncDefaultTextsIfUntouched(e.target.value, realMaxClaims, systemMaxClaims);
                   }}
-                  className="w-full bg-slate-50 border border-slate-200 focus:border-amber-500 rounded-xl px-3 py-2.5 text-sm font-black text-emerald-700 outline-none"
+                  className="w-full bg-slate-50 border border-slate-200 focus:border-amber-500 rounded-xl px-2.5 py-2.5 text-sm font-black text-emerald-700 text-center outline-none"
                   required
                 />
               </div>
+            </div>
+
+            <div className="bg-amber-50/90 border border-amber-200 rounded-xl px-3 py-2 flex items-center justify-between text-[11px]">
+              <span className="font-bold text-amber-800">Total Announced Spots (Real + System):</span>
+              <span className="font-black text-amber-900 bg-white px-2.5 py-0.5 rounded-lg border border-amber-300">
+                {(Math.max(1, parseInt(realMaxClaims, 10) || 10)) + Math.max(0, parseInt(systemMaxClaims || '0', 10) || 0)} Players
+              </span>
             </div>
 
             {/* Mode Toggle: Start Now vs Schedule */}
