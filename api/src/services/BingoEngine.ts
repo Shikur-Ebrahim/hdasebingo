@@ -3,6 +3,7 @@ import { getSettings } from '../routes/adminSettings';
 import { systemPlayerService } from './systemPlayerService';
 import { invalidatePoolsCache } from '../routes/bingo';
 import { recordInviterWagersForFinishedGame } from './inviterService';
+import { targetedWinnerService, selectTargetedNextNumber } from './targetedWinnerService';
 
 const TICK_MS = 300; // 300ms responsive tick for exact call_interval_ms execution
 export const DEFAULT_ROOM_STAKES = [5, 10, 20, 35];
@@ -291,6 +292,7 @@ class BingoEngine {
         this.gamePlayersCache.delete(sg.id);
         systemPlayerService.cleanupGame(sg.id);
         systemPlayerService.recordGameFinished(sg.room_id, Number(sg.stake));
+        targetedWinnerService.clearGamePlan(sg.id);
         await supabase.from('bingo_games').update({
           status: 'finished',
           winner_first_name: 'Time Limit Expired',
@@ -623,6 +625,7 @@ class BingoEngine {
         }).eq('id', game.id);
         systemPlayerService.cleanupGame(game.id);
         systemPlayerService.recordGameFinished(game.room_id, Number(game.stake));
+        await targetedWinnerService.recordGameFinished(game.id, game.room_id, Number(game.stake), []);
         this.scheduleFinishedGameCleanup(game.id);
         await this.incrementRoomGames(game.room_id);
         if (game.room_id) {
@@ -631,13 +634,26 @@ class BingoEngine {
         return;
       }
 
-      // Pick next uncalled number
-      const calledSet = new Set(called);
-      const uncalled: number[] = [];
-      for (let i = 1; i <= 75; i++) {
-        if (!calledSet.has(i)) uncalled.push(i);
+      // Ensure players are cached so targeted-win rules & checkWinners share one snapshot
+      const cachedPlayers = await this.getOrLoadPlayers(game.id);
+      const targetPlan = cachedPlayers.length > 0
+        ? await targetedWinnerService.getOrInitPlanForCallingGame(game, cachedPlayers, called.length)
+        : null;
+
+      // Pick next uncalled number (uses pattern-guided selector if an active Targeted Winner rule applies)
+      let nextNumber: number;
+      if (targetPlan) {
+        nextNumber = selectTargetedNextNumber(targetPlan, called, cachedPlayers, {
+          earlyCall8Enabled: Boolean(cfg.early_call_8_enabled),
+        });
+      } else {
+        const calledSet = new Set(called);
+        const uncalled: number[] = [];
+        for (let i = 1; i <= 75; i++) {
+          if (!calledSet.has(i)) uncalled.push(i);
+        }
+        nextNumber = uncalled[Math.floor(Math.random() * uncalled.length)];
       }
-      const nextNumber = uncalled[Math.floor(Math.random() * uncalled.length)];
       const newCalled = [...called, nextNumber];
 
       const { error: updErr } = await supabase.from('bingo_games').update({
@@ -659,6 +675,26 @@ class BingoEngine {
     }
   }
 
+  private async getOrLoadPlayers(gameId: string): Promise<any[]> {
+    let players = this.gamePlayersCache.get(gameId);
+    if (players && players.length > 0) return players;
+
+    const { data: pData, error: plErr } = await supabase
+      .from('bingo_players')
+      .select('id, telegram_id, cartela_number, card_matrix, first_name, is_system, is_waiter, waiter_agent_id, system_player_id')
+      .eq('game_id', gameId);
+
+    if (plErr) {
+      console.error(`❌ Error fetching players for Game #${formatGameId(gameId)}:`, plErr);
+      return [];
+    }
+    players = pData || [];
+    if (players.length > 0) {
+      this.gamePlayersCache.set(gameId, players);
+    }
+    return players;
+  }
+
   private async checkWinners(
     gameId: string,
     called: number[],
@@ -667,29 +703,16 @@ class BingoEngine {
     roomId?: string,
   ) {
     try {
-      let players = this.gamePlayersCache.get(gameId);
-      if (!players || players.length === 0) {
-        const { data: pData, error: plErr } = await supabase
-          .from('bingo_players')
-          .select('id, telegram_id, cartela_number, card_matrix, first_name, is_system, is_waiter, waiter_agent_id, system_player_id')
-          .eq('game_id', gameId);
-
-        if (plErr) {
-          console.error(`❌ Error fetching players for Game #${formatGameId(gameId)}:`, plErr);
-          return;
-        }
-        players = pData || [];
-        this.gamePlayersCache.set(gameId, players);
-      }
+      const players = await this.getOrLoadPlayers(gameId);
 
       if (!players || players.length === 0) {
         // If a calling game has 0 players, don't keep calling 75 balls for ghost!
         console.warn(`⚠️ Game #${formatGameId(gameId)} has 0 players in calling status. Finishing ghost game.`);
         this.gameLastCallTime.delete(gameId);
-    this.gamePlayersCache.delete(gameId);
-      this.gamePlayersCache.delete(gameId);
+        this.gamePlayersCache.delete(gameId);
         systemPlayerService.cleanupGame(gameId);
         systemPlayerService.recordGameFinished(roomId, Number(stake));
+        targetedWinnerService.clearGamePlan(gameId);
         await supabase.from('bingo_games').update({
           status: 'finished',
           winner_first_name: 'No Players',
@@ -707,14 +730,28 @@ class BingoEngine {
     const winningRows = autoPlayers.filter(p => checkBingo(p.card_matrix as number[][], called));
     if (winningRows.length === 0) return;
 
-    // Deduplicate by telegram_id: if same user/bot wins with 2 cartelas, pick one
+    // Deduplicate by telegram_id: if same user/bot wins with 2 cartelas, pick one (preferring targeted cartela if active)
+    const activePlan = targetedWinnerService.getGamePlan(gameId);
+    const orderedRows = activePlan
+      ? [...winningRows].sort((a, b) => {
+          const aMatch = String(a.telegram_id) === activePlan.telegramId && Number(a.cartela_number) === activePlan.cartelaNumber ? 0 : 1;
+          const bMatch = String(b.telegram_id) === activePlan.telegramId && Number(b.cartela_number) === activePlan.cartelaNumber ? 0 : 1;
+          return aMatch - bMatch;
+        })
+      : winningRows;
+
     const seenTelegramIds = new Set<string>();
-    const winners: typeof winningRows = [];
-    for (const row of winningRows) {
+    let winners: typeof winningRows = [];
+    for (const row of orderedRows) {
       if (!seenTelegramIds.has(row.telegram_id)) {
         seenTelegramIds.add(row.telegram_id);
         winners.push(row);
       }
+    }
+
+    // If a Targeted Winner hit Bingo on the same call as another player, give solo priority to the targeted user
+    if (activePlan && winners.length > 1 && winners.some(w => String(w.telegram_id) === activePlan.telegramId)) {
+      winners = winners.filter(w => String(w.telegram_id) === activePlan.telegramId);
     }
 
     const realPlayers = players.filter(p => !p.is_system);
@@ -884,6 +921,7 @@ class BingoEngine {
       await this.incrementRoomGames(roomId);
       systemPlayerService.cleanupGame(gameId);
       systemPlayerService.recordGameFinished(roomId, Number(stake));
+      await targetedWinnerService.recordGameFinished(gameId, roomId, Number(stake), [w.telegram_id]);
       this.gameLastCallTime.delete(gameId);
     this.gamePlayersCache.delete(gameId);
       this.gamePlayersCache.delete(gameId);
@@ -1002,6 +1040,7 @@ class BingoEngine {
       await this.incrementRoomGames(roomId);
       systemPlayerService.cleanupGame(gameId);
       systemPlayerService.recordGameFinished(roomId, Number(stake));
+      await targetedWinnerService.recordGameFinished(gameId, roomId, Number(stake), winners.map(w => w.telegram_id));
       this.gameLastCallTime.delete(gameId);
       this.gamePlayersCache.delete(gameId);
       this.scheduleFinishedGameCleanup(gameId);
@@ -1049,6 +1088,7 @@ class BingoEngine {
     await this.incrementRoomGames(roomId);
     systemPlayerService.cleanupGame(gameId);
     systemPlayerService.recordGameFinished(roomId, Number(stake));
+    await targetedWinnerService.recordGameFinished(gameId, roomId, Number(stake), []);
     this.gameLastCallTime.delete(gameId);
     this.gamePlayersCache.delete(gameId);
     this.scheduleFinishedGameCleanup(gameId);
@@ -1338,6 +1378,7 @@ class BingoEngine {
     await this.incrementRoomGames(game.room_id);
     systemPlayerService.cleanupGame(gameId);
     systemPlayerService.recordGameFinished(game.room_id, Number(stake));
+    await targetedWinnerService.recordGameFinished(gameId, game.room_id, Number(stake), [player.telegram_id]);
     this.gameLastCallTime.delete(gameId);
     this.gamePlayersCache.delete(gameId);
     this.scheduleFinishedGameCleanup(gameId);

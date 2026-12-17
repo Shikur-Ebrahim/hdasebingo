@@ -1,0 +1,919 @@
+import crypto from 'crypto';
+import { supabase } from './supabase';
+
+export type TargetedWinnerStatus = 'active' | 'completed' | 'expired' | 'cancelled';
+export type PatternPreference = 'random' | 'outer_corners' | 'inner_corners' | 'line';
+export type ConcretePatternType =
+  | 'outer_corners'
+  | 'inner_corners'
+  | 'row_0'
+  | 'row_1'
+  | 'row_2'
+  | 'row_3'
+  | 'row_4'
+  | 'col_0'
+  | 'col_1'
+  | 'col_2'
+  | 'col_3'
+  | 'col_4'
+  | 'diag_main'
+  | 'diag_anti';
+
+export interface TargetedWinnerRule {
+  id: string;
+  telegram_id: string;
+  room_id: string | null;
+  stake: number;
+  target_wins: number;
+  wins_achieved: number;
+  duration_hours: number;
+  gap_games: number;
+  games_since_last_win: number;
+  total_games_observed: number;
+  pattern_preference: PatternPreference;
+  status: TargetedWinnerStatus;
+  expires_at: string;
+  last_won_at?: string | null;
+  last_won_game_id?: string | null;
+  last_won_pattern?: string | null;
+  completed_at?: string | null;
+  note?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at?: string;
+  user?: {
+    first_name?: string | null;
+    username?: string | null;
+    main_balance?: number;
+    bonus_balance?: number;
+  };
+  room_name?: string | null;
+}
+
+export interface TargetWinPlan {
+  gameId: string;
+  ruleId: string;
+  telegramId: string;
+  cartelaNumber: number;
+  patternType: ConcretePatternType;
+  patternLabel: string;
+  targetNumbers: number[];
+  targetTotalCalls: number;
+  allTargetPatternSets: number[][];
+}
+
+export interface GamePlayerLite {
+  telegram_id: string;
+  cartela_number: number;
+  card_matrix: number[][];
+  is_system?: boolean;
+  first_name?: string;
+}
+
+const FALLBACK_KEY = 'targeted_winners_store';
+
+// 14 canonical winning cell coordinate lists on a 5x5 matrix ([2][2] is FREE = 0)
+const PATTERN_DEFINITIONS: { type: ConcretePatternType; family: 'outer_corners' | 'inner_corners' | 'line'; label: string; cells: [number, number][] }[] = [
+  { type: 'outer_corners', family: 'outer_corners', label: '4 Corners', cells: [[0, 0], [0, 4], [4, 0], [4, 4]] },
+  { type: 'inner_corners', family: 'inner_corners', label: 'Middle Corner (2nd Corner)', cells: [[1, 1], [1, 3], [3, 1], [3, 3]] },
+  { type: 'row_0', family: 'line', label: '1 Line (Row 1)', cells: [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4]] },
+  { type: 'row_1', family: 'line', label: '1 Line (Row 2)', cells: [[1, 0], [1, 1], [1, 2], [1, 3], [1, 4]] },
+  { type: 'row_2', family: 'line', label: '1 Line (Row 3)', cells: [[2, 0], [2, 1], [2, 3], [2, 4]] },
+  { type: 'row_3', family: 'line', label: '1 Line (Row 4)', cells: [[3, 0], [3, 1], [3, 2], [3, 3], [3, 4]] },
+  { type: 'row_4', family: 'line', label: '1 Line (Row 5)', cells: [[4, 0], [4, 1], [4, 2], [4, 3], [4, 4]] },
+  { type: 'col_0', family: 'line', label: '1 Line (Col B)', cells: [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]] },
+  { type: 'col_1', family: 'line', label: '1 Line (Col I)', cells: [[0, 1], [1, 1], [2, 1], [3, 1], [4, 1]] },
+  { type: 'col_2', family: 'line', label: '1 Line (Col N)', cells: [[0, 2], [1, 2], [3, 2], [4, 2]] },
+  { type: 'col_3', family: 'line', label: '1 Line (Col G)', cells: [[0, 3], [1, 3], [2, 3], [3, 3], [4, 3]] },
+  { type: 'col_4', family: 'line', label: '1 Line (Col O)', cells: [[0, 4], [1, 4], [2, 4], [3, 4], [4, 4]] },
+  { type: 'diag_main', family: 'line', label: '1 Line (Diagonal)', cells: [[0, 0], [1, 1], [3, 3], [4, 4]] },
+  { type: 'diag_anti', family: 'line', label: '1 Line (Diagonal)', cells: [[0, 4], [1, 3], [3, 1], [4, 0]] },
+];
+
+export function extractAllPatternNumberSets(matrix: number[][]): {
+  type: ConcretePatternType;
+  family: 'outer_corners' | 'inner_corners' | 'line';
+  label: string;
+  nums: number[];
+}[] {
+  if (!Array.isArray(matrix) || matrix.length < 5) return [];
+  const results: { type: ConcretePatternType; family: 'outer_corners' | 'inner_corners' | 'line'; label: string; nums: number[] }[] = [];
+  for (const def of PATTERN_DEFINITIONS) {
+    const nums: number[] = [];
+    for (const [r, c] of def.cells) {
+      const val = Number(matrix[r]?.[c] ?? 0);
+      if (val > 0) nums.push(val);
+    }
+    if (nums.length > 0) {
+      results.push({ type: def.type, family: def.family, label: def.label, nums });
+    }
+  }
+  return results;
+}
+
+// Serialize writes & active rule queries so concurrent game finishes never race
+let storeLockChain: Promise<void> = Promise.resolve();
+async function withStoreLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = storeLockChain;
+  let release!: () => void;
+  storeLockChain = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+function isMissingTableError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    (msg.includes('targeted_winners') &&
+      (msg.includes('does not exist') || msg.includes('not found') || msg.includes('schema cache')))
+  );
+}
+
+async function readFallback(): Promise<TargetedWinnerRule[]> {
+  try {
+    const { data } = await supabase.from('settings').select('value').eq('key', FALLBACK_KEY).maybeSingle();
+    if (!data?.value) return [];
+    const parsed = JSON.parse(data.value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeFallback(rules: TargetedWinnerRule[]): Promise<void> {
+  await supabase.from('settings').upsert({
+    key: FALLBACK_KEY,
+    value: JSON.stringify(rules),
+    updated_at: new Date().toISOString(),
+  });
+}
+
+function computeEffectiveStatus(rule: TargetedWinnerRule, nowMs: number = Date.now()): TargetedWinnerStatus {
+  if (rule.status === 'cancelled') return 'cancelled';
+  if (Number(rule.wins_achieved || 0) >= Number(rule.target_wins || 1)) return 'completed';
+  if (rule.status === 'completed') return 'completed';
+  if (rule.expires_at && nowMs >= new Date(rule.expires_at).getTime()) return 'expired';
+  return 'active';
+}
+
+function normalizeRule(row: any): TargetedWinnerRule {
+  const targetWins = Math.max(1, Number(row.target_wins ?? 1));
+  const winsAchieved = Math.max(0, Number(row.wins_achieved ?? 0));
+  const base: TargetedWinnerRule = {
+    id: String(row.id),
+    telegram_id: String(row.telegram_id).trim(),
+    room_id: row.room_id ? String(row.room_id) : null,
+    stake: Number(row.stake || 5),
+    target_wins: targetWins,
+    wins_achieved: winsAchieved,
+    duration_hours: Number(row.duration_hours ?? 24),
+    gap_games: Math.max(0, Number(row.gap_games ?? (targetWins > 1 ? 10 : 0))),
+    games_since_last_win: Math.max(0, Number(row.games_since_last_win ?? 0)),
+    total_games_observed: Math.max(0, Number(row.total_games_observed ?? 0)),
+    pattern_preference: (['random', 'outer_corners', 'inner_corners', 'line'].includes(row.pattern_preference)
+      ? row.pattern_preference
+      : 'random') as PatternPreference,
+    status: (row.status || 'active') as TargetedWinnerStatus,
+    expires_at: row.expires_at,
+    last_won_at: row.last_won_at || null,
+    last_won_game_id: row.last_won_game_id || null,
+    last_won_pattern: row.last_won_pattern || null,
+    completed_at: row.completed_at || null,
+    note: row.note || null,
+    created_by: row.created_by || null,
+    created_at: row.created_at || new Date().toISOString(),
+    updated_at: row.updated_at || undefined,
+  };
+  base.status = computeEffectiveStatus(base);
+  return base;
+}
+
+class TargetedWinnerService {
+  private activePlans = new Map<string, TargetWinPlan>();
+  private rulesCache: { loadedAt: number; rules: TargetedWinnerRule[] } | null = null;
+  private readonly CACHE_TTL_MS = 2000;
+
+  public invalidateCache() {
+    this.rulesCache = null;
+  }
+
+  public clearGamePlan(gameId: string) {
+    this.activePlans.delete(gameId);
+  }
+
+  public getGamePlan(gameId: string): TargetWinPlan | undefined {
+    return this.activePlans.get(gameId);
+  }
+
+  private async fetchRawRules(): Promise<{ rules: TargetedWinnerRule[]; usingFallback: boolean }> {
+    const { data, error } = await supabase
+      .from('targeted_winners')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      if (isMissingTableError(error)) {
+        const list = (await readFallback()).map(normalizeRule);
+        return { rules: list, usingFallback: true };
+      }
+      throw error;
+    }
+
+    const rules = (data || []).map(normalizeRule);
+    return { rules, usingFallback: false };
+  }
+
+  private async loadActiveRulesCached(): Promise<TargetedWinnerRule[]> {
+    const now = Date.now();
+    if (this.rulesCache && now - this.rulesCache.loadedAt < this.CACHE_TTL_MS) {
+      return this.rulesCache.rules
+        .map((r) => ({ ...r, status: computeEffectiveStatus(r, now) }))
+        .filter((r) => r.status === 'active');
+    }
+
+    const { rules, usingFallback } = await this.fetchRawRules();
+    const expiredIds: string[] = [];
+    for (const r of rules) {
+      if (r.status === 'expired') {
+        // Persist newly expired rows lazily if DB still thought they were active
+        expiredIds.push(r.id);
+      }
+    }
+
+    if (usingFallback && expiredIds.length > 0) {
+      await writeFallback(rules);
+    } else if (!usingFallback && expiredIds.length > 0) {
+      await supabase
+        .from('targeted_winners')
+        .update({ status: 'expired', updated_at: new Date().toISOString() })
+        .in('id', expiredIds)
+        .eq('status', 'active');
+    }
+
+    this.rulesCache = { loadedAt: now, rules };
+    return rules.filter((r) => r.status === 'active');
+  }
+
+  public async listRulesAdmin(statusFilter?: string) {
+    const { rules: rawRules, usingFallback } = await this.fetchRawRules();
+    const now = Date.now();
+    let changed = false;
+
+    const rules = rawRules.map((r) => {
+      const eff = computeEffectiveStatus(r, now);
+      if (eff !== r.status) changed = true;
+      return { ...r, status: eff };
+    });
+
+    if (changed) {
+      if (usingFallback) {
+        await writeFallback(rules);
+      } else {
+        const expiredIds = rules.filter((r) => r.status === 'expired').map((r) => r.id);
+        if (expiredIds.length > 0) {
+          await supabase
+            .from('targeted_winners')
+            .update({ status: 'expired', updated_at: new Date().toISOString() })
+            .in('id', expiredIds)
+            .eq('status', 'active');
+        }
+      }
+    }
+
+    this.rulesCache = { loadedAt: now, rules };
+
+    // Enrich with user details and room names
+    const uniqueTids = Array.from(new Set(rules.map((r) => r.telegram_id).filter(Boolean)));
+    const uniqueRooms = Array.from(new Set(rules.map((r) => r.room_id).filter(Boolean))) as string[];
+
+    const userMap = new Map<string, any>();
+    if (uniqueTids.length > 0) {
+      const { data: users } = await supabase
+        .from('users')
+        .select('telegram_id, first_name, username, main_balance, bonus_balance')
+        .in('telegram_id', uniqueTids);
+      for (const u of users || []) userMap.set(String(u.telegram_id), u);
+    }
+
+    const roomMap = new Map<string, string>();
+    if (uniqueRooms.length > 0) {
+      const { data: rooms } = await supabase.from('rooms').select('id, room_name').in('id', uniqueRooms);
+      for (const rm of rooms || []) roomMap.set(String(rm.id), rm.room_name);
+    }
+
+    const enriched: TargetedWinnerRule[] = rules.map((r) => ({
+      ...r,
+      user: userMap.get(r.telegram_id) || undefined,
+      room_name: r.room_id ? roomMap.get(r.room_id) || 'Room' : 'All Rooms',
+    }));
+
+    const filtered =
+      statusFilter && statusFilter !== 'all' ? enriched.filter((r) => r.status === statusFilter) : enriched;
+
+    const stats = {
+      totalRules: enriched.length,
+      activeCount: enriched.filter((r) => r.status === 'active').length,
+      completedCount: enriched.filter((r) => r.status === 'completed').length,
+      expiredCount: enriched.filter((r) => r.status === 'expired').length,
+      totalWinsTarget: enriched.reduce((s, r) => s + r.target_wins, 0),
+      totalWinsDelivered: enriched.reduce((s, r) => s + r.wins_achieved, 0),
+      inCooldownCount: enriched.filter(
+        (r) => r.status === 'active' && r.wins_achieved > 0 && r.games_since_last_win < r.gap_games
+      ).length,
+    };
+
+    return { rules: filtered, stats };
+  }
+
+  public async createRule(input: {
+    telegram_id: string;
+    room_id?: string | null;
+    stake: number;
+    target_wins?: number;
+    duration_hours?: number;
+    gap_games?: number;
+    pattern_preference?: PatternPreference;
+    note?: string | null;
+    created_by?: string | null;
+  }): Promise<TargetedWinnerRule> {
+    return withStoreLock(async () => {
+      const cleanTid = String(input.telegram_id || '').trim();
+      if (!cleanTid) throw new Error('Telegram ID is required');
+
+      const stake = Math.floor(Number(input.stake));
+      if (!Number.isFinite(stake) || stake <= 0) throw new Error('Valid stake amount is required');
+
+      const targetWins = Math.max(1, Math.floor(Number(input.target_wins ?? 1)));
+      const durationHours = Math.max(0.25, Number(input.duration_hours ?? 24));
+      const gapGames = Math.max(
+        0,
+        Math.floor(Number(input.gap_games !== undefined ? input.gap_games : targetWins > 1 ? 10 : 0))
+      );
+      const patternPref: PatternPreference = (
+        ['random', 'outer_corners', 'inner_corners', 'line'].includes(String(input.pattern_preference || ''))
+          ? input.pattern_preference
+          : 'random'
+      ) as PatternPreference;
+      const roomId = input.room_id ? String(input.room_id).trim() : null;
+
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + durationHours * 3600 * 1000).toISOString();
+
+      const payload = {
+        telegram_id: cleanTid,
+        room_id: roomId || null,
+        stake,
+        target_wins: targetWins,
+        wins_achieved: 0,
+        duration_hours: durationHours,
+        gap_games: gapGames,
+        games_since_last_win: 0,
+        total_games_observed: 0,
+        pattern_preference: patternPref,
+        status: 'active' as TargetedWinnerStatus,
+        expires_at: expiresAt,
+        note: input.note ? String(input.note).trim() : null,
+        created_by: input.created_by || null,
+        created_at: now.toISOString(),
+        updated_at: now.toISOString(),
+      };
+
+      let saved: TargetedWinnerRule;
+      const { data, error } = await supabase.from('targeted_winners').insert(payload).select('*').single();
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          const existing = await readFallback();
+          saved = normalizeRule({ id: crypto.randomUUID(), ...payload });
+          existing.unshift(saved);
+          await writeFallback(existing);
+        } else {
+          throw error;
+        }
+      } else {
+        saved = normalizeRule(data);
+      }
+
+      this.invalidateCache();
+      return saved;
+    });
+  }
+
+  public async cancelRule(id: string): Promise<TargetedWinnerRule | null> {
+    return withStoreLock(async () => {
+      const nowIso = new Date().toISOString();
+      let updated: TargetedWinnerRule | null = null;
+
+      const { data, error } = await supabase
+        .from('targeted_winners')
+        .update({ status: 'cancelled', updated_at: nowIso })
+        .eq('id', id)
+        .select('*')
+        .maybeSingle();
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          const existing = await readFallback();
+          const idx = existing.findIndex((r) => r.id === id);
+          if (idx >= 0) {
+            existing[idx] = { ...existing[idx], status: 'cancelled', updated_at: nowIso };
+            await writeFallback(existing);
+            updated = normalizeRule(existing[idx]);
+          }
+        } else {
+          throw error;
+        }
+      } else if (data) {
+        updated = normalizeRule(data);
+      }
+
+      // Clear any running plan in memory associated with this rule
+      for (const [gid, plan] of this.activePlans.entries()) {
+        if (plan.ruleId === id) this.activePlans.delete(gid);
+      }
+      this.invalidateCache();
+      return updated;
+    });
+  }
+
+  public async deleteRule(id: string): Promise<boolean> {
+    return withStoreLock(async () => {
+      const { error } = await supabase.from('targeted_winners').delete().eq('id', id);
+      if (error) {
+        if (isMissingTableError(error)) {
+          const existing = await readFallback();
+          const filtered = existing.filter((r) => r.id !== id);
+          await writeFallback(filtered);
+        } else {
+          throw error;
+        }
+      }
+      for (const [gid, plan] of this.activePlans.entries()) {
+        if (plan.ruleId === id) this.activePlans.delete(gid);
+      }
+      this.invalidateCache();
+      return true;
+    });
+  }
+
+  /**
+   * Called by BingoEngine when a game finishes (any outcome: winner, split, rematch, 75 balls, manual claim).
+   * - If a targeted user won this game in a matching rule: increments wins_achieved and resets cooldown counter.
+   * - If another player won (or no winner): increments games_since_last_win for multi-win rules in cooldown.
+   */
+  public async recordGameFinished(
+    gameId: string,
+    roomId: string | null | undefined,
+    stake: number,
+    winnerTelegramIds: string[],
+    winnerPatternLabel?: string | null
+  ): Promise<void> {
+    const activePlan = this.activePlans.get(gameId);
+    this.activePlans.delete(gameId);
+
+    await withStoreLock(async () => {
+      try {
+        const { rules, usingFallback } = await this.fetchRawRules();
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const winnerSet = new Set((winnerTelegramIds || []).map((t) => String(t)));
+        const safeStake = Number(stake);
+
+        let fallbackDirty = false;
+        const dbUpdates: Promise<any>[] = [];
+
+        for (let i = 0; i < rules.length; i++) {
+          const rule = rules[i];
+          const effStatus = computeEffectiveStatus(rule, nowMs);
+
+          if (effStatus !== rule.status) {
+            rule.status = effStatus;
+            rule.updated_at = nowIso;
+            fallbackDirty = true;
+            if (!usingFallback) {
+              dbUpdates.push(
+                Promise.resolve(
+                  supabase
+                    .from('targeted_winners')
+                    .update({ status: effStatus, updated_at: nowIso })
+                    .eq('id', rule.id)
+                )
+              );
+            }
+          }
+
+          if (rule.status !== 'active') continue;
+          if (Number(rule.stake) !== safeStake) continue;
+          if (rule.room_id && roomId && String(rule.room_id) !== String(roomId)) continue;
+
+          const rulePatch: Partial<TargetedWinnerRule> = {
+            total_games_observed: rule.total_games_observed + 1,
+            updated_at: nowIso,
+          };
+
+          if (winnerSet.has(String(rule.telegram_id))) {
+            const nextWins = rule.wins_achieved + 1;
+            rulePatch.wins_achieved = nextWins;
+            rulePatch.games_since_last_win = 0;
+            rulePatch.last_won_at = nowIso;
+            rulePatch.last_won_game_id = gameId;
+            if (activePlan && activePlan.ruleId === rule.id) {
+              rulePatch.last_won_pattern = activePlan.patternLabel;
+            } else if (winnerPatternLabel) {
+              rulePatch.last_won_pattern = winnerPatternLabel;
+            }
+            if (nextWins >= rule.target_wins) {
+              rulePatch.status = 'completed';
+              rulePatch.completed_at = nowIso;
+            }
+            console.log(
+              `🎯 [TargetedWinner] User ${rule.telegram_id} won Stake ${safeStake} ETB (${nextWins}/${rule.target_wins}) | Rule ${rule.id.slice(0, 8)}`
+            );
+          } else if (rule.wins_achieved > 0) {
+            rulePatch.games_since_last_win = rule.games_since_last_win + 1;
+          }
+
+          Object.assign(rule, rulePatch);
+          fallbackDirty = true;
+
+          if (!usingFallback) {
+            dbUpdates.push(
+              Promise.resolve(supabase.from('targeted_winners').update(rulePatch).eq('id', rule.id))
+            );
+          }
+        }
+
+        if (usingFallback && fallbackDirty) {
+          await writeFallback(rules);
+        } else if (dbUpdates.length > 0) {
+          await Promise.allSettled(dbUpdates);
+        }
+
+        this.invalidateCache();
+      } catch (err) {
+        console.error('[TargetedWinnerService] Error recording finished game:', err);
+      }
+    });
+  }
+
+  /**
+   * Initialize or retrieve a TargetWinPlan for a calling game if an eligible rule matches a real player in this game.
+   * Chooses a realistic Bingo pattern (4 Corners, Middle/2nd Corners, or 1 Line Row/Col/Diag) and caches the plan.
+   */
+  public async getOrInitPlanForCallingGame(
+    game: { id: string; room_id?: string | null; stake: number },
+    players: GamePlayerLite[],
+    alreadyCalledCount: number
+  ): Promise<TargetWinPlan | null> {
+    const existing = this.activePlans.get(game.id);
+    if (existing) return existing;
+
+    // Only initialize a fresh plan right when the calling phase begins (before any ball has been drawn)
+    if (alreadyCalledCount > 0) return null;
+    if (!players || players.length === 0) return null;
+
+    const activeRules = await this.loadActiveRulesCached();
+    if (activeRules.length === 0) return null;
+
+    const gameStake = Number(game.stake);
+    const realPlayers = players.filter((p) => !p.is_system);
+    if (realPlayers.length === 0) return null;
+
+    const realTids = new Set(realPlayers.map((p) => String(p.telegram_id)));
+
+    // Find eligible rules sorted: room-specific first, then earliest expiry / oldest created
+    const candidates = activeRules
+      .filter((r) => {
+        if (Number(r.stake) !== gameStake) return false;
+        if (r.room_id && game.room_id && String(r.room_id) !== String(game.room_id)) return false;
+        if (r.wins_achieved >= r.target_wins) return false;
+        // First win triggers on first entered game; subsequent wins wait until gap_games have finished
+        if (r.wins_achieved > 0 && r.games_since_last_win < r.gap_games) return false;
+        return realTids.has(String(r.telegram_id));
+      })
+      .sort((a, b) => {
+        const roomMatchA = a.room_id && a.room_id === game.room_id ? 0 : 1;
+        const roomMatchB = b.room_id && b.room_id === game.room_id ? 0 : 1;
+        if (roomMatchA !== roomMatchB) return roomMatchA - roomMatchB;
+        return new Date(a.expires_at).getTime() - new Date(b.expires_at).getTime();
+      });
+
+    if (candidates.length === 0) return null;
+
+    const rule = candidates[0];
+    const targetCartelas = realPlayers.filter((p) => String(p.telegram_id) === String(rule.telegram_id));
+    if (targetCartelas.length === 0) return null;
+
+    const opponents = players.filter((p) => String(p.telegram_id) !== String(rule.telegram_id));
+    const plan = buildTargetWinPlan(game.id, rule, targetCartelas, opponents);
+    if (plan) {
+      this.activePlans.set(game.id, plan);
+      console.log(
+        `🎯 [TargetedWinner] Activated for Game #${game.id.slice(0, 8)} | User ${rule.telegram_id} Cartela #${plan.cartelaNumber} | Pattern: ${plan.patternLabel} [${plan.targetNumbers.join(', ')}] | Target Calls: ~${plan.targetTotalCalls}`
+      );
+    }
+    return plan;
+  }
+}
+
+/**
+ * Pure helper: selects a realistic pattern across the target user's cartela(s)
+ * preferring low opponent overlap while maintaining true random variety across
+ * 4 Corners, Middle/2nd Corners, and 1 Line (Rows/Cols/Diagonals).
+ */
+export function buildTargetWinPlan(
+  gameId: string,
+  rule: Pick<TargetedWinnerRule, 'id' | 'telegram_id' | 'pattern_preference'>,
+  targetCartelas: GamePlayerLite[],
+  opponents: GamePlayerLite[]
+): TargetWinPlan | null {
+  if (!targetCartelas || targetCartelas.length === 0) return null;
+
+  // Build opponent fast-frequency map (how often each ball appears in 4-cell or 5-cell patterns of opponents)
+  const opponentBallWeight = new Array<number>(76).fill(0);
+  for (const opp of opponents) {
+    const sets = extractAllPatternNumberSets(opp.card_matrix);
+    const seenOnCard = new Set<number>();
+    for (const s of sets) {
+      const weight = s.nums.length <= 4 ? 2 : 1;
+      for (const n of s.nums) {
+        if (!seenOnCard.has(n)) {
+          seenOnCard.add(n);
+          opponentBallWeight[n] += weight;
+        } else {
+          opponentBallWeight[n] += 0.35;
+        }
+      }
+    }
+  }
+
+  // Decide which pattern family to use for this game
+  const pref = rule.pattern_preference || 'random';
+  const families: ('outer_corners' | 'inner_corners' | 'line')[] =
+    pref === 'outer_corners'
+      ? ['outer_corners']
+      : pref === 'inner_corners'
+      ? ['inner_corners']
+      : pref === 'line'
+      ? ['line']
+      : ['outer_corners', 'inner_corners', 'line'];
+
+  const chosenFamily = families[Math.floor(Math.random() * families.length)];
+
+  const allScoredOptions: {
+    cartelaNumber: number;
+    type: ConcretePatternType;
+    family: 'outer_corners' | 'inner_corners' | 'line';
+    label: string;
+    nums: number[];
+    overlapScore: number;
+    allSets: number[][];
+  }[] = [];
+
+  for (const card of targetCartelas) {
+    const sets = extractAllPatternNumberSets(card.card_matrix);
+    const allNumsOnly = sets.map((s) => s.nums);
+    for (const s of sets) {
+      const overlapScore = s.nums.reduce((acc, n) => acc + opponentBallWeight[n], 0);
+      allScoredOptions.push({
+        cartelaNumber: card.cartela_number,
+        type: s.type,
+        family: s.family,
+        label: s.label,
+        nums: s.nums,
+        overlapScore,
+        allSets: allNumsOnly,
+      });
+    }
+  }
+
+  if (allScoredOptions.length === 0) return null;
+
+  let pool = allScoredOptions.filter((o) => o.family === chosenFamily);
+  if (pool.length === 0) pool = allScoredOptions;
+
+  pool.sort((a, b) => a.overlapScore - b.overlapScore);
+  // Pick randomly among the safest top options in that chosen family so 1-line varies rows/cols/diags naturally
+  const topSliceCount = chosenFamily === 'line' ? Math.min(4, pool.length) : Math.min(targetCartelas.length, pool.length);
+  const chosen = pool[Math.floor(Math.random() * Math.max(1, topSliceCount))];
+
+  // Adaptive natural game length based on crowd size: keeps calls natural without risking huge tie clusters
+  const oppCount = opponents.length;
+  let minCalls = 9;
+  let maxCalls = 15;
+  if (oppCount >= 120) {
+    minCalls = 8;
+    maxCalls = 12;
+  } else if (oppCount >= 40) {
+    minCalls = 9;
+    maxCalls = 13;
+  } else if (oppCount <= 6) {
+    minCalls = 10;
+    maxCalls = 17;
+  }
+  const targetTotalCalls = minCalls + Math.floor(Math.random() * (maxCalls - minCalls + 1));
+
+  // Combine all pattern number sets across all of this target user's cartelas for unplanned-win guard
+  const allTargetPatternSets: number[][] = [];
+  for (const card of targetCartelas) {
+    for (const s of extractAllPatternNumberSets(card.card_matrix)) {
+      allTargetPatternSets.push(s.nums);
+    }
+  }
+
+  return {
+    gameId,
+    ruleId: rule.id,
+    telegramId: String(rule.telegram_id),
+    cartelaNumber: chosen.cartelaNumber,
+    patternType: chosen.type,
+    patternLabel: chosen.label,
+    targetNumbers: [...chosen.nums],
+    targetTotalCalls: Math.max(chosen.nums.length + 2, targetTotalCalls),
+    allTargetPatternSets,
+  };
+}
+
+/**
+ * Pure ball-selection helper when a TargetWinPlan is active on a game.
+ * Picks a valid ball in 1..75 for ALL players in the game such that:
+ * 1) Opponents do NOT complete Bingo before or at the same time as the target user (dangerCount === 0).
+ * 2) The target user's randomly selected winning pattern (4 corners / middle corner / 1 line)
+ *    completes cleanly & organically around targetTotalCalls.
+ */
+export function selectTargetedNextNumber(
+  plan: TargetWinPlan,
+  called: number[],
+  players: GamePlayerLite[],
+  options?: { earlyCall8Enabled?: boolean }
+): number {
+  const calledSet = new Set(called.map(Number));
+  const uncalled: number[] = [];
+  for (let i = 1; i <= 75; i++) {
+    if (!calledSet.has(i)) uncalled.push(i);
+  }
+  if (uncalled.length === 0) return 1;
+
+  const opponents = players.filter((p) => String(p.telegram_id) !== String(plan.telegramId));
+  const remPattern = plan.targetNumbers.filter((n) => !calledSet.has(n));
+
+  // Evaluate opponent threat counts across all 1..75 uncalled balls:
+  // - dangerCount[b]: number of distinct opponents who hit Bingo immediately if ball `b` is called
+  // - nearDangerCount[b]: number of opponent pattern progressions putting an opponent 1 ball away from Bingo
+  const dangerCount = new Int32Array(76);
+  const nearDangerCount = new Int32Array(76);
+  const winBallBlockerCount = new Int32Array(76);
+  const winBallTarget = remPattern.length === 1 ? remPattern[0] : -1;
+
+  for (const opp of opponents) {
+    const sets = extractAllPatternNumberSets(opp.card_matrix);
+    const immediateOnCard = new Set<number>();
+    const nearOnCard = new Set<number>();
+
+    for (const s of sets) {
+      let missing1 = -1;
+      let missing2 = -1;
+      let missingCount = 0;
+
+      for (const n of s.nums) {
+        if (!calledSet.has(n)) {
+          missingCount++;
+          if (missingCount === 1) missing1 = n;
+          else if (missingCount === 2) missing2 = n;
+          else break;
+        }
+      }
+
+      if (missingCount === 1 && missing1 > 0) {
+        immediateOnCard.add(missing1);
+      } else if (missingCount === 2 && missing1 > 0 && missing2 > 0) {
+        nearOnCard.add(missing1);
+        nearOnCard.add(missing2);
+        // If one of these 2 numbers is our final winning ball `winBallTarget`, calling the OTHER puts this opponent 1 call away from tying us!
+        if (winBallTarget > 0) {
+          if (missing1 === winBallTarget) winBallBlockerCount[missing2]++;
+          else if (missing2 === winBallTarget) winBallBlockerCount[missing1]++;
+        }
+      }
+    }
+
+    for (const b of immediateOnCard) dangerCount[b]++;
+    for (const b of nearOnCard) nearDangerCount[b]++;
+  }
+
+  // Track which uncalled balls would immediately complete ANY pattern on the target user's card(s)
+  const targetUnplannedWinBalls = new Set<number>();
+  for (const pNums of plan.allTargetPatternSets) {
+    const rem = pNums.filter((n) => !calledSet.has(n));
+    if (rem.length === 1 && !remPattern.includes(rem[0])) {
+      targetUnplannedWinBalls.add(rem[0]);
+    }
+  }
+
+  const pickBestFromList = (list: number[], addJitter = true): number => {
+    const scored = list.map((b) => ({
+      b,
+      danger: dangerCount[b],
+      blocker: winBallBlockerCount[b],
+      near: nearDangerCount[b],
+      jitter: addJitter ? Math.random() : 0,
+    }));
+    scored.sort((a, b) => {
+      if (a.danger !== b.danger) return a.danger - b.danger;
+      if (a.blocker !== b.blocker) return a.blocker - b.blocker;
+      if (a.near !== b.near) return a.near - b.near;
+      return a.jitter - b.jitter;
+    });
+    return scored[0].b;
+  };
+
+  // Safe filler balls: NOT completing the target pattern prematurely and NOT causing any opponent to win
+  const safeFillers = uncalled.filter(
+    (b) => !remPattern.includes(b) && !targetUnplannedWinBalls.has(b) && dangerCount[b] === 0
+  );
+
+  // Case A: Chosen pattern already complete (e.g. target user is in Manual Mode waiting to tap BINGO)
+  // Keep opponents from hitting Bingo while user clicks!
+  if (remPattern.length === 0) {
+    const nonOpponentWin = uncalled.filter((b) => dangerCount[b] === 0);
+    return pickBestFromList(nonOpponentWin.length > 0 ? nonOpponentWin : uncalled);
+  }
+
+  const earlyFloor = options?.earlyCall8Enabled ? 9 : 8;
+  const effectiveTargetCalls = Math.max(plan.targetTotalCalls, earlyFloor);
+
+  // Case B: Down to the final 1 ball to complete the target pattern!
+  if (remPattern.length === 1) {
+    const winBall = remPattern[0];
+    const dangerBallsCount = uncalled.reduce((acc, b) => acc + (dangerCount[b] > 0 ? 1 : 0), 0);
+    const cleanFillers = safeFillers.filter((f) => winBallBlockerCount[f] === 0 && nearDangerCount[f] <= 2);
+
+    // Only pace with safe fillers while zero opponents are 1-away from tying and winBall stays clean
+    const shouldHoldForPacing =
+      called.length + 1 < effectiveTargetCalls &&
+      dangerCount[winBall] === 0 &&
+      dangerBallsCount === 0 &&
+      cleanFillers.length > 0;
+
+    if (shouldHoldForPacing) {
+      return pickBestFromList(cleanFillers);
+    }
+
+    // Deliver the winning call!
+    if (dangerCount[winBall] === 0) {
+      return winBall;
+    }
+
+    // Rare case: `winBall` now overlaps with an opponent who also sits 1 away.
+    // Check if target user already has another pattern on any of their cartelas that wins 100% SOLO!
+    const soloAltWins = Array.from(targetUnplannedWinBalls).filter((b) => dangerCount[b] === 0);
+    if (soloAltWins.length > 0) {
+      return pickBestFromList(soloAltWins, false);
+    }
+
+    // Otherwise compare winBall vs any other 1-away target win ball for lowest opponent collision
+    const allTarget1Away = Array.from(new Set([winBall, ...Array.from(targetUnplannedWinBalls)]));
+    return pickBestFromList(allTarget1Away, false);
+  }
+
+  // Case C: 2+ balls remain in the chosen target pattern.
+  // Advance pattern balls early (before opponents reach 3/4) while mixing harmless fillers gently.
+  const safePatternBalls = remPattern.filter((b) => dangerCount[b] === 0);
+  const dangerBallsCount = uncalled.reduce((acc, b) => acc + (dangerCount[b] > 0 ? 1 : 0), 0);
+  const callsRemainingToTarget = Math.max(1, effectiveTargetCalls - called.length);
+
+  if (safePatternBalls.length > 0) {
+    // Advance pattern aggressively if opponents are getting close or we need the turns for targetCalls
+    if (
+      dangerBallsCount > 0 ||
+      safeFillers.length === 0 ||
+      remPattern.length >= callsRemainingToTarget - 1 ||
+      called.length >= 4
+    ) {
+      return pickBestFromList(safePatternBalls);
+    }
+    // Early calls (0..3): mix ~65% pattern progress and ~35% zero-threat filler balls
+    if (Math.random() < 0.65) {
+      return pickBestFromList(safePatternBalls);
+    }
+    return pickBestFromList(safeFillers);
+  }
+
+  // If all remaining pattern balls happen to collide with an opponent win right now, buy a safe turn if possible
+  if (safeFillers.length > 0) {
+    return pickBestFromList(safeFillers);
+  }
+  return pickBestFromList(remPattern);
+}
+
+export const targetedWinnerService = new TargetedWinnerService();

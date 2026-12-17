@@ -154,6 +154,10 @@ const getWinningPatternTitle = (matrix: number[][], called: number[]): string =>
   if (isInnerCorners && !isRow && !isCol && !isDiag) return '\ud83c\udfaf 2ND CORNER BINGO!';
   if (isOuterCorners && !isRow && !isCol && !isDiag) return '\ud83c\udfaf 4 CORNERS BINGO!';
   if (isInnerCorners || isOuterCorners) return '\ud83c\udfaf CORNER BINGO!';
+  if (isRow && !isCol && !isDiag) return '\ud83c\udfaf 1 LINE (ROW) BINGO!';
+  if (isCol && !isRow && !isDiag) return '\ud83c\udfaf 1 LINE (COL) BINGO!';
+  if (isDiag && !isRow && !isCol) return '\ud83c\udfaf DIAGONAL BINGO!';
+  if (isRow || isCol || isDiag) return '\ud83c\udfaf 1 LINE BINGO!';
   return 'BINGO!';
 };
 

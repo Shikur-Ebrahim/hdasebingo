@@ -24,6 +24,7 @@ import systemPlayersRouter from './routes/systemPlayers';
 import inviterRouter from './routes/inviter';
 import socialMediaRouter from './routes/socialMedia';
 import bonusRouter from './routes/bonus';
+import adminTargetedWinnersRouter from './routes/adminTargetedWinners';
 import { systemPlayerService } from './services/systemPlayerService';
 import { supabase } from './services/supabase';
 
@@ -119,6 +120,7 @@ app.use('/api/system-proofs', channelProofsRouter);
 app.use('/api/inviter', inviterRouter);
 app.use('/api/admin/social-media', socialMediaRouter);
 app.use('/api/bonus', bonusRouter);
+app.use('/api/admin/targeted-winners', adminTargetedWinnersRouter);
 
 app.listen(PORT, () => {
   console.log(`🚀 API running on port ${PORT}`);

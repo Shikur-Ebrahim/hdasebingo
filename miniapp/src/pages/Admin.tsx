@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useGameStore } from '../store/gameStore';
-import { Users, UserCog, ArrowDownToLine, ArrowUpFromLine, Landmark, CreditCard, Gamepad2, Settings2, Radio, Building2, Video, Megaphone, BadgeDollarSign, Percent, ShieldCheck, QrCode, Sparkles, Coins, Bot, Flame, Gift, Share2, LogOut } from 'lucide-react';
+import { Users, UserCog, ArrowDownToLine, ArrowUpFromLine, Landmark, CreditCard, Gamepad2, Settings2, Radio, Building2, Video, Megaphone, BadgeDollarSign, Percent, ShieldCheck, QrCode, Sparkles, Coins, Bot, Flame, Gift, Share2, LogOut, Target } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
@@ -97,6 +97,7 @@ export default function Admin() {
     // ── TOP PRIORITY BUTTONS ─────────────────────────────────────────────────
     { id: 'hdase_bingo', title: 'HDASE BINGO Room', icon: Flame, color: 'text-amber-500', bg: 'bg-amber-100', show: isAdmin },
     { id: 'bonus_drops', title: 'Bonus Drops', icon: Gift, color: 'text-orange-600', bg: 'bg-orange-100', show: isAdmin },
+    { id: 'targeted_winners', title: 'Targeted Winners', icon: Target, color: 'text-amber-600', bg: 'bg-amber-100', show: isAdmin },
     { id: 'loyalty_rewards', title: 'Loyalty Rewards', icon: Gift, color: 'text-pink-600', bg: 'bg-pink-100', show: isAdmin },
     { id: 'channel_proofs', title: 'Channel Proofs', icon: Sparkles, color: 'text-emerald-600', bg: 'bg-emerald-100', show: isAdmin },
     { id: 'broadcast', title: 'Broadcast', icon: Radio, color: 'text-pink-600', bg: 'bg-pink-100', show: isAdmin },
@@ -310,6 +311,7 @@ export default function Admin() {
             hdase_bingo: '/admin/hdase-bingo',
             loyalty_rewards: '/admin/loyalty-rewards',
             bonus_drops: '/admin/bonus',
+            targeted_winners: '/admin/targeted-winners',
             social_media: '/admin/social-media',
           };
           if (routeMap[mod.id]) {

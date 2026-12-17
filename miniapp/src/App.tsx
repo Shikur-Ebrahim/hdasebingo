@@ -195,6 +195,7 @@ import AdminPromoters from './pages/AdminPromoters';
 import AdminSupportVideos from './pages/AdminSupportVideos';
 import AdminSocialMedia from './pages/AdminSocialMedia';
 import AdminBonus from './pages/AdminBonus';
+import AdminTargetedWinners from './pages/AdminTargetedWinners';
 import Bonus from './pages/Bonus';
 import SupportVideos from './pages/SupportVideos';
 import Agent from './pages/Agent';
@@ -659,6 +660,7 @@ function App() {
           <Route path="/admin/hdase-bingo" element={<AdminHdaseBingo />} />
           <Route path="/admin/loyalty-rewards" element={<AdminLoyaltyRewards />} />
           <Route path="/admin/bonus" element={<AdminBonus />} />
+          <Route path="/admin/targeted-winners" element={<AdminTargetedWinners />} />
           <Route path="/admin/social-media" element={<AdminSocialMedia />} />
           <Route path="/help-videos" element={<SupportVideos />} />
           <Route path="/worker" element={<Worker />} />
