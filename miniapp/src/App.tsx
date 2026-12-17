@@ -192,6 +192,7 @@ import AdminWorkers from './pages/AdminWorkers';
 import AdminBroadcast from './pages/AdminBroadcast';
 import AdminAgents from './pages/AdminAgents';
 import AdminPromoters from './pages/AdminPromoters';
+import AdminInviters from './pages/AdminInviters';
 import AdminSupportVideos from './pages/AdminSupportVideos';
 import AdminSocialMedia from './pages/AdminSocialMedia';
 import AdminBonus from './pages/AdminBonus';
@@ -651,6 +652,7 @@ function App() {
           <Route path="/admin/broadcast" element={<AdminBroadcast />} />
           <Route path="/admin/agents" element={<AdminAgents />} />
           <Route path="/admin/promoters" element={<AdminPromoters />} />
+          <Route path="/admin/inviters" element={<AdminInviters />} />
           <Route path="/admin/support-videos" element={<AdminSupportVideos />} />
           <Route path="/admin/hdase-qr" element={<AdminHdaseQr />} />
           <Route path="/admin/channel-proofs" element={<AdminChannelProofs />} />

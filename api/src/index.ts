@@ -25,6 +25,7 @@ import inviterRouter from './routes/inviter';
 import socialMediaRouter from './routes/socialMedia';
 import bonusRouter from './routes/bonus';
 import adminTargetedWinnersRouter from './routes/adminTargetedWinners';
+import adminInvitersRouter from './routes/adminInviters';
 import { systemPlayerService } from './services/systemPlayerService';
 import { startBonusDropBotScheduler } from './services/bonusDropService';
 import { supabase } from './services/supabase';
@@ -122,6 +123,7 @@ app.use('/api/inviter', inviterRouter);
 app.use('/api/admin/social-media', socialMediaRouter);
 app.use('/api/bonus', bonusRouter);
 app.use('/api/admin/targeted-winners', adminTargetedWinnersRouter);
+app.use('/api/admin/inviters', adminInvitersRouter);
 
 app.listen(PORT, () => {
   console.log(`🚀 API running on port ${PORT}`);

@@ -335,3 +335,234 @@ export async function recordInviterWagersForFinishedGame(
     })
   );
 }
+
+/**
+ * Resolve cutoff ISO timestamp in EAT (UTC+3) for Admin Inviters time filtering.
+ */
+export function resolvePeriodCutoffIso(period?: string): string | null {
+  if (!period || period === 'all') return null;
+  const nowMs = Date.now();
+  const eatOffsetMs = 3 * 60 * 60 * 1000;
+  const eatNow = new Date(nowMs + eatOffsetMs);
+  eatNow.setUTCHours(0, 0, 0, 0);
+  const startOfTodayUtcMs = eatNow.getTime() - eatOffsetMs;
+
+  if (period === 'today') return new Date(startOfTodayUtcMs).toISOString();
+  if (period === '7d') return new Date(startOfTodayUtcMs - 6 * 86400000).toISOString();
+  if (period === '30d') return new Date(startOfTodayUtcMs - 29 * 86400000).toISOString();
+  return null;
+}
+
+/**
+ * Fetch an inviter's full analytics (invited players, deposits, 85%-playthrough commissions, recent withdrawals).
+ * Reused by both `/api/inviter/dashboard` and `/api/admin/inviters/:telegramId`.
+ */
+export async function buildInviterDetailsAnalytics(
+  inviter: any,
+  periodCutoffIso: string | null = null
+) {
+  const telegramId = String(inviter.telegram_id);
+  const commissionRate = Number((inviter as any).inviter_commission_rate ?? DEFAULT_INVITER_RATE_PCT);
+
+  // 1. Fetch all invited users
+  const { data: invitedUsersRaw } = await supabase
+    .from('users')
+    .select('id, telegram_id, first_name, username, created_at')
+    .or(`inviter_id.eq.${inviter.id},inviter_id.eq.${telegramId}`)
+    .order('created_at', { ascending: false });
+
+  const allInvitedUsers = invitedUsersRaw || [];
+  const invitedMap = new Map<string, any>();
+  for (const u of allInvitedUsers) {
+    invitedMap.set(u.telegram_id, u);
+  }
+
+  const invitedUsers = periodCutoffIso
+    ? allInvitedUsers.filter((u: any) => u.created_at >= periodCutoffIso)
+    : allInvitedUsers;
+
+  // 2. Fetch commission records
+  let commQuery = supabase
+    .from('inviter_commissions')
+    .select('*')
+    .or(`inviter_id.eq.${inviter.id},inviter_telegram_id.eq.${telegramId}`)
+    .order('created_at', { ascending: false })
+    .limit(1000);
+  if (periodCutoffIso) {
+    commQuery = commQuery.gte('created_at', periodCutoffIso);
+  }
+  const { data: commRows, error: commErr } = await commQuery;
+  const commissions: any[] = !commErr && commRows ? commRows : [];
+
+  // 3. Approved deposits across all invited users
+  const invitedTgIds = allInvitedUsers.map((u: any) => u.telegram_id).filter(Boolean);
+  const userDepositTotals: Record<string, { total_deposited: number; deposit_count: number }> = {};
+  if (invitedTgIds.length > 0) {
+    let depQuery = supabase
+      .from('deposits')
+      .select('telegram_id, amount, created_at')
+      .in('telegram_id', invitedTgIds)
+      .eq('status', 'approved');
+    if (periodCutoffIso) {
+      depQuery = depQuery.gte('created_at', periodCutoffIso);
+    }
+    const { data: depRows } = await depQuery;
+
+    for (const d of depRows || []) {
+      if (!userDepositTotals[d.telegram_id]) {
+        userDepositTotals[d.telegram_id] = { total_deposited: 0, deposit_count: 0 };
+      }
+      userDepositTotals[d.telegram_id].total_deposited += Number(d.amount || 0);
+      userDepositTotals[d.telegram_id].deposit_count += 1;
+    }
+  }
+
+  // 4. Recent withdrawals for this inviter
+  let withQuery = supabase
+    .from('withdrawals')
+    .select('id, amount, net_amount, fee_amount, status, account_name, account_number, created_at, withdrawal_methods(type)')
+    .eq('telegram_id', telegramId)
+    .order('created_at', { ascending: false })
+    .limit(50);
+  if (periodCutoffIso) {
+    withQuery = withQuery.gte('created_at', periodCutoffIso);
+  }
+  const { data: recentWithdrawals } = await withQuery;
+
+  // 5. Enrich commissions & aggregate stats
+  let totalTrackedDepositAmount = 0;
+  let totalReleasedCommission = 0;
+  let totalPendingCommission = 0;
+  let releasedCount = 0;
+  let pendingCount = 0;
+
+  const perUserCommStats: Record<
+    string,
+    {
+      unlocked_commission: number;
+      pending_commission: number;
+      total_wagered: number;
+      required_wager: number;
+      commission_deposits: number;
+    }
+  > = {};
+
+  const enrichedCommissions = commissions.map((c: any) => {
+    const depAmt = Number(c.deposit_amount || 0);
+    const commAmt = Number(c.commission_amount || 0);
+    const reqWager = Number(c.required_wager || 0);
+    const wagered = Number(c.wagered_amount || 0);
+    const tg = c.invited_telegram_id;
+    const uInfo = invitedMap.get(tg);
+
+    if (c.status !== 'cancelled') {
+      totalTrackedDepositAmount += depAmt;
+    }
+    if (c.status === 'released') {
+      totalReleasedCommission += commAmt;
+      releasedCount += 1;
+    } else if (c.status === 'pending') {
+      totalPendingCommission += commAmt;
+      pendingCount += 1;
+    }
+
+    if (!perUserCommStats[tg]) {
+      perUserCommStats[tg] = {
+        unlocked_commission: 0,
+        pending_commission: 0,
+        total_wagered: 0,
+        required_wager: 0,
+        commission_deposits: 0,
+      };
+    }
+    perUserCommStats[tg].commission_deposits += 1;
+    perUserCommStats[tg].total_wagered += wagered;
+    perUserCommStats[tg].required_wager += reqWager;
+    if (c.status === 'released') perUserCommStats[tg].unlocked_commission += commAmt;
+    if (c.status === 'pending') perUserCommStats[tg].pending_commission += commAmt;
+
+    const progressPct = reqWager > 0 ? Math.min(100, Math.round((wagered / reqWager) * 100)) : 100;
+
+    return {
+      id: c.id,
+      deposit_id: c.deposit_id,
+      invited_telegram_id: tg,
+      invited_first_name: uInfo?.first_name || `User ${tg}`,
+      invited_username: uInfo?.username || null,
+      deposit_amount: depAmt,
+      commission_rate: Number(c.commission_rate ?? commissionRate),
+      commission_amount: commAmt,
+      required_wager: reqWager,
+      wagered_amount: wagered,
+      progress_percent: progressPct,
+      remaining_wager: Math.max(0, Number((reqWager - wagered).toFixed(2))),
+      status: c.status,
+      created_at: c.created_at,
+      released_at: c.released_at,
+    };
+  });
+
+  const totalAllInviteeDeposits = Object.values(userDepositTotals).reduce(
+    (sum, s) => sum + s.total_deposited,
+    0
+  );
+
+  const enrichedInvitedUsers = invitedUsers.map((u: any) => {
+    const dStat = userDepositTotals[u.telegram_id] || { total_deposited: 0, deposit_count: 0 };
+    const cStat = perUserCommStats[u.telegram_id] || {
+      unlocked_commission: 0,
+      pending_commission: 0,
+      total_wagered: 0,
+      required_wager: 0,
+      commission_deposits: 0,
+    };
+
+    return {
+      id: u.id,
+      telegram_id: u.telegram_id,
+      first_name: u.first_name || 'Player',
+      username: u.username || null,
+      joined_at: u.created_at,
+      total_deposited: Number(dStat.total_deposited.toFixed(2)),
+      deposit_count: dStat.deposit_count,
+      unlocked_commission: Number(cStat.unlocked_commission.toFixed(2)),
+      pending_commission: Number(cStat.pending_commission.toFixed(2)),
+      total_wagered: Number(cStat.total_wagered.toFixed(2)),
+      required_wager: Number(cStat.required_wager.toFixed(2)),
+    };
+  });
+
+  const botUsername = process.env.BOT_USERNAME || process.env.VITE_BOT_USERNAME || 'hdasebingo_bot';
+
+  return {
+    inviter: {
+      id: inviter.id,
+      telegram_id: inviter.telegram_id,
+      first_name: inviter.first_name,
+      username: inviter.username,
+      main_balance: Number(inviter.main_balance || 0),
+      bonus_balance: Number(inviter.bonus_balance || 0),
+      commission_rate: commissionRate,
+      withdrawal_locked: Boolean((inviter as any).withdrawal_locked),
+      has_password: Boolean((inviter as any).password_hash),
+      created_at: inviter.created_at,
+      official_room_id: HDASE_OFFICIAL_ROOM_ID,
+      bot_invite_link: `https://t.me/${botUsername}?start=${inviter.telegram_id}`,
+    },
+    stats: {
+      total_invited: invitedUsers.length,
+      deposited_invited_count: invitedUsers.filter(
+        (u: any) => (userDepositTotals[u.telegram_id]?.deposit_count || 0) > 0
+      ).length,
+      total_invitee_deposits: Number(Math.max(totalAllInviteeDeposits, totalTrackedDepositAmount).toFixed(2)),
+      total_released_commission: Number(totalReleasedCommission.toFixed(2)),
+      total_pending_commission: Number(totalPendingCommission.toFixed(2)),
+      released_count: releasedCount,
+      pending_count: pendingCount,
+    },
+    commissions: enrichedCommissions,
+    invited_users: enrichedInvitedUsers,
+    recent_withdrawals: recentWithdrawals || [],
+  };
+}
+

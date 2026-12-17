@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useGameStore } from '../store/gameStore';
-import { Users, UserCog, ArrowDownToLine, ArrowUpFromLine, Landmark, CreditCard, Gamepad2, Settings2, Radio, Building2, Video, Megaphone, BadgeDollarSign, Percent, ShieldCheck, QrCode, Sparkles, Coins, Bot, Flame, Gift, Share2, LogOut, Target } from 'lucide-react';
+import { Users, UserCog, ArrowDownToLine, ArrowUpFromLine, Landmark, CreditCard, Gamepad2, Settings2, Radio, Building2, Video, Megaphone, BadgeDollarSign, Percent, ShieldCheck, QrCode, Sparkles, Coins, Bot, Flame, Gift, Share2, LogOut, Target, UserPlus } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
@@ -116,6 +116,7 @@ export default function Admin() {
     { id: 'workers', title: 'Workers', icon: UserCog, color: 'text-orange-600', bg: 'bg-orange-100', show: isAdmin },
     { id: 'agents', title: 'Agent Rooms', icon: Building2, color: 'text-sky-600', bg: 'bg-sky-100', show: isAdmin },
     { id: 'promoters', title: 'Promoters', icon: Megaphone, color: 'text-violet-600', bg: 'bg-violet-100', show: isAdmin },
+    { id: 'inviters', title: 'Inviters', icon: UserPlus, color: 'text-teal-600', bg: 'bg-teal-100', show: isAdmin },
     { id: 'bingo_games', title: 'Bingo Games', icon: Gamepad2, color: 'text-yellow-600', bg: 'bg-yellow-100', show: isAdmin || perms.games },
     { id: 'settings', title: 'Settings', icon: Settings2, color: 'text-slate-600', bg: 'bg-slate-100', show: isAdmin || perms.settings },
     { id: 'support_videos', title: 'Support Videos', icon: Video, color: 'text-violet-600', bg: 'bg-violet-100', show: isAdmin },
@@ -298,7 +299,8 @@ export default function Admin() {
             agents: '/admin/agents',
             agent_banks: '/admin/agent-banks',
             promoters: '/admin/promoters',
-              bingo_games: '/admin/bingo-games',
+            inviters: '/admin/inviters',
+            bingo_games: '/admin/bingo-games',
             settings: '/admin/settings',
             user_withdrawal_fee: '/admin/user-withdrawal-fee',
             agency_withdrawal_fee: '/admin/agency-withdrawal-fee',
