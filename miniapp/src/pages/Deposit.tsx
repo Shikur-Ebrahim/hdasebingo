@@ -975,7 +975,7 @@ export default function Deposit() {
 
               <div className="relative">
                 <textarea
-                  rows={2}
+                  rows={3}
                   value={transactionRef}
                   onChange={(e) => {
                     setTransactionRef(e.target.value);
@@ -986,7 +986,7 @@ export default function Deposit() {
                       ? 'ሙሉ የባንክ / ቴሌብር SMS እዚህ Paste ያድርጉ ወይም FT ቁጥር ይጻፉ...'
                       : 'Paste the full Telebirr / Bank SMS here (or enter FT number)...'
                   }
-                  className="w-full bg-white dark:bg-slate-800/90 border border-amber-200 dark:border-slate-700 rounded-xl p-2 pr-14 text-[11.5px] font-bold outline-none focus:border-orange-500 focus:ring-2 focus:ring-amber-400/30 transition-all text-slate-800 dark:text-slate-100 placeholder:text-slate-400 resize-none leading-snug"
+                  className="w-full min-h-[82px] bg-white dark:bg-slate-800/90 border border-amber-200 dark:border-slate-700 rounded-xl p-2.5 pr-16 text-[11.5px] font-bold outline-none focus:border-orange-500 focus:ring-2 focus:ring-amber-400/30 transition-all text-slate-800 dark:text-slate-100 placeholder:text-slate-400 resize-none leading-snug"
                 />
                 <div className="absolute right-1.5 top-1.5 flex items-center gap-1">
                   {transactionRef ? (
