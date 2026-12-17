@@ -28,6 +28,9 @@ import {
   Minus,
   Plus,
   Coins,
+  Users,
+  Copy,
+  TrendingUp,
 } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
 import { getAuthHeaders } from '../lib/api';
@@ -50,6 +53,21 @@ interface RoomOption {
   room_name: string;
   stakes?: number[];
   is_pinned?: boolean;
+}
+
+interface UnwonDepositorItem {
+  id: string;
+  telegram_id: string;
+  first_name: string;
+  username: string | null;
+  main_balance: number;
+  bonus_balance: number;
+  total_wins: number;
+  total_games: number;
+  total_deposited: number;
+  deposit_count: number;
+  last_deposit_at: string | null;
+  has_active_rule: boolean;
 }
 
 interface TargetedRule {
@@ -192,7 +210,19 @@ export default function AdminTargetedWinners() {
   const [actingId, setActingId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
 
+  // Zero-Win Depositors Analysis Modal state (read-only lookup & ID copy)
+  const [showDepositorsSheet, setShowDepositorsSheet] = useState(false);
+  const [depThreshold, setDepThreshold] = useState<string>('500');
+  const [depOp, setDepOp] = useState<'gte' | 'lte'>('gte');
+  const [depWinFilter, setDepWinFilter] = useState<'zero' | 'all'>('zero');
+  const [depSearch, setDepSearch] = useState('');
+  const [depLoading, setDepLoading] = useState(false);
+  const [depPlayers, setDepPlayers] = useState<UnwonDepositorItem[]>([]);
+  const [depSummary, setDepSummary] = useState({ total_matching: 0, total_deposits_sum: 0 });
+  const [copiedDepId, setCopiedDepId] = useState<string | null>(null);
+
   const searchTimerRef = useRef<any>(null);
+  const depFetchTimerRef = useRef<any>(null);
 
   const showToast = (type: 'success' | 'error', msg: string) => {
     setToast({ type, msg });
@@ -223,6 +253,69 @@ export default function AdminTargetedWinners() {
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  const fetchZeroWinDepositors = useCallback(
+    async (opts?: { threshold?: string; op?: 'gte' | 'lte'; winFilter?: 'zero' | 'all'; q?: string }) => {
+      const th = opts?.threshold ?? depThreshold;
+      const opVal = opts?.op ?? depOp;
+      const wfVal = opts?.winFilter ?? depWinFilter;
+      const qVal = opts?.q ?? depSearch;
+
+      setDepLoading(true);
+      try {
+        const params = new URLSearchParams({
+          threshold: String(Math.max(0, Number(th || 0))),
+          op: opVal,
+          win_filter: wfVal,
+        });
+        if (qVal.trim()) params.set('q', qVal.trim());
+
+        const res = await fetch(`${API_URL}/admin/targeted-winners/zero-win-depositors?${params.toString()}`, {
+          headers: getAuthHeaders(true),
+        });
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.error || 'Failed to analyze depositors');
+        }
+        const data = await res.json();
+        setDepPlayers(data.players || []);
+        setDepSummary({
+          total_matching: Number(data.summary?.total_matching || 0),
+          total_deposits_sum: Number(data.summary?.total_deposits_sum || 0),
+        });
+      } catch (err: any) {
+        showToast('error', err.message || 'Analysis failed');
+      } finally {
+        setDepLoading(false);
+      }
+    },
+    [depThreshold, depOp, depWinFilter, depSearch]
+  );
+
+  useEffect(() => {
+    if (!showDepositorsSheet) return;
+    if (depFetchTimerRef.current) clearTimeout(depFetchTimerRef.current);
+    depFetchTimerRef.current = setTimeout(() => {
+      fetchZeroWinDepositors();
+    }, 220);
+    return () => {
+      if (depFetchTimerRef.current) clearTimeout(depFetchTimerRef.current);
+    };
+  }, [showDepositorsSheet, depThreshold, depOp, depWinFilter, depSearch, fetchZeroWinDepositors]);
+
+  const handleCopyDepositorId = async (tid: string) => {
+    try {
+      await navigator.clipboard.writeText(tid);
+      setCopiedDepId(tid);
+      showToast('success', `Copied ID ${tid}`);
+      if (typeof WebApp !== 'undefined' && WebApp.HapticFeedback) {
+        WebApp.HapticFeedback.impactOccurred('light');
+      }
+      setTimeout(() => setCopiedDepId(null), 2000);
+    } catch {
+      showToast('success', `Telegram ID: ${tid}`);
+    }
+  };
 
   // Dynamically derive available stake pills from selected room or all rooms
   const availableStakes = (() => {
@@ -428,17 +521,51 @@ export default function AdminTargetedWinners() {
             Stake & pattern win scheduler
           </p>
         </div>
-        <button
-          type="button"
-          onClick={fetchData}
-          disabled={loading}
-          className="w-9 h-9 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 active:scale-95 transition-all shrink-0"
-        >
-          <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowDepositorsSheet(true)}
+            className="h-9 px-2.5 rounded-2xl bg-indigo-50 border border-indigo-200 flex items-center justify-center gap-1.5 text-indigo-700 text-[11px] font-black active:scale-95 transition-all shrink-0"
+          >
+            <Users size={14} />
+            <span>Players ({depThreshold || 500}+)</span>
+          </button>
+          <button
+            type="button"
+            onClick={fetchData}
+            disabled={loading}
+            className="w-9 h-9 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 active:scale-95 transition-all shrink-0"
+          >
+            <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
+          </button>
+        </div>
       </div>
 
       <div className="px-3 py-3 space-y-3 w-full max-w-md mx-auto">
+        {/* Highlight Button: Analyze Unwon Players by Total Deposit */}
+        <button
+          type="button"
+          onClick={() => setShowDepositorsSheet(true)}
+          className="w-full bg-gradient-to-r from-indigo-600 via-violet-600 to-indigo-700 text-white rounded-2xl px-3.5 py-2.5 shadow-sm flex items-center justify-between gap-2 active:scale-[0.99] transition-all"
+        >
+          <div className="flex items-center gap-2.5 min-w-0 text-left">
+            <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+              <TrendingUp size={16} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-black leading-tight truncate">
+                Analyze Unwon Depositors ({depOp === 'gte' ? `${depThreshold || 500}+` : `≤${depThreshold || 500}`} ETB)
+              </p>
+              <p className="text-[10px] font-semibold text-indigo-100 leading-tight truncate mt-0.5">
+                View players with total deposits &amp; 0 wins to copy their ID
+              </p>
+            </div>
+          </div>
+          <span className="px-2.5 py-1 rounded-xl bg-white text-indigo-700 text-[10px] font-black shrink-0 shadow-2xs">
+            View List
+          </span>
+        </button>
+
         {/* Compact Mobile Stats Row */}
         <div className="grid grid-cols-3 gap-2">
           <div className="bg-white rounded-2xl p-2.5 border border-emerald-100 shadow-2xs">
@@ -1207,6 +1334,231 @@ export default function AdminTargetedWinners() {
 
               {filteredRooms.length === 0 && (
                 <p className="text-center text-xs font-bold text-slate-400 py-6">No matching rooms</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── MODAL SHEET: UNWON DEPOSITORS ANALYSIS (DYNAMIC DEPOSIT FILTER) ── */}
+      {showDepositorsSheet && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowDepositorsSheet(false)}
+        >
+          <div
+            className="w-full sm:max-w-md bg-slate-50 rounded-t-3xl sm:rounded-3xl shadow-2xl border-t sm:border border-slate-200 h-[88vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="bg-white pt-2.5 pb-3 px-4 border-b border-slate-200 shrink-0 space-y-2.5">
+              <div className="w-10 h-1 rounded-full bg-slate-300 mx-auto sm:hidden" />
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-black text-slate-800 truncate flex items-center gap-1.5">
+                    <Users size={15} className="text-indigo-600 shrink-0" />
+                    <span>Unwon Depositors Support List</span>
+                  </h3>
+                  <p className="text-[10px] font-semibold text-slate-400 truncate">
+                    Players needing Target Win support — copy ID &amp; enter manually
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDepositorsSheet(false)}
+                  className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 active:scale-90 shrink-0"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {/* Dynamic Operator (>= Above vs <= Below) + Win Filter */}
+              <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setDepOp('gte')}
+                    className={`py-1.5 rounded-lg text-[10.5px] font-black transition-all ${
+                      depOp === 'gte' ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-600'
+                    }`}
+                  >
+                    &ge; Above
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDepOp('lte')}
+                    className={`py-1.5 rounded-lg text-[10.5px] font-black transition-all ${
+                      depOp === 'lte' ? 'bg-indigo-600 text-white shadow-2xs' : 'text-slate-600'
+                    }`}
+                  >
+                    &le; Below
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setDepWinFilter('zero')}
+                    className={`py-1.5 rounded-lg text-[10.5px] font-black transition-all ${
+                      depWinFilter === 'zero' ? 'bg-rose-600 text-white shadow-2xs' : 'text-slate-600'
+                    }`}
+                  >
+                    0 Wins Only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDepWinFilter('all')}
+                    className={`py-1.5 rounded-lg text-[10.5px] font-black transition-all ${
+                      depWinFilter === 'all' ? 'bg-slate-800 text-white shadow-2xs' : 'text-slate-600'
+                    }`}
+                  >
+                    All Players
+                  </button>
+                </div>
+              </div>
+
+              {/* Dynamic Deposit ETB Presets + Custom Input */}
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-5 gap-1">
+                  {[200, 500, 1000, 2000, 5000].map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => setDepThreshold(String(amt))}
+                      className={`py-1.5 rounded-xl text-[10.5px] font-black border transition-all active:scale-95 ${
+                        Number(depThreshold) === amt
+                          ? 'bg-amber-500 text-white border-amber-500 shadow-2xs'
+                          : 'bg-slate-50 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {amt}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <div className="relative flex-1">
+                    <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={depSearch}
+                      onChange={(e) => setDepSearch(e.target.value)}
+                      placeholder="Filter ID, name, @username..."
+                      className="w-full pl-8 pr-2 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-800 outline-none focus:border-indigo-400"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 bg-amber-50 border border-amber-200 rounded-xl px-2 py-1 shrink-0">
+                    <span className="text-[10px] font-black text-amber-700">
+                      {depOp === 'gte' ? '≥' : '≤'}
+                    </span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={depThreshold}
+                      onChange={(e) => setDepThreshold(e.target.value)}
+                      className="w-14 bg-white border border-amber-200 rounded-lg px-1.5 py-0.5 text-[11px] font-black text-center text-slate-800 outline-none"
+                    />
+                    <span className="text-[9.5px] font-black text-amber-700">ETB</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Summary Strip */}
+              <div className="flex items-center justify-between bg-indigo-50/90 border border-indigo-200 rounded-xl px-3 py-1.5 text-[10.5px]">
+                <span className="font-black text-indigo-800">
+                  Found: {depSummary.total_matching} player{depSummary.total_matching === 1 ? '' : 's'}
+                </span>
+                <span className="font-black text-indigo-700">
+                  Deposits: {depSummary.total_deposits_sum.toLocaleString('en-US')} ETB
+                </span>
+              </div>
+            </div>
+
+            {/* Player Results List */}
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {depLoading ? (
+                <div className="bg-white rounded-2xl p-8 text-center border border-slate-200">
+                  <div className="w-6 h-6 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto" />
+                  <p className="text-xs font-bold text-slate-400 mt-2">Analyzing deposit &amp; win history...</p>
+                </div>
+              ) : depPlayers.length === 0 ? (
+                <div className="bg-white rounded-2xl p-8 text-center border border-slate-200">
+                  <Users size={28} className="text-slate-300 mx-auto mb-1.5" />
+                  <p className="text-xs font-black text-slate-600">No matching players found</p>
+                  <p className="text-[10px] text-slate-400 mt-0.5">
+                    Try adjusting the ETB threshold or &ge; / &le; filter above
+                  </p>
+                </div>
+              ) : (
+                depPlayers.map((p) => (
+                  <div
+                    key={p.id}
+                    className="bg-white rounded-2xl border border-slate-200 p-3 shadow-2xs space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-black text-slate-800 truncate">{p.first_name}</span>
+                          {p.username && (
+                            <span className="text-[10px] font-bold text-slate-400">@{p.username}</span>
+                          )}
+                          {p.has_active_rule && (
+                            <span className="text-[9px] font-black bg-emerald-100 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded-full">
+                              Active Rule
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10.5px] font-mono font-black text-slate-500 mt-0.5">
+                          ID: {p.telegram_id}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleCopyDepositorId(p.telegram_id)}
+                        className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-black flex items-center gap-1 shrink-0 active:scale-95 transition-all ${
+                          copiedDepId === p.telegram_id
+                            ? 'bg-emerald-500 text-white'
+                            : 'bg-slate-900 hover:bg-slate-800 text-white'
+                        }`}
+                      >
+                        {copiedDepId === p.telegram_id ? <Check size={12} /> : <Copy size={12} />}
+                        <span>{copiedDepId === p.telegram_id ? 'Copied' : 'Copy ID'}</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 bg-slate-50 rounded-xl p-2 border border-slate-100 text-center">
+                      <div>
+                        <p className="text-[9px] font-black text-slate-400 uppercase">Total Deposit</p>
+                        <p className="text-xs font-black text-emerald-700">
+                          {p.total_deposited.toLocaleString('en-US')} ETB
+                        </p>
+                        <p className="text-[8.5px] font-semibold text-slate-400">
+                          {p.deposit_count} deposit{p.deposit_count === 1 ? '' : 's'}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[9px] font-black text-slate-400 uppercase">Win History</p>
+                        <p
+                          className={`text-xs font-black ${
+                            p.total_wins === 0 ? 'text-rose-600' : 'text-indigo-700'
+                          }`}
+                        >
+                          {p.total_wins} Win{p.total_wins === 1 ? '' : 's'}
+                        </p>
+                        <p className="text-[8.5px] font-semibold text-slate-400">
+                          {p.total_games} games played
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[9px] font-black text-slate-400 uppercase">Balance</p>
+                        <p className="text-xs font-black text-slate-800">
+                          {p.main_balance.toLocaleString('en-US')} ETB
+                        </p>
+                        <p className="text-[8.5px] font-semibold text-slate-400">Main wallet</p>
+                      </div>
+                    </div>
+                  </div>
+                ))
               )}
             </div>
           </div>

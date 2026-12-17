@@ -1,7 +1,7 @@
 import { Router, Response, NextFunction } from 'express';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
-import { targetedWinnerService } from '../services/targetedWinnerService';
+import { targetedWinnerService, getZeroWinDepositorsAnalysis } from '../services/targetedWinnerService';
 
 const router = Router();
 router.use(validateTelegramAuth);
@@ -43,6 +43,30 @@ router.get('/', async (req, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to load targeted winner rules' });
+  }
+});
+
+// ── GET /api/admin/targeted-winners/zero-win-depositors ─────────────────────
+router.get('/zero-win-depositors', async (req, res) => {
+  try {
+    const rawThreshold = req.query.threshold ?? req.query.min_deposit;
+    const threshold =
+      rawThreshold !== undefined && rawThreshold !== '' && !isNaN(Number(rawThreshold))
+        ? Number(rawThreshold)
+        : 500;
+    const op = req.query.op === 'lte' ? 'lte' : 'gte';
+    const winFilter = req.query.win_filter === 'all' ? 'all' : 'zero';
+    const search = typeof req.query.q === 'string' ? req.query.q : '';
+
+    const result = await getZeroWinDepositorsAnalysis({
+      threshold,
+      op,
+      winFilter,
+      search,
+    });
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to analyze zero-win depositors' });
   }
 });
 
