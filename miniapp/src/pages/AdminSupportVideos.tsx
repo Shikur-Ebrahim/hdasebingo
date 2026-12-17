@@ -5,6 +5,29 @@ import WebApp from '@twa-dev/sdk';
 import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB
+const MULTIPART_THRESHOLD_BYTES = 8 * 1024 * 1024; // 8 MB+ uses fast parallel R2 multipart
+const UPLOAD_CONCURRENCY = 4;
+
+const EXT_MIME_MAP: Record<string, string> = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo',
+  '3gp': 'video/3gpp',
+  mpeg: 'video/mpeg',
+  mpg: 'video/mpeg',
+  ogv: 'video/ogg',
+};
+
+const inferVideoMimeType = (f: File): string => {
+  const raw = (f.type || '').split(';')[0].trim().toLowerCase();
+  if (raw && raw.startsWith('video/')) return raw;
+  const ext = f.name.split('.').pop()?.toLowerCase() || '';
+  return EXT_MIME_MAP[ext] || 'video/mp4';
+};
 
 interface SupportVideo {
   id: string;
@@ -52,8 +75,17 @@ export default function AdminSupportVideos() {
     popup_max_views: 1,
   });
   const [file, setFile] = useState<File | null>(null);
+  const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadStats, setUploadStats] = useState<{
+    loadedBytes: number;
+    totalBytes: number;
+    speedBps: number;
+    partsDone: number;
+    partsTotal: number;
+  } | null>(null);
+  const uploadAbortRef = useRef<{ cancelled: boolean; abortAll: () => void } | null>(null);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<{ msg: string; type: 'ok' | 'err' } | null>(null);
 
@@ -89,6 +121,37 @@ export default function AdminSupportVideos() {
 
   useEffect(() => { fetchVideos(); }, []);
 
+  useEffect(() => {
+    if (!file) {
+      setFilePreviewUrl(null);
+      return;
+    }
+    const objUrl = URL.createObjectURL(file);
+    setFilePreviewUrl(objUrl);
+    return () => {
+      URL.revokeObjectURL(objUrl);
+    };
+  }, [file]);
+
+  const handleFileSelect = (selected: File | null) => {
+    if (!selected) {
+      setFile(null);
+      return;
+    }
+    if (selected.size > MAX_VIDEO_BYTES) {
+      showToast(`Video is ${(selected.size / (1024 * 1024)).toFixed(1)} MB. Max allowed is 100 MB.`, 'err');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+    setFile(selected);
+  };
+
+  const resetUploadUi = () => {
+    setUploadProgress(0);
+    setUploadStats(null);
+    uploadAbortRef.current = null;
+  };
+
   const openCreate = () => {
     setEditing(null);
     setForm({
@@ -99,7 +162,7 @@ export default function AdminSupportVideos() {
       popup_max_views: 1,
     });
     setFile(null);
-    setUploadProgress(0);
+    resetUploadUi();
     setShowForm(true);
   };
 
@@ -113,7 +176,7 @@ export default function AdminSupportVideos() {
       popup_max_views: typeof v.popup_max_views === 'number' ? v.popup_max_views : 1,
     });
     setFile(null);
-    setUploadProgress(0);
+    resetUploadUi();
     setShowForm(true);
   };
 
@@ -172,28 +235,270 @@ export default function AdminSupportVideos() {
     }
   };
 
+  const putBlobWithProgress = (
+    url: string,
+    body: Blob,
+    headers: Record<string, string>,
+    onProgress: (loaded: number) => void,
+    activeXhrs: Set<XMLHttpRequest>
+  ): Promise<{ etag?: string }> =>
+    new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      activeXhrs.add(xhr);
+
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress(e.loaded);
+      };
+      xhr.onload = () => {
+        activeXhrs.delete(xhr);
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress(body.size);
+          let etag: string | undefined;
+          try {
+            etag = xhr.getResponseHeader('ETag') || undefined;
+          } catch {
+            etag = undefined;
+          }
+          if (!etag && xhr.responseText) {
+            try {
+              const parsed = JSON.parse(xhr.responseText);
+              if (parsed?.etag) etag = parsed.etag;
+            } catch {
+              // ignore non-JSON body
+            }
+          }
+          resolve({ etag });
+        } else {
+          reject(new Error(`Upload failed (HTTP ${xhr.status})`));
+        }
+      };
+      xhr.onerror = () => {
+        activeXhrs.delete(xhr);
+        reject(new Error('Network/CORS error during upload'));
+      };
+      xhr.onabort = () => {
+        activeXhrs.delete(xhr);
+        reject(new Error('Upload cancelled'));
+      };
+      xhr.open('PUT', url);
+      for (const [k, v] of Object.entries(headers)) {
+        xhr.setRequestHeader(k, v);
+      }
+      xhr.send(body);
+    });
+
   const uploadVideoFile = async (f: File): Promise<{ video_url: string; video_key: string }> => {
-    const presignRes = await fetch(`${API_URL}/upload/presign`, {
+    if (f.size > MAX_VIDEO_BYTES) {
+      throw new Error('Video exceeds maximum allowed size of 100 MB');
+    }
+
+    const contentType = inferVideoMimeType(f);
+    const activeXhrs = new Set<XMLHttpRequest>();
+    const abortCtrl = {
+      cancelled: false,
+      abortAll: () => {
+        abortCtrl.cancelled = true;
+        activeXhrs.forEach((xhr) => {
+          try {
+            xhr.abort();
+          } catch {
+            // ignore
+          }
+        });
+        activeXhrs.clear();
+      },
+    };
+    uploadAbortRef.current = abortCtrl;
+
+    const startTime = Date.now();
+    const updateStats = (loadedBytes: number, partsDone: number, partsTotal: number) => {
+      const clampedLoaded = Math.min(f.size, loadedBytes);
+      const elapsedSec = Math.max(0.25, (Date.now() - startTime) / 1000);
+      const speedBps = clampedLoaded / elapsedSec;
+      const pct = Math.min(99, Math.max(1, Math.round((clampedLoaded / f.size) * 100)));
+      setUploadProgress(pct);
+      setUploadStats({
+        loadedBytes: clampedLoaded,
+        totalBytes: f.size,
+        speedBps,
+        partsDone,
+        partsTotal,
+      });
+    };
+
+    // Fast single-PUT path for smaller videos (< 8 MB)
+    if (f.size < MULTIPART_THRESHOLD_BYTES) {
+      const presignRes = await fetch(`${API_URL}/upload/presign`, {
+        method: 'POST',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({ filename: f.name, contentType, fileSize: f.size }),
+      });
+      if (!presignRes.ok) {
+        const err = await presignRes.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to get upload URL');
+      }
+      const { uploadUrl, publicUrl, key, resolvedContentType } = await presignRes.json();
+
+      updateStats(0, 0, 1);
+      await putBlobWithProgress(
+        uploadUrl,
+        f,
+        { 'Content-Type': resolvedContentType || contentType },
+        (loaded) => updateStats(loaded, 0, 1),
+        activeXhrs
+      );
+      setUploadProgress(100);
+      setUploadStats({
+        loadedBytes: f.size,
+        totalBytes: f.size,
+        speedBps: f.size / Math.max(0.25, (Date.now() - startTime) / 1000),
+        partsDone: 1,
+        partsTotal: 1,
+      });
+      return { video_url: publicUrl, video_key: key };
+    }
+
+    // Parallel R2 Multipart Upload path for large videos (8 MB - 100 MB)
+    const initRes = await fetch(`${API_URL}/upload/multipart/init`, {
       method: 'POST',
       headers: getAuthHeaders(true),
-      body: JSON.stringify({ filename: f.name, contentType: f.type }),
+      body: JSON.stringify({ filename: f.name, contentType, fileSize: f.size }),
     });
-    if (!presignRes.ok) throw new Error('Failed to get upload URL');
-    const { uploadUrl, publicUrl, key } = await presignRes.json();
+    if (!initRes.ok) {
+      const err = await initRes.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to start fast parallel upload');
+    }
 
-    await new Promise<void>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) setUploadProgress(Math.round((e.loaded / e.total) * 100));
-      };
-      xhr.onload = () => (xhr.status < 300 ? resolve() : reject(new Error(`Upload failed: ${xhr.status}`)));
-      xhr.onerror = () => reject(new Error('Upload network error'));
-      xhr.open('PUT', uploadUrl);
-      xhr.setRequestHeader('Content-Type', f.type);
-      xhr.send(f);
-    });
+    const { uploadId, key, publicUrl, chunkSize, parts } = (await initRes.json()) as {
+      uploadId: string;
+      key: string;
+      publicUrl: string;
+      chunkSize: number;
+      partCount: number;
+      parts: Array<{ partNumber: number; uploadUrl: string }>;
+    };
 
-    return { video_url: publicUrl, video_key: key };
+    const partProgress = new Array<number>(parts.length).fill(0);
+    const completedParts: Array<{ PartNumber: number; ETag?: string }> = [];
+    let partsDone = 0;
+    let forceProxy = false;
+
+    const reportProgress = () => {
+      const loaded = partProgress.reduce((acc, n) => acc + n, 0);
+      updateStats(loaded, partsDone, parts.length);
+    };
+
+    reportProgress();
+
+    const uploadSinglePart = async (partInfo: { partNumber: number; uploadUrl: string }, idx: number) => {
+      const start = (partInfo.partNumber - 1) * chunkSize;
+      const end = Math.min(f.size, start + chunkSize);
+      const chunk = f.slice(start, end);
+
+      let lastErr: any = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (abortCtrl.cancelled) throw new Error('Upload cancelled');
+        try {
+          let res: { etag?: string };
+          if (!forceProxy) {
+            try {
+              res = await putBlobWithProgress(
+                partInfo.uploadUrl,
+                chunk,
+                {},
+                (loaded) => {
+                  partProgress[idx] = loaded;
+                  reportProgress();
+                },
+                activeXhrs
+              );
+            } catch (directErr: any) {
+              if (abortCtrl.cancelled) throw directErr;
+              // Automatic fallback via API proxy if browser/R2 CORS blocks direct presigned PUT
+              if (String(directErr?.message || '').includes('CORS') || String(directErr?.message || '').includes('HTTP 0')) {
+                forceProxy = true;
+                const authHdrs = getAuthHeaders(false) as Record<string, string>;
+                const proxyUrl = `${API_URL}/upload/multipart/part-proxy?key=${encodeURIComponent(key)}&uploadId=${encodeURIComponent(uploadId)}&partNumber=${partInfo.partNumber}`;
+                res = await putBlobWithProgress(
+                  proxyUrl,
+                  chunk,
+                  { ...authHdrs, 'Content-Type': 'application/octet-stream' },
+                  (loaded) => {
+                    partProgress[idx] = loaded;
+                    reportProgress();
+                  },
+                  activeXhrs
+                );
+              } else {
+                throw directErr;
+              }
+            }
+          } else {
+            const authHdrs = getAuthHeaders(false) as Record<string, string>;
+            const proxyUrl = `${API_URL}/upload/multipart/part-proxy?key=${encodeURIComponent(key)}&uploadId=${encodeURIComponent(uploadId)}&partNumber=${partInfo.partNumber}`;
+            res = await putBlobWithProgress(
+              proxyUrl,
+              chunk,
+              { ...authHdrs, 'Content-Type': 'application/octet-stream' },
+              (loaded) => {
+                partProgress[idx] = loaded;
+                reportProgress();
+              },
+              activeXhrs
+            );
+          }
+
+          partProgress[idx] = chunk.size;
+          partsDone += 1;
+          completedParts.push({ PartNumber: partInfo.partNumber, ETag: res.etag });
+          reportProgress();
+          return;
+        } catch (err: any) {
+          lastErr = err;
+          if (abortCtrl.cancelled) throw err;
+          partProgress[idx] = 0;
+          reportProgress();
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+          }
+        }
+      }
+      throw lastErr || new Error(`Part ${partInfo.partNumber} failed`);
+    };
+
+    try {
+      let nextIdx = 0;
+      const workerCount = Math.min(UPLOAD_CONCURRENCY, parts.length);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (true) {
+            if (abortCtrl.cancelled) throw new Error('Upload cancelled');
+            const myIdx = nextIdx++;
+            if (myIdx >= parts.length) return;
+            await uploadSinglePart(parts[myIdx], myIdx);
+          }
+        })
+      );
+
+      const completeRes = await fetch(`${API_URL}/upload/multipart/complete`, {
+        method: 'POST',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({ key, uploadId, parts: completedParts }),
+      });
+      if (!completeRes.ok) {
+        const err = await completeRes.json().catch(() => ({}));
+        throw new Error(err.error || 'Failed to finalize uploaded video');
+      }
+      setUploadProgress(100);
+      return { video_url: publicUrl, video_key: key };
+    } catch (err) {
+      fetch(`${API_URL}/upload/multipart/abort`, {
+        method: 'POST',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({ key, uploadId }),
+      }).catch(() => {});
+      throw err;
+    }
   };
 
   const handleSave = async () => {
@@ -239,6 +544,7 @@ export default function AdminSupportVideos() {
     } finally {
       setSaving(false);
       setUploading(false);
+      uploadAbortRef.current = null;
     }
   };
 
@@ -535,7 +841,10 @@ export default function AdminSupportVideos() {
             <div className="flex items-center justify-between pb-2 border-b border-gray-100">
               <h2 className="font-black text-slate-800 text-base">{editing ? 'Edit Video' : 'Add New Video'}</h2>
               <button 
-                onClick={() => setShowForm(false)} 
+                onClick={() => {
+                  uploadAbortRef.current?.abortAll();
+                  setShowForm(false);
+                }} 
                 className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center text-lg font-bold"
               >
                 ✕
@@ -654,38 +963,45 @@ export default function AdminSupportVideos() {
 
             {/* Video File Picker */}
             <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1.5">
-                Video File {editing ? <span className="font-normal text-slate-400">(choose new file to replace)</span> : '*'}
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-bold text-slate-600">
+                  Video File {editing ? <span className="font-normal text-slate-400">(choose new file to replace)</span> : '*'}
+                </label>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-100 text-violet-700">
+                  Up to 100 MB • 4x Fast Upload
+                </span>
+              </div>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="video/mp4,video/webm,video/quicktime"
-                onChange={e => setFile(e.target.files?.[0] || null)}
+                accept="video/mp4,video/webm,video/quicktime,video/x-matroska,video/x-msvideo,video/3gpp,.mp4,.mov,.webm,.mkv,.avi,.3gp,.m4v"
+                onChange={e => handleFileSelect(e.target.files?.[0] || null)}
                 className="hidden"
               />
               <button
                 type="button"
+                disabled={uploading}
                 onClick={() => fileInputRef.current?.click()}
-                className="w-full flex items-center justify-center space-x-2 border-2 border-dashed border-violet-300 bg-violet-50/70 hover:bg-violet-100/70 py-4 rounded-xl transition-colors"
+                className="w-full flex items-center justify-center space-x-2 border-2 border-dashed border-violet-300 bg-violet-50/70 hover:bg-violet-100/70 disabled:opacity-60 py-4 px-3 rounded-xl transition-colors"
               >
-                <Upload size={20} className="text-violet-600" />
-                <span className="text-sm font-bold text-violet-700">
-                  {file ? file.name : 'Tap to select video file'}
+                <Upload size={20} className="text-violet-600 shrink-0" />
+                <span className="text-sm font-bold text-violet-700 truncate">
+                  {file ? file.name : 'Tap to select video (up to 100 MB)'}
                 </span>
               </button>
               {file && (
                 <p className="text-xs text-slate-500 mt-1 text-center font-medium">
-                  Selected: {(file.size / 1024 / 1024).toFixed(1)} MB — {file.type || 'video'}
+                  Selected: {(file.size / 1024 / 1024).toFixed(1)} MB — {inferVideoMimeType(file)}
+                  {file.size >= MULTIPART_THRESHOLD_BYTES ? ' • Turbo Multipart Enabled' : ''}
                 </p>
               )}
 
               {/* Video Preview: Newly selected file */}
-              {file && (
+              {file && filePreviewUrl && (
                 <div className="mt-3 rounded-xl overflow-hidden border border-violet-200 bg-black">
                   <p className="text-[11px] font-bold text-white/80 bg-slate-900 px-3 py-1">Video Preview (Selected File):</p>
                   <video
-                    src={URL.createObjectURL(file)}
+                    src={filePreviewUrl}
                     controls
                     playsInline
                     className="w-full max-h-48 object-contain bg-black"
@@ -708,11 +1024,35 @@ export default function AdminSupportVideos() {
 
               {/* Upload Progress */}
               {uploading && (
-                <div className="mt-2 space-y-1">
-                  <div className="h-2 bg-slate-200 rounded-full overflow-hidden">
-                    <div className="h-full bg-violet-600 rounded-full transition-all" style={{ width: `${uploadProgress}%` }} />
+                <div className="mt-2.5 p-3 rounded-xl bg-violet-50 border border-violet-200 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-bold text-violet-800">
+                    <span>
+                      {uploadProgress}% uploaded
+                      {uploadStats && uploadStats.partsTotal > 1
+                        ? ` (Part ${uploadStats.partsDone}/${uploadStats.partsTotal})`
+                        : ''}
+                    </span>
+                    <span className="text-violet-600">
+                      {uploadStats
+                        ? `${(uploadStats.loadedBytes / (1024 * 1024)).toFixed(1)} / ${(uploadStats.totalBytes / (1024 * 1024)).toFixed(1)} MB • ${(uploadStats.speedBps / (1024 * 1024)).toFixed(2)} MB/s`
+                        : 'Preparing…'}
+                    </span>
                   </div>
-                  <p className="text-xs text-center text-violet-600 font-bold">{uploadProgress}% uploaded to R2…</p>
+                  <div className="h-2.5 bg-violet-200/70 rounded-full overflow-hidden">
+                    <div className="h-full bg-gradient-to-r from-violet-600 to-indigo-500 rounded-full transition-all duration-150" style={{ width: `${uploadProgress}%` }} />
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold text-violet-600">
+                      {uploadStats && uploadStats.partsTotal > 1 ? '4x Parallel R2 Multipart Upload' : 'Direct Fast Upload to R2'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => uploadAbortRef.current?.abortAll()}
+                      className="text-[11px] font-bold text-rose-600 hover:text-rose-700 px-2 py-0.5 rounded bg-white border border-rose-200"
+                    >
+                      Cancel Upload
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

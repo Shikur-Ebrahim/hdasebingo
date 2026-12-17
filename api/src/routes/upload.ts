@@ -1,9 +1,60 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
-import { getPresignedUploadUrl, uploadToR2 } from '../services/r2';
+import {
+  PUBLIC_URL,
+  MAX_IMAGE_UPLOAD_BYTES,
+  MAX_VIDEO_UPLOAD_BYTES,
+  MULTIPART_CHUNK_SIZE,
+  resolveAllowedMediaType,
+  getPresignedUploadUrl,
+  createMultipartUpload,
+  getPresignedPartUrls,
+  completeMultipartUpload,
+  abortMultipartUpload,
+  uploadMultipartPart,
+  uploadToR2,
+} from '../services/r2';
 import crypto from 'crypto';
 
 const router = Router();
+
+const isAllowedUploadKey = (key: unknown): key is string =>
+  typeof key === 'string' &&
+  (key.startsWith('videos/') || key.startsWith('users/')) &&
+  !key.includes('..');
+
+const buildUploadKey = (
+  telegramId: string,
+  media: { kind: 'image' | 'video'; ext: string }
+): string => {
+  const uniqueId = crypto.randomBytes(8).toString('hex');
+  return media.kind === 'video'
+    ? `videos/${uniqueId}.${media.ext}`
+    : `users/${telegramId}/${uniqueId}.${media.ext}`;
+};
+
+const validateMediaAndSize = (
+  filename: string | undefined,
+  contentType: string | undefined,
+  fileSize?: unknown
+) => {
+  const media = resolveAllowedMediaType(filename, contentType);
+  if (!media) {
+    return { error: 'Only image or video files (MP4, MOV, WebM, MKV, AVI, 3GP) are allowed' };
+  }
+  if (fileSize !== undefined && fileSize !== null) {
+    const numericSize = Number(fileSize);
+    if (!Number.isFinite(numericSize) || numericSize <= 0) {
+      return { error: 'Invalid fileSize' };
+    }
+    const maxBytes = media.kind === 'video' ? MAX_VIDEO_UPLOAD_BYTES : MAX_IMAGE_UPLOAD_BYTES;
+    if (numericSize > maxBytes) {
+      const limitMb = Math.round(maxBytes / (1024 * 1024));
+      return { error: `File is too large. Maximum allowed size is ${limitMb} MB.` };
+    }
+  }
+  return { media };
+};
 
 /**
  * POST /api/upload
@@ -49,43 +100,165 @@ router.post('/direct', validateTelegramAuth, handleDirectUpload);
 /**
  * POST /api/upload/presign
  * Returns a pre-signed R2 URL so the Mini App can upload images or videos directly.
- * Body: { filename: "photo.jpg", contentType: "image/jpeg" }
- * Video types are also accepted for the support-videos admin feature.
+ * Body: { filename: "photo.jpg", contentType: "image/jpeg", fileSize?: 123456 }
  */
 router.post('/presign', validateTelegramAuth, async (req: AuthRequest, res) => {
-  const { filename, contentType } = req.body;
+  const { filename, contentType, fileSize } = req.body;
 
-  if (!filename || !contentType) {
-    res.status(400).json({ error: 'filename and contentType are required' });
+  if (!filename && !contentType) {
+    res.status(400).json({ error: 'filename or contentType is required' });
     return;
   }
 
-  const imageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
-  const videoTypes = ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-msvideo'];
-  const allowedTypes = [...imageTypes, ...videoTypes];
-
-  if (!allowedTypes.includes(contentType)) {
-    res.status(400).json({ error: 'Only image or video files are allowed' });
+  const check = validateMediaAndSize(filename, contentType, fileSize);
+  if ('error' in check) {
+    res.status(400).json({ error: check.error });
     return;
   }
 
   const telegramId = req.telegramUser!.id.toString();
-  const ext = filename.split('.').pop() || 'bin';
-  const uniqueId = crypto.randomBytes(8).toString('hex');
-
-  // Videos go into a separate prefix for easier management
-  const isVideo = videoTypes.includes(contentType);
-  const key = isVideo
-    ? `videos/${uniqueId}.${ext}`
-    : `users/${telegramId}/${uniqueId}.${ext}`;
+  const key = buildUploadKey(telegramId, check.media);
 
   try {
-    const uploadUrl = await getPresignedUploadUrl(key, contentType);
-    const publicUrl = `${process.env.R2_PUBLIC_URL}/${key}`;
+    const expiresIn = check.media.kind === 'video' ? 1800 : 600;
+    const uploadUrl = await getPresignedUploadUrl(key, check.media.contentType, expiresIn);
+    const publicUrl = `${PUBLIC_URL}/${key}`;
 
-    res.json({ uploadUrl, publicUrl, key });
+    res.json({
+      uploadUrl,
+      publicUrl,
+      key,
+      resolvedContentType: check.media.contentType,
+      maxVideoBytes: MAX_VIDEO_UPLOAD_BYTES,
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+/**
+ * POST /api/upload/multipart/init
+ * Starts a parallel R2 multipart upload (6 MB chunks) for large videos up to 100 MB
+ * and returns pre-signed UploadPart URLs for all parts in one round-trip.
+ */
+router.post('/multipart/init', validateTelegramAuth, async (req: AuthRequest, res) => {
+  const { filename, contentType, fileSize } = req.body;
+  const numericSize = Number(fileSize);
+
+  if (!numericSize || !Number.isFinite(numericSize) || numericSize <= 0) {
+    res.status(400).json({ error: 'Valid fileSize is required for multipart upload' });
+    return;
+  }
+
+  const check = validateMediaAndSize(filename, contentType, numericSize);
+  if ('error' in check) {
+    res.status(400).json({ error: check.error });
+    return;
+  }
+
+  const chunkSize = MULTIPART_CHUNK_SIZE;
+  const partCount = Math.max(1, Math.ceil(numericSize / chunkSize));
+  const telegramId = req.telegramUser!.id.toString();
+  const key = buildUploadKey(telegramId, check.media);
+
+  try {
+    const uploadId = await createMultipartUpload(key, check.media.contentType);
+    const parts = await getPresignedPartUrls(key, uploadId, partCount, 3600);
+    const publicUrl = `${PUBLIC_URL}/${key}`;
+
+    res.json({
+      uploadId,
+      key,
+      publicUrl,
+      chunkSize,
+      partCount,
+      parts,
+      resolvedContentType: check.media.contentType,
+    });
+  } catch (err: any) {
+    console.error('[Upload Multipart Init] Error:', err);
+    res.status(500).json({ error: err.message || 'Failed to initiate multipart upload' });
+  }
+});
+
+/**
+ * PUT /api/upload/multipart/part-proxy
+ * Fallback raw binary chunk upload through API -> R2 if direct browser R2 CORS blocks presigned PUT.
+ */
+router.put(
+  '/multipart/part-proxy',
+  validateTelegramAuth,
+  express.raw({ type: 'application/octet-stream', limit: '10mb' }),
+  async (req: AuthRequest, res) => {
+    const key = req.query.key as string;
+    const uploadId = req.query.uploadId as string;
+    const partNumber = Number(req.query.partNumber);
+
+    if (!isAllowedUploadKey(key) || !uploadId || !Number.isInteger(partNumber) || partNumber < 1) {
+      res.status(400).json({ error: 'Valid key, uploadId, and partNumber are required' });
+      return;
+    }
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      res.status(400).json({ error: 'Binary chunk body is required' });
+      return;
+    }
+
+    try {
+      const part = await uploadMultipartPart(key, uploadId, partNumber, req.body);
+      res.json({ partNumber: part.PartNumber, etag: part.ETag });
+    } catch (err: any) {
+      console.error('[Upload Multipart PartProxy] Error:', err);
+      res.status(500).json({ error: err.message || 'Chunk proxy upload failed' });
+    }
+  }
+);
+
+/**
+ * POST /api/upload/multipart/complete
+ * Finalizes an R2 multipart upload; automatically fetches part ETags from R2 if CORS hid ETag headers.
+ */
+router.post('/multipart/complete', validateTelegramAuth, async (req: AuthRequest, res) => {
+  const { key, uploadId, parts } = req.body;
+
+  if (!isAllowedUploadKey(key) || !uploadId) {
+    res.status(400).json({ error: 'Valid key and uploadId are required' });
+    return;
+  }
+
+  try {
+    const normalizedParts = Array.isArray(parts)
+      ? parts.map((p: any) => ({
+          PartNumber: Number(p?.PartNumber ?? p?.partNumber),
+          ETag: typeof (p?.ETag ?? p?.etag) === 'string' ? String(p?.ETag ?? p?.etag) : undefined,
+        }))
+      : undefined;
+
+    const publicUrl = await completeMultipartUpload(key, uploadId, normalizedParts);
+    res.json({ success: true, publicUrl, key });
+  } catch (err: any) {
+    console.error('[Upload Multipart Complete] Error:', err);
+    res.status(500).json({ error: err.message || 'Failed to complete multipart upload' });
+  }
+});
+
+/**
+ * POST /api/upload/multipart/abort
+ * Cleans up an interrupted or cancelled multipart upload in R2.
+ */
+router.post('/multipart/abort', validateTelegramAuth, async (req: AuthRequest, res) => {
+  const { key, uploadId } = req.body;
+
+  if (!isAllowedUploadKey(key) || !uploadId) {
+    res.status(400).json({ error: 'Valid key and uploadId are required' });
+    return;
+  }
+
+  try {
+    await abortMultipartUpload(key, uploadId);
+    res.json({ success: true });
+  } catch (err: any) {
+    console.error('[Upload Multipart Abort] Error:', err);
+    res.status(500).json({ error: err.message || 'Failed to abort multipart upload' });
   }
 });
 
