@@ -90,6 +90,7 @@ interface TargetedRule {
   last_won_pattern?: string | null;
   note?: string | null;
   created_at: string;
+  queue_position?: number | null;
   user?: {
     first_name?: string | null;
     username?: string | null;
@@ -1100,6 +1101,19 @@ export default function AdminTargetedWinners() {
                         <span className="text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200 px-2 py-0.5 rounded-xl">
                           {PATTERN_OPTIONS.find((p) => p.value === rule.pattern_preference)?.label || 'Random Mix'}
                         </span>
+                        {rule.status === 'active' && !inCooldown && rule.queue_position && (
+                          <span
+                            className={`text-[10px] font-black px-2 py-0.5 rounded-xl border ${
+                              rule.queue_position === 1
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-sky-50 text-sky-700 border-sky-200'
+                            }`}
+                          >
+                            {rule.queue_position === 1
+                              ? '🥇 Priority #1 (Next)'
+                              : `🕒 Queue #${rule.queue_position}`}
+                          </span>
+                        )}
                       </div>
                     </div>
 

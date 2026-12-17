@@ -49,6 +49,35 @@ export interface TargetedWinnerRule {
     bonus_balance?: number;
   };
   room_name?: string | null;
+  queue_position?: number | null;
+}
+
+/**
+ * Deterministic FIFO + Fair-Turn Priority Comparator for multiple Targeted Winner rules on the same stake:
+ * 1) Never-won / oldest-won rule first (`last_won_at`: null = 0, then oldest timestamp) so queued users take turns without starvation.
+ * 2) Earliest-created (`created_at` ascending): whoever Admin set FIRST gets priority #1 when 2+ targeted users join the same game.
+ * 3) Room-specific tie-breaker if timestamps match.
+ */
+export function compareTargetedRulePriority(
+  a: Pick<TargetedWinnerRule, 'created_at' | 'last_won_at' | 'room_id'>,
+  b: Pick<TargetedWinnerRule, 'created_at' | 'last_won_at' | 'room_id'>,
+  roomId?: string | null
+): number {
+  const lastWonA = a.last_won_at ? new Date(a.last_won_at).getTime() : 0;
+  const lastWonB = b.last_won_at ? new Date(b.last_won_at).getTime() : 0;
+  if (lastWonA !== lastWonB) return lastWonA - lastWonB;
+
+  const createdA = a.created_at ? new Date(a.created_at).getTime() : 0;
+  const createdB = b.created_at ? new Date(b.created_at).getTime() : 0;
+  if (createdA !== createdB) return createdA - createdB;
+
+  if (roomId) {
+    const roomMatchA = a.room_id && String(a.room_id) === String(roomId) ? 0 : 1;
+    const roomMatchB = b.room_id && String(b.room_id) === String(roomId) ? 0 : 1;
+    if (roomMatchA !== roomMatchB) return roomMatchA - roomMatchB;
+  }
+
+  return 0;
 }
 
 export interface TargetWinPlan {
@@ -312,10 +341,27 @@ class TargetedWinnerService {
       for (const rm of rooms || []) roomMap.set(String(rm.id), rm.room_name);
     }
 
+    // Compute live FIFO queue position per stake for active rules ready for their next turn
+    const queuePosByRuleId = new Map<string, number>();
+    const readyByStake = new Map<number, TargetedWinnerRule[]>();
+    for (const r of rules) {
+      if (r.status !== 'active') continue;
+      if (r.wins_achieved >= r.target_wins) continue;
+      if (r.wins_achieved > 0 && r.games_since_last_win < r.gap_games) continue;
+      const arr = readyByStake.get(Number(r.stake)) || [];
+      arr.push(r);
+      readyByStake.set(Number(r.stake), arr);
+    }
+    for (const [, group] of readyByStake.entries()) {
+      group.sort((a, b) => compareTargetedRulePriority(a, b, null));
+      group.forEach((r, idx) => queuePosByRuleId.set(r.id, idx + 1));
+    }
+
     const enriched: TargetedWinnerRule[] = rules.map((r) => ({
       ...r,
       user: userMap.get(r.telegram_id) || undefined,
       room_name: r.room_id ? roomMap.get(r.room_id) || 'Room' : 'All Rooms',
+      queue_position: queuePosByRuleId.get(r.id) ?? null,
     }));
 
     const filtered =
@@ -493,6 +539,32 @@ class TargetedWinnerService {
         let fallbackDirty = false;
         const dbUpdates: Promise<any>[] = [];
 
+        // If a user has multiple active rules on the same stake, consume ONLY one rule per game win:
+        // activePlan.ruleId first, else highest-priority eligible rule for that telegram_id.
+        const matchingRulesOrdered = rules
+          .map((rule, idx) => ({ rule, idx }))
+          .filter(({ rule }) => {
+            const eff = computeEffectiveStatus(rule, nowMs);
+            if (eff !== 'active') return false;
+            if (Number(rule.stake) !== safeStake) return false;
+            if (rule.room_id && roomId && String(rule.room_id) !== String(roomId)) return false;
+            return true;
+          })
+          .sort((a, b) => {
+            const aIsPlan = activePlan && a.rule.id === activePlan.ruleId ? 0 : 1;
+            const bIsPlan = activePlan && b.rule.id === activePlan.ruleId ? 0 : 1;
+            if (aIsPlan !== bIsPlan) return aIsPlan - bIsPlan;
+            return compareTargetedRulePriority(a.rule, b.rule, roomId);
+          });
+
+        const creditedRuleForWinnerTid = new Map<string, string>();
+        for (const { rule } of matchingRulesOrdered) {
+          const tid = String(rule.telegram_id);
+          if (winnerSet.has(tid) && !creditedRuleForWinnerTid.has(tid)) {
+            creditedRuleForWinnerTid.set(tid, rule.id);
+          }
+        }
+
         for (let i = 0; i < rules.length; i++) {
           const rule = rules[i];
           const effStatus = computeEffectiveStatus(rule, nowMs);
@@ -522,7 +594,8 @@ class TargetedWinnerService {
             updated_at: nowIso,
           };
 
-          if (winnerSet.has(String(rule.telegram_id))) {
+          const tid = String(rule.telegram_id);
+          if (winnerSet.has(tid) && creditedRuleForWinnerTid.get(tid) === rule.id) {
             const nextWins = rule.wins_achieved + 1;
             rulePatch.wins_achieved = nextWins;
             rulePatch.games_since_last_win = 0;
@@ -592,7 +665,9 @@ class TargetedWinnerService {
 
     const realTids = new Set(realPlayers.map((p) => String(p.telegram_id)));
 
-    // Find eligible rules sorted: room-specific first, then earliest expiry / oldest created
+    // Find eligible rules sorted deterministically in FIFO / Fair-Turn order:
+    // Whoever was set first (and hasn't won ahead of queued players) wins this game solo;
+    // any other targeted users in the same game stay queued and win cleanly on subsequent games!
     const candidates = activeRules
       .filter((r) => {
         if (Number(r.stake) !== gameStake) return false;
@@ -602,16 +677,17 @@ class TargetedWinnerService {
         if (r.wins_achieved > 0 && r.games_since_last_win < r.gap_games) return false;
         return realTids.has(String(r.telegram_id));
       })
-      .sort((a, b) => {
-        const roomMatchA = a.room_id && a.room_id === game.room_id ? 0 : 1;
-        const roomMatchB = b.room_id && b.room_id === game.room_id ? 0 : 1;
-        if (roomMatchA !== roomMatchB) return roomMatchA - roomMatchB;
-        return new Date(a.expires_at).getTime() - new Date(b.expires_at).getTime();
-      });
+      .sort((a, b) => compareTargetedRulePriority(a, b, game.room_id));
 
     if (candidates.length === 0) return null;
 
     const rule = candidates[0];
+    if (candidates.length > 1) {
+      const queuedNames = candidates.slice(1).map((c) => `${c.telegram_id} (Rule ${c.id.slice(0, 6)})`).join(', ');
+      console.log(
+        `🎯 [TargetedWinner Queue] ${candidates.length} targeted users in Stake ${gameStake} Game #${game.id.slice(0, 8)} — Priority #1: ${rule.telegram_id}; Next in queue: ${queuedNames}`
+      );
+    }
     const targetCartelas = realPlayers.filter((p) => String(p.telegram_id) === String(rule.telegram_id));
     if (targetCartelas.length === 0) return null;
 
