@@ -8,6 +8,7 @@ import {
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
+import { supabase } from '../lib/supabase';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -225,8 +226,8 @@ export default function AdminChannelProofs() {
   };
 
   // ── Fetch data from API ───────────────────────────────────────────────────────
-  const fetchData = useCallback(async () => {
-    setLoading(true);
+  const fetchData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch(`${API_URL}/channel-proofs/data`, {
         headers: getAuthHeaders(),
@@ -340,6 +341,36 @@ export default function AdminChannelProofs() {
 
   useEffect(() => {
     fetchData();
+
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleRefresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        fetchData(true);
+      }, 400);
+    };
+
+    const channel = supabase
+      .channel(`channel-proofs-realtime-${Date.now()}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'deposits' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'withdrawals' }, scheduleRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'settings' }, (payload: any) => {
+        const key = payload?.new?.key || payload?.old?.key;
+        if (
+          key === 'posted_deposit_ids' ||
+          key === 'posted_withdraw_ids' ||
+          key === 'system_proof_deposits' ||
+          key === 'system_proof_withdrawals'
+        ) {
+          scheduleRefresh();
+        }
+      })
+      .subscribe();
+
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      supabase.removeChannel(channel);
+    };
   }, [fetchData]);
 
   // ── 1. GENERATE APPROVED DEPOSITS CANVAS POSTER (Ivory + Emerald Green + Amharic) ──
@@ -1741,8 +1772,8 @@ export default function AdminChannelProofs() {
               <span className={`w-2 h-2 rounded-full ${activeEnabled ? 'bg-emerald-500 animate-ping' : 'bg-slate-400'}`} />
               <span className="font-semibold text-slate-600">
                 {activeEnabled
-                  ? `Auto-post active (every ${activeThreshold} approved)`
-                  : 'Auto-post disabled in settings'}
+                  ? `Live tracking all worker & admin approvals (Target: ${activeThreshold})`
+                  : 'Tracking real approved items until manually posted'}
               </span>
             </div>
 

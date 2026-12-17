@@ -237,9 +237,14 @@ export async function countUnpostedRealRows(
       .from(table)
       .select('id')
       .eq('status', 'approved')
+      .order('id', { ascending: true })
       .range(offset, offset + pageSize - 1);
 
-    if (error || !data || data.length === 0) break;
+    if (error) {
+      console.error(`[ChannelProofs] countUnpostedRealRows(${table}) error:`, error);
+      break;
+    }
+    if (!data || data.length === 0) break;
 
     for (const row of data as Array<{ id: string }>) {
       if (!postedSet.has(String(row.id))) count++;
@@ -254,7 +259,7 @@ export async function countUnpostedRealRows(
 
 /**
  * Fetches unposted approved real deposits or withdrawals in strict oldest-first (FIFO) order.
- * Paginates past already-posted historical rows so older unposted records always come at the top.
+ * Uses deterministic ID tie-breaking so counts and rows stay 100% consistent across pages.
  */
 async function fetchUnpostedRealRows<T = any>(
   table: 'deposits' | 'withdrawals',
@@ -274,9 +279,14 @@ async function fetchUnpostedRealRows<T = any>(
       .eq('status', 'approved')
       .order('updated_at', { ascending: true })
       .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
       .range(offset, offset + pageSize - 1);
 
-    if (error || !data || data.length === 0) break;
+    if (error) {
+      console.error(`[ChannelProofs] fetchUnpostedRealRows(${table}) error:`, error);
+      break;
+    }
+    if (!data || data.length === 0) break;
 
     for (const row of data as any[]) {
       if (!postedSet.has(String(row.id))) {
@@ -293,7 +303,8 @@ async function fetchUnpostedRealRows<T = any>(
   collected.sort((a: any, b: any) => {
     const ta = new Date(a.updated_at || a.created_at || 0).getTime();
     const tb = new Date(b.updated_at || b.created_at || 0).getTime();
-    return ta - tb;
+    if (ta !== tb) return ta - tb;
+    return String(a.id).localeCompare(String(b.id));
   });
 
   return collected;
@@ -363,35 +374,66 @@ router.get('/data', validateTelegramAuth, requireAdminOrWorker, async (req: Auth
     const availableDepositMethods = await getActiveDepositMethods();
     const availableWithdrawalMethods = await getActiveWithdrawalMethods();
 
-    // 3. Fetch unposted approved real deposits in oldest-first (FIFO) order
-    const depositsRaw = await fetchUnpostedRealRows(
-      'deposits',
-      'id, telegram_id, amount, status, created_at, updated_at, deposit_methods(id, name, type), users!deposits_telegram_id_fkey(first_name, username)',
-      postedDepositIds,
-      200
-    );
+    // 3. Fetch unposted approved real deposits & withdrawals in oldest-first (FIFO) order,
+    // plus exact unposted real counts in parallel (matching /api/admin/stats 1:1).
+    const [depositsRaw, withdrawalsRaw, exactRealDepositsCount, exactRealWithdrawalsCount] = await Promise.all([
+      fetchUnpostedRealRows(
+        'deposits',
+        'id, telegram_id, method_id, amount, status, created_at, updated_at',
+        postedDepositIds,
+        200
+      ),
+      fetchUnpostedRealRows(
+        'withdrawals',
+        'id, telegram_id, method_id, amount, net_amount, fee_amount, account_name, account_number, status, created_at, updated_at, withdrawal_methods(id, type)',
+        postedWithdrawIds,
+        200
+      ),
+      countUnpostedRealRows('deposits', postedDepositIds),
+      countUnpostedRealRows('withdrawals', postedWithdrawIds),
+    ]);
 
-    // 4. Fetch unposted approved real withdrawals in oldest-first (FIFO) order
-    const withdrawalsRaw = await fetchUnpostedRealRows(
-      'withdrawals',
-      'id, telegram_id, method_id, amount, net_amount, fee_amount, account_name, account_number, status, created_at, updated_at, withdrawal_methods(id, type)',
-      postedWithdrawIds,
-      200
-    );
+    // Enrich real deposits safely with user names and deposit method info (no FK join failure risk)
+    let enrichedDeposits: any[] = depositsRaw || [];
+    if (enrichedDeposits.length > 0) {
+      const depTgIds = [...new Set(enrichedDeposits.map(d => String(d.telegram_id)).filter(Boolean))];
+      const depMethodIds = [...new Set(enrichedDeposits.map(d => d.method_id).filter(Boolean))];
+
+      const [depUsersRes, depMethodsRes] = await Promise.all([
+        depTgIds.length > 0
+          ? supabase.from('users').select('telegram_id, first_name, username').in('telegram_id', depTgIds)
+          : Promise.resolve({ data: [] }),
+        depMethodIds.length > 0
+          ? supabase.from('deposit_methods').select('id, name, type').in('id', depMethodIds)
+          : Promise.resolve({ data: [] }),
+      ]);
+
+      const depUserMap = depUsersRes.data ? Object.fromEntries(depUsersRes.data.map((u: any) => [String(u.telegram_id), u])) : {};
+      const depMethodMap = depMethodsRes.data ? Object.fromEntries(depMethodsRes.data.map((m: any) => [String(m.id), m])) : {};
+
+      enrichedDeposits = enrichedDeposits.map(d => ({
+        ...d,
+        users: depUserMap[String(d.telegram_id)] || null,
+        deposit_methods: d.method_id ? (depMethodMap[String(d.method_id)] || null) : null,
+        is_system: false,
+      }));
+    }
 
     // Enrich real withdrawals with user names
     let enrichedWithdrawals: any[] = withdrawalsRaw || [];
     if (enrichedWithdrawals.length > 0) {
-      const tgIds = [...new Set(enrichedWithdrawals.map(w => w.telegram_id))];
-      const { data: usersData } = await supabase
-        .from('users')
-        .select('telegram_id, first_name, username')
-        .in('telegram_id', tgIds);
+      const tgIds = [...new Set(enrichedWithdrawals.map(w => String(w.telegram_id)).filter(Boolean))];
+      const { data: usersData } = tgIds.length > 0
+        ? await supabase
+            .from('users')
+            .select('telegram_id, first_name, username')
+            .in('telegram_id', tgIds)
+        : { data: [] };
 
-      const userMap = usersData ? Object.fromEntries(usersData.map(u => [u.telegram_id, u])) : {};
+      const userMap = usersData ? Object.fromEntries(usersData.map((u: any) => [String(u.telegram_id), u])) : {};
       enrichedWithdrawals = enrichedWithdrawals.map(w => ({
         ...w,
-        users: userMap[w.telegram_id] || null,
+        users: userMap[String(w.telegram_id)] || null,
         is_system: false
       }));
     }
@@ -454,11 +496,13 @@ router.get('/data', validateTelegramAuth, requireAdminOrWorker, async (req: Auth
     });
 
     // 6. Filter unposted (NOT yet posted) transactions
-    const unpostedRealDeposits = (depositsRaw || []).filter(d => !postedDepositIds.includes(d.id)).map(d => ({ ...d, is_system: false }));
-    const unpostedSysDeposits = systemDeposits.filter(d => !postedDepositIds.includes(d.id));
+    const postedDepositSet = new Set(postedDepositIds.map(String));
+    const postedWithdrawSet = new Set(postedWithdrawIds.map(String));
+    const unpostedRealDeposits = enrichedDeposits.filter(d => !postedDepositSet.has(String(d.id)));
+    const unpostedSysDeposits = systemDeposits.filter(d => !postedDepositSet.has(String(d.id)));
 
-    const unpostedRealWithdrawals = enrichedWithdrawals.filter(w => !postedWithdrawIds.includes(w.id));
-    const unpostedSysWithdrawals = systemWithdrawals.filter(w => !postedWithdrawIds.includes(w.id));
+    const unpostedRealWithdrawals = enrichedWithdrawals.filter(w => !postedWithdrawSet.has(String(w.id)));
+    const unpostedSysWithdrawals = systemWithdrawals.filter(w => !postedWithdrawSet.has(String(w.id)));
 
     // 7. Naturally combine and interleave real and system player proofs
     const combinedDeposits = interleaveProofs(unpostedRealDeposits, unpostedSysDeposits);
@@ -470,16 +514,6 @@ router.get('/data', validateTelegramAuth, requireAdminOrWorker, async (req: Auth
       const { count } = await supabase.from('system_players').select('*', { count: 'exact', head: true }).gt('total_won', 0);
       winnerBotsCount = count || 0;
     } catch {}
-
-    // Count exact real unposted totals if sample hit the 200-row preview cap
-    const [exactRealDepositsCount, exactRealWithdrawalsCount] = await Promise.all([
-      unpostedRealDeposits.length >= 200
-        ? countUnpostedRealRows('deposits', postedDepositIds)
-        : Promise.resolve(unpostedRealDeposits.length),
-      unpostedRealWithdrawals.length >= 200
-        ? countUnpostedRealRows('withdrawals', postedWithdrawIds)
-        : Promise.resolve(unpostedRealWithdrawals.length),
-    ]);
 
     res.json({
       settings: {
@@ -790,22 +824,32 @@ router.post('/post', validateTelegramAuth, requireAdminOrWorker, async (req: Aut
       return;
     }
 
-    // 5. Update settings with last post timestamp, cached image URL, AND mark IDs as posted
+    // 5. Update settings with last post timestamp, cached image URL, AND mark real IDs as posted
     const nowIso = new Date().toISOString();
     const postedKey = type === 'deposit' ? 'posted_deposit_ids' : 'posted_withdraw_ids';
+    const sysKey = type === 'deposit' ? 'system_proof_deposits' : 'system_proof_withdrawals';
 
-    const { data: currentPostedRow } = await supabase
+    const { data: postSettingRows } = await supabase
       .from('settings')
-      .select('value')
-      .eq('key', postedKey)
-      .single();
+      .select('key, value')
+      .in('key', [postedKey, sysKey]);
+
+    const postMap = Object.fromEntries((postSettingRows || []).map((r: any) => [r.key, r.value]));
 
     let existingPostedIds: string[] = [];
     try {
-      existingPostedIds = JSON.parse(currentPostedRow?.value || '[]');
+      existingPostedIds = JSON.parse(postMap[postedKey] || '[]');
       if (!Array.isArray(existingPostedIds)) existingPostedIds = [];
     } catch {
       existingPostedIds = [];
+    }
+
+    let existingSysItems: any[] = [];
+    try {
+      existingSysItems = JSON.parse(postMap[sysKey] || '[]');
+      if (!Array.isArray(existingSysItems)) existingSysItems = [];
+    } catch {
+      existingSysItems = [];
     }
 
     let idsToRecord: string[] = [];
@@ -814,23 +858,28 @@ router.post('/post', validateTelegramAuth, requireAdminOrWorker, async (req: Aut
     } else {
       const table = type === 'deposit' ? 'deposits' : 'withdrawals';
       const unpostedRows = await fetchUnpostedRealRows<{ id: string }>(table, 'id, created_at, updated_at', existingPostedIds, 10);
-      idsToRecord = unpostedRows.map(r => r.id).slice(0, 10);
+      idsToRecord = unpostedRows.map(r => String(r.id)).slice(0, 10);
     }
 
-    const updatedPostedIds = Array.from(new Set([...existingPostedIds, ...idsToRecord]));
+    const postedIdSet = new Set(idsToRecord);
+    const realIdsToRecord = idsToRecord.filter(id => !id.startsWith('sys_'));
+    const updatedPostedIds = Array.from(new Set([...existingPostedIds.map(String), ...realIdsToRecord]));
+    const remainingSysItems = existingSysItems.filter((item: any) => !postedIdSet.has(String(item?.id)));
 
     const settingsToUpdate = type === 'deposit'
       ? [
           { key: 'last_channel_post_deposit_at', value: nowIso },
           { key: 'last_channel_post_deposit_image', value: publicImageUrl },
           { key: 'last_channel_post_deposit_image_at', value: nowIso },
-          { key: 'posted_deposit_ids', value: JSON.stringify(updatedPostedIds) }
+          { key: 'posted_deposit_ids', value: JSON.stringify(updatedPostedIds) },
+          { key: 'system_proof_deposits', value: JSON.stringify(remainingSysItems) }
         ]
       : [
           { key: 'last_channel_post_withdraw_at', value: nowIso },
           { key: 'last_channel_post_withdraw_image', value: publicImageUrl },
           { key: 'last_channel_post_withdraw_image_at', value: nowIso },
-          { key: 'posted_withdraw_ids', value: JSON.stringify(updatedPostedIds) }
+          { key: 'posted_withdraw_ids', value: JSON.stringify(updatedPostedIds) },
+          { key: 'system_proof_withdrawals', value: JSON.stringify(remainingSysItems) }
         ];
 
     await supabase.from('settings').upsert(settingsToUpdate, { onConflict: 'key' });
@@ -877,14 +926,28 @@ router.post('/mark-item', validateTelegramAuth, requireAdminOrWorker, async (req
       return;
     }
     const key = type === 'deposit' ? 'posted_deposit_ids' : 'posted_withdraw_ids';
-    const { data: row } = await supabase.from('settings').select('value').eq('key', key).single();
+    const sysKey = type === 'deposit' ? 'system_proof_deposits' : 'system_proof_withdrawals';
+    const strId = String(id);
+
+    if (strId.startsWith('sys_') && action === 'post') {
+      const { data: sysRow } = await supabase.from('settings').select('value').eq('key', sysKey).maybeSingle();
+      let sysList: any[] = [];
+      try { sysList = JSON.parse(sysRow?.value || '[]'); } catch { sysList = []; }
+      const filteredSys = Array.isArray(sysList) ? sysList.filter((item: any) => String(item?.id) !== strId) : [];
+      await supabase.from('settings').upsert([{ key: sysKey, value: JSON.stringify(filteredSys) }], { onConflict: 'key' });
+      res.json({ success: true, list: filteredSys });
+      return;
+    }
+
+    const { data: row } = await supabase.from('settings').select('value').eq('key', key).maybeSingle();
     let list: string[] = [];
     try { list = JSON.parse(row?.value || '[]'); } catch { list = []; }
+    if (!Array.isArray(list)) list = [];
 
     if (action === 'post') {
-      if (!list.includes(id)) list.push(id);
+      if (!list.map(String).includes(strId)) list.push(strId);
     } else {
-      list = list.filter(item => item !== id);
+      list = list.filter(item => String(item) !== strId);
     }
 
     await supabase.from('settings').upsert([{ key, value: JSON.stringify(list) }], { onConflict: 'key' });
@@ -992,42 +1055,26 @@ router.put('/settings', validateTelegramAuth, requireAdminOrWorker, async (req: 
   }
 });
 
-// ── Helper: check and auto post in background when threshold reached ─────────
+// ── Helper: non-destructive milestone check after deposit/withdrawal approval ──
+// IMPORTANT: Never silently mark newly approved real deposits/withdrawals as posted using a stale
+// preview cache! Real approved rows must stay visible & accurately counted in Channel Proofs until
+// the Admin explicitly posts them to the channel (or removes an item).
 export async function checkAndAutoPostProofs(type: 'deposit' | 'withdrawal'): Promise<void> {
   try {
-    const botToken = process.env.BOT_TOKEN;
-    if (!botToken) return;
-
-    const botUsername = process.env.BOT_USERNAME || 'hdasebingo_bot';
-
-    // Fetch settings
+    const isDeposit = type === 'deposit';
     const { data: sRows } = await supabase
       .from('settings')
       .select('key, value')
       .in('key', [
-        'channel_post_deposit_threshold',
-        'channel_post_deposit_enabled',
-        'channel_post_withdraw_threshold',
-        'channel_post_withdraw_enabled',
-        'channel_post_target',
-        'channel_link',
-        'last_channel_post_deposit_at',
-        'last_channel_post_withdraw_at',
-        'last_channel_post_deposit_image',
-        'last_channel_post_withdraw_image',
-        'last_channel_post_deposit_image_at',
-        'last_channel_post_withdraw_image_at',
-        'posted_deposit_ids',
-        'posted_withdraw_ids'
+        isDeposit ? 'channel_post_deposit_threshold' : 'channel_post_withdraw_threshold',
+        isDeposit ? 'channel_post_deposit_enabled' : 'channel_post_withdraw_enabled',
+        isDeposit ? 'posted_deposit_ids' : 'posted_withdraw_ids',
       ]);
 
     const sMap = Object.fromEntries((sRows || []).map(r => [r.key, r.value]));
-
-    const isDeposit = type === 'deposit';
     const enabled = isDeposit
       ? sMap.channel_post_deposit_enabled !== 'false'
       : sMap.channel_post_withdraw_enabled !== 'false';
-
     if (!enabled) return;
 
     const threshold = parseInt(
@@ -1035,10 +1082,7 @@ export async function checkAndAutoPostProofs(type: 'deposit' | 'withdrawal'): Pr
       10
     ) || 10;
 
-    const lastPostAt = isDeposit ? sMap.last_channel_post_deposit_at : sMap.last_channel_post_withdraw_at;
-    const table = isDeposit ? 'deposits' : 'withdrawals';
     const postedKey = isDeposit ? 'posted_deposit_ids' : 'posted_withdraw_ids';
-
     let postedIds: string[] = [];
     try {
       postedIds = JSON.parse(sMap[postedKey] || '[]');
@@ -1047,84 +1091,11 @@ export async function checkAndAutoPostProofs(type: 'deposit' | 'withdrawal'): Pr
       postedIds = [];
     }
 
-    // Fetch unposted approved records in oldest-first (FIFO) order
-    const unposted = await fetchUnpostedRealRows<{ id: string }>(table, 'id, created_at, updated_at', postedIds, Math.max(threshold, 50));
-    const unpostedCount = unposted.length;
-
-    if (unpostedCount < threshold) {
-      // Threshold not yet reached
-      return;
+    const table = isDeposit ? 'deposits' : 'withdrawals';
+    const realCount = await countUnpostedRealRows(table, postedIds);
+    if (realCount >= threshold) {
+      console.log(`[ChannelProofs] ${type} real milestone reached (${realCount}/${threshold}) — waiting for Admin Channel Proof publish.`);
     }
-
-    const channelId = await resolveProofChannel();
-    const cachedImage = isDeposit ? sMap.last_channel_post_deposit_image : sMap.last_channel_post_withdraw_image;
-
-    // CRITICAL: ONLY post if the exact canvas image is cached on R2 and is fresh!
-    // NEVER send a plain text message, and NEVER send an outdated flyer from a past batch!
-    const imageUpdatedAt = sMap[`last_channel_post_${type}_image_at`];
-    if (!cachedImage || !imageUpdatedAt) {
-      console.log(`Auto-post for ${type} reached milestone (${unpostedCount}/${threshold}), but awaiting fresh canvas flyer render from admin. Plain text fallback skipped.`);
-      return;
-    }
-
-    if (lastPostAt && new Date(imageUpdatedAt) <= new Date(lastPostAt)) {
-      console.log(`Auto-post for ${type}: cached flyer is from previous batch. Waiting for admin to render fresh flyer.`);
-      return;
-    }
-
-    let caption = '';
-    if (isDeposit) {
-      caption =
-        `✅ <b>የተጫዋቾች ዲፖዚት በተሳካ ሁኔታ ገቢ ተደርጓል!</b>\n` +
-        `⚡️ ፈጣን እና አስተማማኝ የሂሳብ መሙያ።\n` +
-        `📞 <b>ለማንኛውም ጥያቄ በቀጥታ ይደውሉ:</b> +251996598686\n\n` +
-        `🎮 <b>አሁኑኑ ይጫወቱ:</b> @${botUsername}`;
-    } else {
-      caption =
-        `💸 <b>የአሸናፊዎች የሽልማት ክፍያ በተሳካ ሁኔታ ተፈጽሟል!</b>\n` +
-        `🎉 ለሁሉም አሸናፊዎቻችን እንኳን ደስ አላችሁ!\n` +
-        `📞 <b>ለማንኛውም ጥያቄ በቀጥታ ይደውሉ:</b> +251996598686\n\n` +
-        `🎮 <b>ይጫወቱ እና ያሸንፉ:</b> @${botUsername}`;
-    }
-
-    // ONLY PLAY BINGO NOW BUTTON
-    const replyMarkup = {
-      inline_keyboard: [
-        [
-          { text: '🎮 አሁኑኑ ይጫወቱ • PLAY NOW', url: `https://t.me/${botUsername}` }
-        ]
-      ]
-    };
-
-    const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: channelId,
-        photo: cachedImage,
-        caption,
-        parse_mode: 'HTML',
-        reply_markup: replyMarkup
-      })
-    });
-
-    const tgData = (await tgRes.json()) as any;
-    if (!tgRes.ok || !tgData.ok) {
-      console.error('Failed to auto-post proof photo to channel:', tgData);
-      return;
-    }
-
-    // Update last post timestamp and record posted IDs
-    const postedBatchIds = unposted.slice(0, threshold).map(r => r.id);
-    const updatedPosted = Array.from(new Set([...postedIds, ...postedBatchIds]));
-    const nowIso = new Date().toISOString();
-
-    await supabase.from('settings').upsert([
-      { key: isDeposit ? 'last_channel_post_deposit_at' : 'last_channel_post_withdraw_at', value: nowIso },
-      { key: postedKey, value: JSON.stringify(updatedPosted) }
-    ], { onConflict: 'key' });
-
-    console.log(`Auto-posted ${type} exact canvas proof to ${channelId} (${threshold} items milestone).`);
   } catch (autoErr) {
     console.error('Error during checkAndAutoPostProofs:', autoErr);
   }
