@@ -136,45 +136,45 @@ export default function Deposit() {
     const isOver30 = secondsLeft <= 0;
     return (
       <div
-        className={`rounded-2xl border px-3.5 py-2.5 flex items-center justify-between gap-2.5 transition-colors ${
+        className={`rounded-xl border px-2.5 py-1.5 flex items-center justify-between gap-2 transition-colors ${
           isOver30
             ? 'bg-emerald-50/90 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
             : 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60'
         }`}
       >
-        <div className="flex items-start gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           <div
-            className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+            className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
               isOver30
                 ? 'bg-emerald-600 text-white'
                 : 'bg-amber-500 text-white'
             }`}
           >
-            {isOver30 ? <UserCheck size={16} /> : <Clock size={16} />}
+            {isOver30 ? <UserCheck size={13} /> : <Clock size={13} />}
           </div>
           <div className="min-w-0">
             <p
-              className={`text-[11px] font-black uppercase tracking-wide leading-tight ${
+              className={`text-[10px] font-black uppercase tracking-wide leading-tight truncate ${
                 isOver30 ? 'text-emerald-800 dark:text-emerald-200' : 'text-amber-800 dark:text-amber-200'
               }`}
             >
               {language === 'am'
-                ? 'የመጀመሪያ ተቀባይ አካውንት ለእርስዎ ተይዟል'
-                : 'Receiver Account Priority Locked'}
+                ? 'ተቀባይ አካውንት ለእርስዎ ተይዟል'
+                : 'Receiver Account Locked'}
             </p>
             <p
-              className={`text-[10px] font-semibold leading-snug mt-0.5 ${
+              className={`text-[9px] font-semibold leading-tight truncate ${
                 isOver30 ? 'text-emerald-700/90 dark:text-emerald-300/90' : 'text-amber-700/90 dark:text-amber-300/90'
               }`}
             >
               {language === 'am'
-                ? 'SMS ወይም ፎቶ እስኪልኩ ድረስ (ከ30 ደቂቃ በላይ ቢቆይም) አካውንቱ አይቀየርም። ከላኩ በኋላ ለሚቀጥለው ሊቀየር ይችላል።'
-                : 'Locked for you until you submit SMS/photo (even over 30 mins). Future deposits may rotate only after you submit.'}
+                ? 'SMS / ፎቶ እስኪልኩ ድረስ አይቀየርም'
+                : 'Locked until you submit SMS/photo'}
             </p>
           </div>
         </div>
         <div
-          className={`px-2.5 py-1.5 rounded-xl font-mono font-black text-xs sm:text-sm tabular-nums shrink-0 shadow-xs border ${
+          className={`px-2 py-1 rounded-lg font-mono font-black text-[11px] tabular-nums shrink-0 shadow-2xs border ${
             isOver30
               ? 'bg-emerald-600 text-white border-emerald-500'
               : 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-700'
@@ -823,7 +823,7 @@ export default function Deposit() {
   // ── STEP: FORM ───────────────────────────────────────────────────────────────
   if (step === 'form' && selected) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-900 pb-16">
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-900 pb-28">
         <style>{`
           @keyframes copyNudge {
             0%, 100% { transform: translateY(0) scale(1); }
@@ -834,16 +834,16 @@ export default function Deposit() {
           }
         `}</style>
         {/* Header */}
-        <div className="bg-white dark:bg-slate-900 px-4 py-3 rounded-b-2xl shadow-sm border-b border-gray-100 dark:border-slate-800 flex items-center justify-between sticky top-0 z-10">
-          <div className="flex items-center space-x-3 min-w-0 flex-1 mr-2">
-            <button onClick={() => setStep('list')} className="p-2 bg-slate-100 dark:bg-slate-800 rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-200 transition-colors shrink-0">
-              <ArrowLeft size={18} />
+        <div className="bg-white dark:bg-slate-900 px-3.5 py-2 rounded-b-2xl shadow-sm border-b border-gray-100 dark:border-slate-800 flex items-center justify-between sticky top-0 z-10">
+          <div className="flex items-center space-x-2.5 min-w-0 flex-1 mr-2">
+            <button onClick={() => setStep('list')} className="p-1.5 bg-slate-100 dark:bg-slate-800 rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-200 transition-colors shrink-0">
+              <ArrowLeft size={16} />
             </button>
             <div className="min-w-0 flex-1">
-              <h1 className="font-black text-slate-800 dark:text-slate-100 text-base leading-tight truncate">
+              <h1 className="font-black text-slate-800 dark:text-slate-100 text-sm leading-tight truncate">
                 {t[language].deposit.depositVia} {typeLabels[selected.type] || selected.name}
               </h1>
-              <p className="text-[11px] text-slate-400 font-semibold truncate">
+              <p className="text-[10px] text-slate-400 font-semibold truncate">
                 {selected.name}
               </p>
             </div>
@@ -853,59 +853,61 @@ export default function Deposit() {
           <button
             type="button"
             onClick={() => openVideoModal(0)}
-            className="relative flex items-center space-x-1.5 px-2.5 py-1.5 rounded-full bg-gradient-to-r from-red-600 via-rose-500 to-amber-500 hover:from-red-500 hover:to-amber-400 text-white shadow-md shadow-red-500/20 active:scale-95 transition-all text-xs font-black border border-white/20 shrink-0"
+            className="relative flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-gradient-to-r from-red-600 via-rose-500 to-amber-500 hover:from-red-500 hover:to-amber-400 text-white shadow-md shadow-red-500/20 active:scale-95 transition-all text-xs font-black border border-white/20 shrink-0"
           >
             <span className="relative flex h-4 w-4 items-center justify-center rounded-full bg-white/25 text-white">
               <Play size={9} className="fill-white ml-0.5" />
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-40 duration-1000" />
             </span>
-            <span className="text-[11px] font-black tracking-wide whitespace-nowrap">
+            <span className="text-[10.5px] font-black tracking-wide whitespace-nowrap">
               {language === 'am' ? 'ቪዲዮ' : 'Video'}
             </span>
           </button>
         </div>
 
-        <div className="p-3.5 space-y-3">
+        <div className="px-3 py-2 space-y-2">
           {renderSessionTimerBanner()}
 
           {/* Card 1: Single Assigned Worker Bank & Account Details, 1-Tap Copy & Min Deposit */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-3">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 p-2.5">
             <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider">
                   {t[language].deposit.sendMoneyTo}
                 </span>
-                <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-100 dark:border-emerald-900/40">
+                <span className="text-[9.5px] font-black text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-100 dark:border-emerald-900/40">
                   Min: {selected.min_deposit.toLocaleString('en-US')} ETB
                 </span>
               </div>
 
-              <div className="flex items-center space-x-3">
+              <div className="flex items-center space-x-2.5">
                 {selected.logo_url ? (
-                  <img src={selected.logo_url} alt="logo" className="w-12 h-12 rounded-xl object-contain bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-1 flex-shrink-0" />
+                  <img src={selected.logo_url} alt="logo" className="w-10 h-10 rounded-xl object-contain bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700/60 p-1 flex-shrink-0" />
                 ) : (
-                  <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 font-bold text-xs flex-shrink-0">
+                  <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 font-bold text-xs flex-shrink-0">
                     {selected.type}
                   </div>
                 )}
                 <div className="flex-1 min-w-0">
-                  <span className="font-black text-slate-800 dark:text-slate-100 text-sm truncate block">
-                    {selected.name}
-                  </span>
-                  {selected.worker_name && (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 mt-0.5">
-                      <UserCheck size={11} />
-                      <span>{language === 'am' ? `አረጋጋጭ: ${selected.worker_name}` : `Desk: ${selected.worker_name}`}</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-black text-slate-800 dark:text-slate-100 text-xs truncate">
+                      {selected.name}
                     </span>
-                  )}
-                  <div className="mt-1 flex items-center justify-between gap-2">
-                    <span className="font-black text-lg text-slate-900 dark:text-slate-100 tracking-wider select-all truncate">
+                    {selected.worker_name && (
+                      <span className="inline-flex items-center gap-1 text-[9.5px] font-bold text-indigo-600 dark:text-indigo-400 shrink-0 truncate max-w-[48%]">
+                        <UserCheck size={10} />
+                        <span className="truncate">{language === 'am' ? selected.worker_name : `Desk: ${selected.worker_name}`}</span>
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-between gap-2">
+                    <span className="font-black text-base text-slate-900 dark:text-slate-100 tracking-wider select-all truncate">
                       {selected.account_number}
                     </span>
                     <button
                       type="button"
                       onClick={() => copyToClipboard(selected.account_number)}
-                      className={`relative flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-black transition-all active:scale-95 shadow-sm shrink-0 ${
+                      className={`relative flex items-center space-x-1 px-2.5 py-1 rounded-xl text-[11px] font-black transition-all active:scale-95 shadow-sm shrink-0 ${
                         copied
                           ? 'bg-emerald-500 text-white shadow-emerald-500/30'
                           : 'bg-amber-400 hover:bg-amber-500 text-slate-950 shadow-amber-400/40 animate-copy-nudge'
@@ -913,12 +915,12 @@ export default function Deposit() {
                     >
                       {copied ? (
                         <>
-                          <Check size={12} strokeWidth={3} />
+                          <Check size={11} strokeWidth={3} />
                           <span>{t[language].deposit.copySuccess}</span>
                         </>
                       ) : (
                         <>
-                          <Copy size={12} />
+                          <Copy size={11} />
                           <span>{t[language].deposit.copy}</span>
                         </>
                       )}
@@ -930,12 +932,12 @@ export default function Deposit() {
           </div>
 
           {/* Card 2: Amount Input */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 p-3">
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-[10px] font-black text-slate-400 uppercase tracking-wider">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 p-2.5">
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider">
                 {t[language].deposit.amountSent}
               </label>
-              <span className="text-[10px] text-slate-400 font-semibold">
+              <span className="text-[9.5px] text-slate-400 font-semibold">
                 ETB
               </span>
             </div>
@@ -944,36 +946,36 @@ export default function Deposit() {
                 type="number"
                 min={selected.min_deposit}
                 placeholder={`Minimum ${selected.min_deposit.toLocaleString()} ETB`}
-                className="w-full h-11 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-base font-black outline-none focus:border-amber-400 focus:bg-white dark:focus:bg-slate-900 transition-all text-slate-800 dark:text-slate-100"
+                className="w-full h-10 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl px-3 text-sm font-black outline-none focus:border-amber-400 focus:bg-white dark:focus:bg-slate-900 transition-all text-slate-800 dark:text-slate-100"
                 value={amount}
                 onChange={(e) => { setAmount(e.target.value); setError(''); }}
               />
-              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-black text-slate-400">
+              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-black text-slate-400">
                 ETB
               </span>
             </div>
           </div>
 
           {/* Card 3: Payment Proof (PRIMARY: Full Transaction SMS / FT Text + SECONDARY: Optional Screenshot Button) */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 p-3.5 space-y-3">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 p-2.5 space-y-2">
             {/* PRIMARY OPTION: Attention-Seeking Full SMS / Transaction Message Card */}
-            <div className="rounded-2xl bg-gradient-to-br from-amber-50 via-orange-50/70 to-emerald-50/50 dark:from-amber-950/35 dark:via-slate-900 dark:to-emerald-950/25 border-2 border-amber-300/90 dark:border-amber-500/50 p-3 space-y-2 shadow-sm">
+            <div className="rounded-xl bg-gradient-to-br from-amber-50 via-orange-50/70 to-emerald-50/50 dark:from-amber-950/35 dark:via-slate-900 dark:to-emerald-950/25 border-2 border-amber-300/90 dark:border-amber-500/50 p-2.5 space-y-1.5 shadow-2xs">
               <div className="flex items-center justify-between gap-2">
-                <label className="text-[10.5px] font-black text-slate-800 dark:text-amber-200 uppercase tracking-wide flex items-center gap-1.5 min-w-0">
-                  <FileText size={13} className="text-orange-500 shrink-0" />
+                <label className="text-[10px] font-black text-slate-800 dark:text-amber-200 uppercase tracking-wide flex items-center gap-1 min-w-0">
+                  <FileText size={12} className="text-orange-500 shrink-0" />
                   <span className="truncate">
                     {language === 'am' ? 'ሙሉ የግብይት SMS / FT መልዕክት' : 'FULL TRANSACTION SMS / FT MESSAGE'}
                   </span>
                 </label>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-orange-500 via-amber-500 to-rose-500 text-white text-[9px] font-black uppercase tracking-wider shadow-xs shrink-0 animate-pulse">
-                  <Sparkles size={9} />
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-orange-500 via-amber-500 to-rose-500 text-white text-[8.5px] font-black uppercase tracking-wider shadow-xs shrink-0 animate-pulse">
+                  <Sparkles size={8} />
                   <span>{language === 'am' ? '⚡ በጣም ፈጣን' : '⚡ FASTEST'}</span>
                 </span>
               </div>
 
               <div className="relative">
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={transactionRef}
                   onChange={(e) => {
                     setTransactionRef(e.target.value);
@@ -981,20 +983,20 @@ export default function Deposit() {
                   }}
                   placeholder={
                     language === 'am'
-                      ? 'ከባንክ / ቴሌብር የደረሰዎትን ሙሉ የ SMS መልዕክት እዚህ ፔስት (Paste) ያድርጉ ወይም FT ቁጥር ይጻፉ...'
-                      : 'Paste the full Telebirr / Bank SMS confirmation message here (or enter FT number)...'
+                      ? 'ሙሉ የባንክ / ቴሌብር SMS እዚህ Paste ያድርጉ ወይም FT ቁጥር ይጻፉ...'
+                      : 'Paste the full Telebirr / Bank SMS here (or enter FT number)...'
                   }
-                  className="w-full bg-white dark:bg-slate-800/90 border border-amber-200 dark:border-slate-700 rounded-xl p-2.5 pr-16 text-xs font-bold outline-none focus:border-orange-500 focus:ring-2 focus:ring-amber-400/30 transition-all text-slate-800 dark:text-slate-100 placeholder:text-slate-400 resize-none leading-relaxed"
+                  className="w-full bg-white dark:bg-slate-800/90 border border-amber-200 dark:border-slate-700 rounded-xl p-2 pr-14 text-[11.5px] font-bold outline-none focus:border-orange-500 focus:ring-2 focus:ring-amber-400/30 transition-all text-slate-800 dark:text-slate-100 placeholder:text-slate-400 resize-none leading-snug"
                 />
-                <div className="absolute right-2 top-2 flex items-center gap-1">
+                <div className="absolute right-1.5 top-1.5 flex items-center gap-1">
                   {transactionRef ? (
                     <button
                       type="button"
                       onClick={() => setTransactionRef('')}
-                      className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-500 hover:text-rose-600 flex items-center justify-center cursor-pointer"
+                      className="w-6 h-6 rounded-lg bg-slate-100 dark:bg-slate-700 text-slate-500 hover:text-rose-600 flex items-center justify-center cursor-pointer"
                       title="Clear"
                     >
-                      <X size={13} />
+                      <X size={12} />
                     </button>
                   ) : (
                     <button
@@ -1020,26 +1022,23 @@ export default function Deposit() {
                 </div>
               </div>
 
-              <p className="text-[10px] font-bold text-amber-900/80 dark:text-amber-300/90 leading-snug flex items-center gap-1">
-                <span>💡</span>
-                <span>
-                  {language === 'am'
-                    ? 'ሙሉ የ SMS መልዕክቱን ብቻ በማስገባት ፎቶ ሳይጭኑ በፍጥነት ማረጋገጥ ይችላሉ!'
-                    : 'Best for slow internet! Just paste your full bank/Telebirr SMS text — no image needed.'}
-                </span>
+              <p className="text-[9.5px] font-bold text-amber-900/80 dark:text-amber-300/90 leading-tight truncate">
+                💡 {language === 'am'
+                  ? 'ሙሉ SMS ብቻ በማስገባት ፎቶ ሳይጭኑ በፍጥነት ያረጋግጡ!'
+                  : 'Best for slow internet! Paste SMS text — no image needed.'}
               </p>
             </div>
 
             {/* SECONDARY OPTION: Optional Screenshot Button */}
             <div>
               {file ? (
-                <div className="h-14 bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 rounded-xl px-3 flex items-center justify-between">
-                  <div className="flex items-center space-x-2.5 overflow-hidden">
-                    <img src={URL.createObjectURL(file)} alt="Receipt" className="w-10 h-10 object-cover rounded-lg border border-emerald-300 flex-shrink-0" />
+                <div className="h-12 bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 rounded-xl px-2.5 flex items-center justify-between">
+                  <div className="flex items-center space-x-2 overflow-hidden">
+                    <img src={URL.createObjectURL(file)} alt="Receipt" className="w-8 h-8 object-cover rounded-lg border border-emerald-300 flex-shrink-0" />
                     <div className="min-w-0">
-                      <p className="text-xs font-black text-emerald-800 dark:text-emerald-200 truncate">{file.name}</p>
-                      <p className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center space-x-1">
-                        <Check size={11} strokeWidth={3} />
+                      <p className="text-[11px] font-black text-emerald-800 dark:text-emerald-200 truncate">{file.name}</p>
+                      <p className="text-[9.5px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center space-x-1">
+                        <Check size={10} strokeWidth={3} />
                         <span>{language === 'am' ? 'ስክሪንሾት ተያይዟል' : 'Screenshot Attached'}</span>
                       </p>
                     </div>
@@ -1047,27 +1046,24 @@ export default function Deposit() {
                   <button
                     type="button"
                     onClick={() => setFile(null)}
-                    className="w-7 h-7 rounded-full bg-rose-100 hover:bg-rose-200 text-rose-600 flex items-center justify-center flex-shrink-0 ml-2 cursor-pointer"
+                    className="w-6 h-6 rounded-full bg-rose-100 hover:bg-rose-200 text-rose-600 flex items-center justify-center flex-shrink-0 ml-2 cursor-pointer"
                   >
-                    <X size={13} strokeWidth={2.5} />
+                    <X size={12} strokeWidth={2.5} />
                   </button>
                 </div>
               ) : (
-                <label className="w-full py-2.5 px-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between cursor-pointer active:scale-[0.99] transition-all">
-                  <div className="flex items-center space-x-2.5">
-                    <div className="w-7 h-7 rounded-lg bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
-                      <UploadCloud size={15} />
+                <label className="w-full py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between cursor-pointer active:scale-[0.99] transition-all">
+                  <div className="flex items-center space-x-2 min-w-0">
+                    <div className="w-6 h-6 rounded-lg bg-slate-200/80 dark:bg-slate-700 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                      <UploadCloud size={13} />
                     </div>
-                    <div>
-                      <p className="text-xs font-black text-slate-700 dark:text-slate-200 leading-tight">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-black text-slate-700 dark:text-slate-200 leading-tight truncate">
                         {language === 'am' ? 'ወይም ስክሪንሾት ፎቶ ጫን' : 'Or Upload Receipt Screenshot'}
-                      </p>
-                      <p className="text-[9.5px] text-slate-400 font-semibold leading-tight">
-                        {language === 'am' ? 'አማራጭ — ፎቶ መላክ ከፈለጉ' : 'Optional button if you prefer an image'}
                       </p>
                     </div>
                   </div>
-                  <span className="text-[10px] font-black text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 px-2.5 py-1 rounded-lg shadow-2xs">
+                  <span className="text-[10px] font-black text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 px-2 py-0.5 rounded-lg shadow-2xs shrink-0">
                     {language === 'am' ? 'ምረጥ' : 'Upload'}
                   </span>
                   <input type="file" accept="image/*" className="hidden" onChange={(e) => { setFile(e.target.files?.[0] || null); setError(''); }} />
@@ -1078,17 +1074,17 @@ export default function Deposit() {
 
           {/* Error */}
           {error && (
-            <div className="bg-rose-50 border border-rose-100 rounded-xl p-2.5 flex items-center space-x-2">
-              <AlertCircle size={15} className="text-rose-500 flex-shrink-0" />
-              <p className="text-xs font-bold text-rose-600">{error}</p>
+            <div className="bg-rose-50 border border-rose-100 rounded-xl p-2 flex items-center space-x-2">
+              <AlertCircle size={14} className="text-rose-500 flex-shrink-0" />
+              <p className="text-[11px] font-bold text-rose-600">{error}</p>
             </div>
           )}
 
-          {/* Submit Button */}
+          {/* Submit Button — Always clearly visible on single mobile screen & never covered by bottom navbar */}
           <button
             onClick={handleSubmit}
             disabled={submitting}
-            className="w-full h-12 bg-amber-400 hover:bg-amber-500 active:scale-95 text-slate-950 font-black rounded-2xl shadow-sm text-base transition-all disabled:opacity-50 flex items-center justify-center space-x-2 cursor-pointer"
+            className="w-full h-11 bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-500 hover:to-amber-600 active:scale-95 text-slate-950 font-black rounded-2xl shadow-md shadow-amber-400/25 text-sm transition-all disabled:opacity-50 flex items-center justify-center space-x-2 cursor-pointer"
           >
             {submitting ? (
               <div className="flex items-center space-x-2">
