@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { ArrowLeft, Settings, Save, Gift, Users, Headphones, Megaphone, CheckCircle2, AlertCircle, Phone, PhoneCall, CalendarDays, ToggleLeft, ToggleRight, KeyRound, Copy, Check, Eye, EyeOff, ShieldCheck, LogOut } from 'lucide-react';
+import { ArrowLeft, Settings, Save, Gift, Users, Headphones, Megaphone, CheckCircle2, AlertCircle, Phone, PhoneCall, CalendarDays, ToggleLeft, ToggleRight, KeyRound, Copy, Check, Eye, EyeOff, ShieldCheck, LogOut, Smartphone, Trash2, Clock } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
@@ -46,6 +46,16 @@ export default function AdminSettings() {
   const [passLoading, setPassLoading] = useState(false);
   const [passError, setPassError] = useState<string | null>(null);
   const [passSuccess, setPassSuccess] = useState<string | null>(null);
+  const [pwaDevice, setPwaDevice] = useState<{
+    bound: boolean;
+    device_name: string | null;
+    device_id_masked: string | null;
+    bound_at: string | null;
+    session_active: boolean;
+    session_expires_at: number | null;
+    remaining_ms: number;
+  } | null>(null);
+  const [revokingDevice, setRevokingDevice] = useState(false);
 
   // ── Weekend Bonus state ────────────────────────────────────────────────────
   const [wkEnabled, setWkEnabled] = useState(false);
@@ -94,7 +104,47 @@ export default function AdminSettings() {
     }
   };
 
-  useEffect(() => { fetchSettings(); }, []);
+  const fetchPwaDevice = async () => {
+    if (user?.role !== 'admin') return;
+    try {
+      const res = await fetch(`${API_URL}/auth/admin-pwa-device`, { headers: getHeaders() });
+      if (res.ok) {
+        const d = await res.json();
+        setPwaDevice(d.device || null);
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    fetchSettings();
+    fetchPwaDevice();
+  }, [user?.role]);
+
+  const handleRevokePwaDevice = async () => {
+    if (!confirm('Remove the bound PWA device? That browser will be automatically logged out and a new device can sign in next.')) {
+      return;
+    }
+    setRevokingDevice(true);
+    try {
+      const res = await fetch(`${API_URL}/auth/admin-pwa-device`, {
+        method: 'DELETE',
+        headers: getHeaders(),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(d.error || 'Failed to remove device');
+      }
+      showToast('success', 'PWA device lock removed!');
+      if (typeof WebApp !== 'undefined' && WebApp.HapticFeedback) {
+        WebApp.HapticFeedback.notificationOccurred('success');
+      }
+      await fetchPwaDevice();
+    } catch (err: any) {
+      showToast('error', err.message || 'Failed to remove bound device');
+    } finally {
+      setRevokingDevice(false);
+    }
+  };
 
   if (!user || (user.role !== 'admin' && !(user.role === 'worker' && user.permissions?.settings))) {
     return <div className="p-10 text-center font-bold text-slate-600">Access Denied</div>;
@@ -417,6 +467,63 @@ export default function AdminSettings() {
                 <p className="text-[9.5px] text-slate-400 font-medium leading-snug text-center">
                   After setting a password, open the PWA app &rarr; tap <strong>Login</strong> &rarr; enter ID <strong className="font-mono text-slate-600">{user?.telegram_id}</strong> and your password.
                 </p>
+
+                {/* Admin-only Single-Device Lock & 5-Min Auto-Logout Security Panel */}
+                {user?.role === 'admin' && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-black text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                        <Smartphone size={12} className="text-indigo-600" />
+                        <span>Single-Device PWA Lock</span>
+                      </span>
+                      <span
+                        className={`text-[9px] font-black px-2 py-0.5 rounded-full border ${
+                          pwaDevice?.bound
+                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                            : 'bg-slate-100 text-slate-500 border-slate-200'
+                        }`}
+                      >
+                        {pwaDevice?.bound ? '1 Device Locked' : 'Unlocked'}
+                      </span>
+                    </div>
+
+                    {pwaDevice?.bound ? (
+                      <div className="bg-white border border-slate-200/80 rounded-lg p-2 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                          <span className="font-black text-slate-800 truncate">{pwaDevice.device_name || 'PWA Browser'}</span>
+                          <span className="font-mono text-[9.5px] text-slate-400 shrink-0">{pwaDevice.device_id_masked}</span>
+                        </div>
+                        <div className="flex items-center justify-between text-[9.5px] font-bold text-slate-500">
+                          <span className="flex items-center gap-1">
+                            <Clock size={10} className="text-amber-500" />
+                            {pwaDevice.session_active
+                              ? `Session active (${Math.ceil((pwaDevice.remaining_ms || 0) / 1000)}s left / 5m max)`
+                              : '5-min session expired (device still locked)'}
+                          </span>
+                        </div>
+                        {isInsideTelegram ? (
+                          <button
+                            type="button"
+                            onClick={handleRevokePwaDevice}
+                            disabled={revokingDevice}
+                            className="w-full h-8 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10.5px] font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all"
+                          >
+                            <Trash2 size={12} />
+                            <span>{revokingDevice ? 'Removing...' : 'Remove Bound Device (Allow New Device)'}</span>
+                          </button>
+                        ) : (
+                          <p className="text-[9.5px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 leading-snug">
+                            Locked to this device with 5-minute auto-logout. To switch devices, remove this device from Admin Settings inside Telegram.
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[9.5px] font-semibold text-slate-500 leading-snug">
+                        No PWA device is bound yet. The first device that logs in with your Admin ID + password locks exclusively (with 5-minute auto-logout) until removed here from Telegram.
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 

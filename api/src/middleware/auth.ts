@@ -1,10 +1,22 @@
 import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { supabase } from '../services/supabase';
+import { verifyAdminPwaSession } from '../services/adminPwaSecurity';
 
 export interface AuthRequest extends Request {
   telegramUser?: { id: number | string; first_name: string; last_name?: string; username?: string; };
   pwaUser?: any;
+  pwaTokenPayload?: PwaTokenPayload;
+  authSource?: 'telegram' | 'pwa';
+}
+
+export interface PwaTokenPayload {
+  telegram_id: string;
+  id?: string;
+  role?: string;
+  device_id?: string;
+  session_id?: string;
+  exp?: number;
 }
 
 // ── Password Hashing Utilities ──────────────────────────────────────────────
@@ -30,18 +42,18 @@ function getAuthSecret(): string {
   return process.env.JWT_SECRET || process.env.BOT_TOKEN || 'hdase-bingo-pwa-secret-fallback-key-2026';
 }
 
-export function generatePwaToken(payload: { telegram_id: string; id?: string; exp?: number }): string {
+export function generatePwaToken(payload: PwaTokenPayload): string {
   const secret = getAuthSecret();
   const tokenPayload = {
     ...payload,
-    exp: payload.exp || (Date.now() + 30 * 24 * 60 * 60 * 1000), // 30 days
+    exp: payload.exp || (Date.now() + 30 * 24 * 60 * 60 * 1000), // 30 days default for players
   };
   const data = Buffer.from(JSON.stringify(tokenPayload)).toString('base64url');
   const signature = crypto.createHmac('sha256', secret).update(data).digest('base64url');
   return `${data}.${signature}`;
 }
 
-export function verifyPwaToken(token: string): { telegram_id: string; id?: string; exp?: number } | null {
+export function verifyPwaToken(token: string): PwaTokenPayload | null {
   try {
     if (!token || typeof token !== 'string') return null;
     const parts = token.split('.');
@@ -83,6 +95,7 @@ export async function validateTelegramAuth(req: AuthRequest, res: Response, next
         const userData = params.get('user');
         if (userData) {
           req.telegramUser = JSON.parse(decodeURIComponent(userData));
+          req.authSource = 'telegram';
           next();
           return;
         }
@@ -125,12 +138,26 @@ export async function validateTelegramAuth(req: AuthRequest, res: Response, next
         return;
       }
 
+      if (user.role === 'admin') {
+        const headerDevId = req.headers['x-device-id'] as string | undefined;
+        const sessionCheck = await verifyAdminPwaSession(user.telegram_id, payload, headerDevId);
+        if (!sessionCheck.valid) {
+          res.status(401).json({
+            error: sessionCheck.reason,
+            code: 'ADMIN_PWA_EXPIRED',
+          });
+          return;
+        }
+      }
+
       req.telegramUser = {
         id: user.telegram_id,
         first_name: user.first_name || 'Player',
         username: user.username || user.first_name,
       };
       req.pwaUser = user;
+      req.pwaTokenPayload = payload;
+      req.authSource = 'pwa';
       next();
       return;
     } catch (err: any) {
@@ -162,13 +189,14 @@ export async function optionalTelegramAuth(req: AuthRequest, _res: Response, nex
         const userData = params.get('user');
         if (userData) {
           req.telegramUser = JSON.parse(decodeURIComponent(userData));
+          req.authSource = 'telegram';
           return next();
         }
       }
     } catch {}
   }
 
-  let pwaToken = req.headers['x-pwa-auth'] as string;
+  let pwaToken = (req.headers['x-pwa-auth'] || req.headers['x-pwa-token']) as string;
   if (!pwaToken && req.headers['authorization']) {
     const authHeader = req.headers['authorization'] as string;
     if (authHeader.startsWith('Bearer ')) {
@@ -187,12 +215,22 @@ export async function optionalTelegramAuth(req: AuthRequest, _res: Response, nex
           .maybeSingle();
 
         if (user && user.status !== 'inactive') {
-          req.telegramUser = {
-            id: user.telegram_id,
-            first_name: user.first_name || 'Player',
-            username: user.username || user.first_name,
-          };
-          req.pwaUser = user;
+          let allowAdmin = true;
+          if (user.role === 'admin') {
+            const headerDevId = req.headers['x-device-id'] as string | undefined;
+            const sessionCheck = await verifyAdminPwaSession(user.telegram_id, payload, headerDevId);
+            allowAdmin = sessionCheck.valid;
+          }
+          if (allowAdmin) {
+            req.telegramUser = {
+              id: user.telegram_id,
+              first_name: user.first_name || 'Player',
+              username: user.username || user.first_name,
+            };
+            req.pwaUser = user;
+            req.pwaTokenPayload = payload;
+            req.authSource = 'pwa';
+          }
         }
       } catch {}
     }

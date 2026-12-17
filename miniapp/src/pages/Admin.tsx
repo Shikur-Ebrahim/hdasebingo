@@ -8,9 +8,30 @@ import { supabase } from '../lib/supabase';
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 export default function Admin() {
-  const { user, logoutPwa } = useGameStore();
+  const { user, logoutPwa, adminSessionExpiresAt, setAuthModalOpen } = useGameStore();
   const isInsideTelegram =
     typeof WebApp !== 'undefined' && Boolean(WebApp.initData && WebApp.initData.trim() !== '');
+  const [pwaSecondsLeft, setPwaSecondsLeft] = useState<number>(() => {
+    if (!adminSessionExpiresAt) return 300;
+    return Math.max(0, Math.floor((adminSessionExpiresAt - Date.now()) / 1000));
+  });
+
+  useEffect(() => {
+    if (isInsideTelegram || user?.role !== 'admin' || !adminSessionExpiresAt) return;
+    const tick = () => {
+      const rem = Math.max(0, Math.floor((adminSessionExpiresAt - Date.now()) / 1000));
+      setPwaSecondsLeft(rem);
+      if (rem <= 0) {
+        logoutPwa();
+        setAuthModalOpen(true);
+      }
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, [isInsideTelegram, user?.role, adminSessionExpiresAt, logoutPwa, setAuthModalOpen]);
+
+  const fmtSessionLeft = `${String(Math.floor(pwaSecondsLeft / 60)).padStart(2, '0')}:${String(pwaSecondsLeft % 60).padStart(2, '0')}`;
   const [stats, setStats] = useState({ 
     pendingDeposits: 0, 
     pendingWithdrawals: 0, 
@@ -127,11 +148,18 @@ export default function Admin() {
   return (
     <div className="flex flex-col min-h-screen bg-slate-50  p-4 pt-6 pb-8">
       {!isInsideTelegram && (
-        <div className="mb-3 bg-white rounded-2xl border border-slate-200 px-3.5 py-2.5 flex items-center justify-between shadow-xs">
+        <div className="mb-3 bg-white rounded-2xl border border-slate-200 px-3.5 py-2.5 flex items-center justify-between shadow-xs gap-2">
           <div className="min-w-0">
-            <p className="text-[10px] font-black text-violet-600 uppercase tracking-wider leading-none">
-              PWA Admin Session
-            </p>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <p className="text-[10px] font-black text-violet-600 uppercase tracking-wider leading-none">
+                PWA Admin Session
+              </p>
+              {user.role === 'admin' && (
+                <span className="text-[9.5px] font-mono font-black px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200">
+                  ⏱ {fmtSessionLeft}
+                </span>
+              )}
+            </div>
             <p className="text-xs font-bold text-slate-700 truncate mt-1">
               {user.first_name} • ID: <span className="font-mono font-black">{user.telegram_id}</span>
             </p>

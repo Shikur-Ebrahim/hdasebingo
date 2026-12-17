@@ -708,19 +708,20 @@ export function buildTargetWinPlan(
   const topSliceCount = chosenFamily === 'line' ? Math.min(4, pool.length) : Math.min(targetCartelas.length, pool.length);
   const chosen = pool[Math.floor(Math.random() * Math.max(1, topSliceCount))];
 
-  // Adaptive natural game length based on crowd size: keeps calls natural without risking huge tie clusters
+  // Natural game length: strictly >= 10 calls (11-17 balls depending on room crowd size)
+  // so wins mirror organic live Bingo games and cannot be detected as accelerated.
   const oppCount = opponents.length;
-  let minCalls = 9;
-  let maxCalls = 15;
+  let minCalls = 11;
+  let maxCalls = 16;
   if (oppCount >= 120) {
-    minCalls = 8;
-    maxCalls = 12;
-  } else if (oppCount >= 40) {
-    minCalls = 9;
-    maxCalls = 13;
-  } else if (oppCount <= 6) {
     minCalls = 10;
-    maxCalls = 17;
+    maxCalls = 13;
+  } else if (oppCount >= 40) {
+    minCalls = 11;
+    maxCalls = 15;
+  } else if (oppCount <= 6) {
+    minCalls = 12;
+    maxCalls = 18;
   }
   const targetTotalCalls = minCalls + Math.floor(Math.random() * (maxCalls - minCalls + 1));
 
@@ -740,7 +741,7 @@ export function buildTargetWinPlan(
     patternType: chosen.type,
     patternLabel: chosen.label,
     targetNumbers: [...chosen.nums],
-    targetTotalCalls: Math.max(chosen.nums.length + 2, targetTotalCalls),
+    targetTotalCalls: Math.max(10, chosen.nums.length + 5, targetTotalCalls),
     allTargetPatternSets,
   };
 }
@@ -748,9 +749,9 @@ export function buildTargetWinPlan(
 /**
  * Pure ball-selection helper when a TargetWinPlan is active on a game.
  * Picks a valid ball in 1..75 for ALL players in the game such that:
- * 1) Opponents do NOT complete Bingo before or at the same time as the target user (dangerCount === 0).
- * 2) The target user's randomly selected winning pattern (4 corners / middle corner / 1 line)
- *    completes cleanly & organically around targetTotalCalls.
+ * 1) Game reaches >= 10 calls with organic filler + pattern spacing (looks 100% natural).
+ * 2) Opponents do NOT complete Bingo before or at the same time as the target user (dangerCount === 0).
+ * 3) Target user hits Bingo cleanly on their randomly chosen pattern (4 corners / middle corner / 1 line).
  */
 export function selectTargetedNextNumber(
   plan: TargetWinPlan,
@@ -827,7 +828,7 @@ export function selectTargetedNextNumber(
       danger: dangerCount[b],
       blocker: winBallBlockerCount[b],
       near: nearDangerCount[b],
-      jitter: addJitter ? Math.random() : 0,
+      jitter: addJitter ? Math.random() * 0.85 : 0,
     }));
     scored.sort((a, b) => {
       if (a.danger !== b.danger) return a.danger - b.danger;
@@ -838,7 +839,7 @@ export function selectTargetedNextNumber(
     return scored[0].b;
   };
 
-  // Safe filler balls: NOT completing the target pattern prematurely and NOT causing any opponent to win
+  // Safe filler balls: NOT completing any target pattern prematurely and NOT causing any opponent to win
   const safeFillers = uncalled.filter(
     (b) => !remPattern.includes(b) && !targetUnplannedWinBalls.has(b) && dangerCount[b] === 0
   );
@@ -850,24 +851,28 @@ export function selectTargetedNextNumber(
     return pickBestFromList(nonOpponentWin.length > 0 ? nonOpponentWin : uncalled);
   }
 
-  const earlyFloor = options?.earlyCall8Enabled ? 9 : 8;
+  // Enforce >= 10 total calls organically (and always past 8-call early bonus)
+  const earlyFloor = Math.max(10, options?.earlyCall8Enabled ? 11 : 10);
   const effectiveTargetCalls = Math.max(plan.targetTotalCalls, earlyFloor);
 
   // Case B: Down to the final 1 ball to complete the target pattern!
   if (remPattern.length === 1) {
     const winBall = remPattern[0];
     const dangerBallsCount = uncalled.reduce((acc, b) => acc + (dangerCount[b] > 0 ? 1 : 0), 0);
-    const cleanFillers = safeFillers.filter((f) => winBallBlockerCount[f] === 0 && nearDangerCount[f] <= 2);
+    const cleanFillers = safeFillers.filter((f) => winBallBlockerCount[f] === 0);
 
-    // Only pace with safe fillers while zero opponents are 1-away from tying and winBall stays clean
+    // Hold off delivering final winning ball with safe natural filler balls until we reach >= 10+ target calls
+    const belowFloor = called.length + 1 < earlyFloor;
+    const fillerPool = cleanFillers.length > 0 ? cleanFillers : safeFillers;
     const shouldHoldForPacing =
-      called.length + 1 < effectiveTargetCalls &&
       dangerCount[winBall] === 0 &&
-      dangerBallsCount === 0 &&
-      cleanFillers.length > 0;
+      fillerPool.length > 0 &&
+      (belowFloor || (called.length + 1 < effectiveTargetCalls && dangerBallsCount === 0));
 
     if (shouldHoldForPacing) {
-      return pickBestFromList(cleanFillers);
+      // Pick clean filler avoiding high near-danger spikes so opponent threats stay zero while reaching >= 10 calls
+      const superCleanFillers = fillerPool.filter((f) => nearDangerCount[f] <= 3);
+      return pickBestFromList(superCleanFillers.length > 0 ? superCleanFillers : fillerPool);
     }
 
     // Deliver the winning call!
@@ -888,23 +893,27 @@ export function selectTargetedNextNumber(
   }
 
   // Case C: 2+ balls remain in the chosen target pattern.
-  // Advance pattern balls early (before opponents reach 3/4) while mixing harmless fillers gently.
+  // Pace the pattern balls across calls 1..targetTotalCalls so they mix realistically with B/I/N/G/O filler calls.
   const safePatternBalls = remPattern.filter((b) => dangerCount[b] === 0);
-  const dangerBallsCount = uncalled.reduce((acc, b) => acc + (dangerCount[b] > 0 ? 1 : 0), 0);
+  const patternDirectlyThreatened = remPattern.some((b) => dangerCount[b] > 0 || nearDangerCount[b] >= 3);
   const callsRemainingToTarget = Math.max(1, effectiveTargetCalls - called.length);
 
   if (safePatternBalls.length > 0) {
-    // Advance pattern aggressively if opponents are getting close or we need the turns for targetCalls
-    if (
-      dangerBallsCount > 0 ||
-      safeFillers.length === 0 ||
-      remPattern.length >= callsRemainingToTarget - 1 ||
-      called.length >= 4
-    ) {
+    // Only hurry if a remaining target pattern ball itself risks colliding with an opponent win,
+    // or if safe non-winning fillers are exhausted, or remaining turns before targetCalls require advancing.
+    const urgentTurnBudget = remPattern.length >= Math.max(2, callsRemainingToTarget - 2);
+    if (patternDirectlyThreatened || safeFillers.length === 0 || urgentTurnBudget) {
       return pickBestFromList(safePatternBalls);
     }
-    // Early calls (0..3): mix ~65% pattern progress and ~35% zero-threat filler balls
-    if (Math.random() < 0.65) {
+
+    // Hold at least 2 pattern balls until close to >= 10 call floor when opponents aren't threatening winBall
+    if (remPattern.length === 2 && called.length + 2 < earlyFloor && safeFillers.length > 0) {
+      return pickBestFromList(safeFillers);
+    }
+
+    // Organic spacing probability (~32% - 50%) so filler calls weave naturally across 10-16+ calls
+    const organicRatio = Math.min(0.5, Math.max(0.32, remPattern.length / callsRemainingToTarget));
+    if (Math.random() < organicRatio) {
       return pickBestFromList(safePatternBalls);
     }
     return pickBestFromList(safeFillers);

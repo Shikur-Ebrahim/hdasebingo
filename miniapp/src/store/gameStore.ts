@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware';
 import { User } from '../types';
 import WebApp from '@twa-dev/sdk';
 import { createClient } from '@supabase/supabase-js';
+import { getOrCreateDeviceId } from '../lib/api';
 
 const supabase = createClient(
   import.meta.env.VITE_SUPABASE_URL,
@@ -69,8 +70,9 @@ interface GameStore {
   selectedRoomId: string | null;
   activeBonusDrop: ActiveBonusDrop | null;
   isAuthModalOpen: boolean;
+  adminSessionExpiresAt: number | null;
   setAuthModalOpen: (isOpen: boolean) => void;
-  loginPwa: (user: User, token: string) => void;
+  loginPwa: (user: User, token: string, sessionExpiresAt?: number | null) => void;
   logoutPwa: () => void;
   setLanguage: (lang: 'en' | 'am') => void;
   setProfileOpen: (isOpen: boolean) => void;
@@ -110,6 +112,16 @@ export const useGameStore = create<GameStore>()(
       selectedRoomId: getInitialSelectedRoomId(),
       activeBonusDrop: null,
       isAuthModalOpen: false,
+      adminSessionExpiresAt: (() => {
+        try {
+          if (typeof window !== 'undefined') {
+            const raw = localStorage.getItem('hdase_admin_session_expires_at');
+            const parsed = raw ? Number(raw) : NaN;
+            return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+          }
+        } catch {}
+        return null;
+      })(),
 
       setAuthModalOpen: (isOpen: boolean) => set({ isAuthModalOpen: isOpen }),
       setActiveBonusDrop: (drop: ActiveBonusDrop | null) => set({ activeBonusDrop: drop }),
@@ -133,17 +145,38 @@ export const useGameStore = create<GameStore>()(
           }
         } catch {}
       },
-      loginPwa: (user: User, token: string) => {
+      loginPwa: (user: User, token: string, sessionExpiresAt?: number | null) => {
+        const computedExp =
+          user?.role === 'admin'
+            ? Number(sessionExpiresAt || Date.now() + 5 * 60 * 1000)
+            : null;
         if (typeof window !== 'undefined') {
           localStorage.setItem('hdase_pwa_token', token);
+          if (computedExp) {
+            localStorage.setItem('hdase_admin_session_expires_at', String(computedExp));
+          } else {
+            localStorage.removeItem('hdase_admin_session_expires_at');
+          }
         }
-        set({ user, loading: false, isBlocked: false, isAuthModalOpen: false });
+        set({
+          user,
+          loading: false,
+          isBlocked: false,
+          isAuthModalOpen: false,
+          adminSessionExpiresAt: computedExp,
+        });
       },
       logoutPwa: () => {
         if (typeof window !== 'undefined') {
           localStorage.removeItem('hdase_pwa_token');
+          localStorage.removeItem('hdase_admin_session_expires_at');
         }
-        set({ user: null, loading: false, isAuthModalOpen: false });
+        set({
+          user: null,
+          loading: false,
+          isAuthModalOpen: false,
+          adminSessionExpiresAt: null,
+        });
       },
       setLanguage: (lang) => set({ language: lang }),
       setProfileOpen: (isOpen: boolean) => set({ isProfileOpen: isOpen }),
@@ -415,6 +448,7 @@ export const useGameStore = create<GameStore>()(
                   'Content-Type': 'application/json',
                   'x-pwa-auth': pwaToken,
                   'x-pwa-token': pwaToken,
+                  'x-device-id': getOrCreateDeviceId(),
                 },
               });
               if (response.ok) {
@@ -425,12 +459,29 @@ export const useGameStore = create<GameStore>()(
                 const syncedUser = (data.user && resolvedSelected)
                   ? { ...data.user, room_id: resolvedSelected }
                   : data.user;
-                set({ user: syncedUser, selectedRoomId: resolvedSelected, loading: false, isBlocked: false, isAuthModalOpen: false });
+                const nextAdminExp =
+                  syncedUser?.role === 'admin' && data.session_expires_at
+                    ? Number(data.session_expires_at)
+                    : get().adminSessionExpiresAt;
+                if (typeof window !== 'undefined' && syncedUser?.role === 'admin' && nextAdminExp) {
+                  localStorage.setItem('hdase_admin_session_expires_at', String(nextAdminExp));
+                }
+                set({
+                  user: syncedUser,
+                  selectedRoomId: resolvedSelected,
+                  loading: false,
+                  isBlocked: false,
+                  isAuthModalOpen: false,
+                  adminSessionExpiresAt: syncedUser?.role === 'admin' ? nextAdminExp : null,
+                });
               } else if (response.status === 403) {
-                set({ loading: false, isBlocked: true, user: null });
+                set({ loading: false, isBlocked: true, user: null, adminSessionExpiresAt: null });
               } else {
-                if (typeof window !== 'undefined') localStorage.removeItem('hdase_pwa_token');
-                set({ user: null, loading: false, isAuthModalOpen: false });
+                if (typeof window !== 'undefined') {
+                  localStorage.removeItem('hdase_pwa_token');
+                  localStorage.removeItem('hdase_admin_session_expires_at');
+                }
+                set({ user: null, loading: false, isAuthModalOpen: false, adminSessionExpiresAt: null });
               }
             } else {
               // Visitor without account: allow browsing leaderboard & rooms freely
@@ -450,11 +501,19 @@ export const useGameStore = create<GameStore>()(
           const pwaToken = typeof window !== 'undefined' ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token')) : null;
           const headers: Record<string, string> = { 'Content-Type': 'application/json' };
           if (initData) headers['x-telegram-init-data'] = initData;
-          if (pwaToken) headers['x-pwa-auth'] = pwaToken;
+          if (pwaToken) {
+            headers['x-pwa-auth'] = pwaToken;
+            headers['x-pwa-token'] = pwaToken;
+            headers['x-device-id'] = getOrCreateDeviceId();
+          }
 
           if (!initData && !pwaToken) return;
 
           const res = await fetch(`${API_URL}/player/balance`, { headers });
+          if (res.status === 401 && !initData && pwaToken) {
+            get().logoutPwa();
+            return;
+          }
           if (res.ok) {
             const data = await res.json();
             set((state) => {
@@ -580,6 +639,7 @@ export const useGameStore = create<GameStore>()(
         selectedRoomId: state.selectedRoomId,
         language: state.language,
         isDarkMode: state.isDarkMode,
+        adminSessionExpiresAt: state.adminSessionExpiresAt,
       }),
     }
   )

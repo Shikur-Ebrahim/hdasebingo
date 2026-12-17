@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore, Room } from '../store/gameStore';
+import { getOrCreateDeviceId, getFriendlyDeviceName } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -201,6 +202,8 @@ export function PWAAuthModal() {
         body: JSON.stringify({
           identifier: cleanId,
           password,
+          device_id: getOrCreateDeviceId(),
+          device_name: getFriendlyDeviceName(),
         }),
       });
 
@@ -211,7 +214,7 @@ export function PWAAuthModal() {
 
       setSuccessMsg('Logged in successfully!');
       setTimeout(() => {
-        loginPwa(data.user, data.token);
+        loginPwa(data.user, data.token, data.session_expires_at);
       }, 400);
     } catch (err: any) {
       setError(err.message || 'Login failed');

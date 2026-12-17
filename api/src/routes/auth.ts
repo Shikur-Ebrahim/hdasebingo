@@ -1,6 +1,12 @@
 import { Router } from 'express';
 import { AuthRequest, validateTelegramAuth, hashPassword, verifyPassword, generatePwaToken } from '../middleware/auth';
 import { supabase } from '../services/supabase';
+import {
+  ADMIN_PWA_SESSION_TTL_MS,
+  validateOrBindAdminPwaLogin,
+  getAdminPwaDeviceStatus,
+  revokeAdminPwaDevice,
+} from '../services/adminPwaSecurity';
 
 const router = Router();
 
@@ -34,7 +40,13 @@ router.get('/me', validateTelegramAuth, async (req: AuthRequest, res) => {
       res.status(404).json({ error: 'User not found' });
       return;
     }
-    res.json({ user });
+
+    const session_expires_at =
+      user.role === 'admin' && req.authSource === 'pwa' && req.pwaTokenPayload?.exp
+        ? req.pwaTokenPayload.exp
+        : null;
+
+    res.json({ user, session_expires_at });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -274,6 +286,39 @@ router.post('/login', async (req, res) => {
     const isMatch = verifyPassword(safePassword, user.password_hash);
     if (!isMatch) {
       res.status(401).json({ error: 'Incorrect password. Please try again • የተሳሳተ ይለፍ ቃል' });
+      return;
+    }
+
+    // Admin single-device PWA binding + 5-minute session timeout enforcement
+    if (user.role === 'admin') {
+      const deviceId = (req.body?.device_id || req.headers['x-device-id'] || '') as string;
+      const deviceName = (req.body?.device_name || '') as string;
+      const bindRes = await validateOrBindAdminPwaLogin({
+        telegramId: user.telegram_id,
+        deviceId,
+        deviceName,
+      });
+      if (!bindRes.ok) {
+        res.status(bindRes.status).json({ error: bindRes.error });
+        return;
+      }
+
+      const token = generatePwaToken({
+        telegram_id: user.telegram_id,
+        id: user.id,
+        role: 'admin',
+        device_id: bindRes.record.device_id,
+        session_id: bindRes.record.session_id,
+        exp: bindRes.record.session_expires_at,
+      });
+
+      res.json({
+        success: true,
+        user,
+        token,
+        session_expires_at: bindRes.record.session_expires_at,
+        pwa_ttl_ms: ADMIN_PWA_SESSION_TTL_MS,
+      });
       return;
     }
 
@@ -549,6 +594,60 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
       return;
     }
     res.json({ user: data });
+  }
+});
+
+// ── GET /api/auth/admin-pwa-device — Inspect single-device PWA lock & 5m session ──
+router.get('/admin-pwa-device', validateTelegramAuth, async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+    const { data: user } = await supabase
+      .from('users')
+      .select('role')
+      .eq('telegram_id', telegramId)
+      .maybeSingle();
+
+    if (!user || user.role !== 'admin') {
+      res.status(403).json({ error: 'Admin access only' });
+      return;
+    }
+
+    const device = await getAdminPwaDeviceStatus(telegramId);
+    res.json({ device, auth_source: req.authSource || 'telegram' });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to inspect Admin PWA device lock' });
+  }
+});
+
+// ── DELETE /api/auth/admin-pwa-device — Telegram-only reset/remove of bound PWA device ──
+router.delete('/admin-pwa-device', validateTelegramAuth, async (req: AuthRequest, res) => {
+  try {
+    if (req.authSource !== 'telegram') {
+      res.status(403).json({
+        error: 'For security, removing a bound Admin PWA device can only be done inside Telegram → Admin Settings.',
+      });
+      return;
+    }
+
+    const telegramId = req.telegramUser!.id.toString();
+    const { data: user } = await supabase
+      .from('users')
+      .select('role')
+      .eq('telegram_id', telegramId)
+      .maybeSingle();
+
+    if (!user || user.role !== 'admin') {
+      res.status(403).json({ error: 'Admin access only' });
+      return;
+    }
+
+    await revokeAdminPwaDevice(telegramId);
+    res.json({
+      success: true,
+      message: 'Bound PWA device removed. Active PWA sessions are logged out and a new device can now sign in.',
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to remove bound Admin PWA device' });
   }
 });
 

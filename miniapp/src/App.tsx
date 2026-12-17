@@ -213,7 +213,7 @@ import Invite from './pages/Invite';
 import InvitedPeople from './pages/InvitedPeople';
 
 function App() {
-  const { user, fetchUser, fetchRooms, fetchActiveBonusDrop, refreshBalance, subscribeToBalance, isDarkMode, isBlocked, setProfileOpen } = useGameStore();
+  const { user, fetchUser, fetchRooms, fetchActiveBonusDrop, refreshBalance, subscribeToBalance, isDarkMode, isBlocked, setProfileOpen, logoutPwa, adminSessionExpiresAt, setAuthModalOpen } = useGameStore();
   const [supportUsername, setSupportUsername] = useState<string>('');
   const [isAppInitializing, setIsAppInitializing] = useState(true);
 
@@ -247,6 +247,24 @@ function App() {
       supabase.removeChannel(bonusChannel);
     };
   }, [fetchActiveBonusDrop, user?.telegram_id]);
+
+  // Strict 5-minute Admin PWA auto-logout enforcement
+  useEffect(() => {
+    const isInsideTelegram =
+      typeof WebApp !== 'undefined' && Boolean(WebApp.initData && WebApp.initData.trim() !== '');
+    if (isInsideTelegram || !user || user.role !== 'admin') return;
+
+    const effectiveExpiry = adminSessionExpiresAt || Date.now() + 5 * 60 * 1000;
+    const checkExpiry = () => {
+      if (Date.now() >= effectiveExpiry) {
+        logoutPwa();
+        setAuthModalOpen(true);
+      }
+    };
+    checkExpiry();
+    const timer = setInterval(checkExpiry, 1000);
+    return () => clearInterval(timer);
+  }, [user?.id, user?.role, adminSessionExpiresAt, logoutPwa, setAuthModalOpen]);
 
   // Global Realtime Balance Sync & Fast 2.5s Heartbeat
   useEffect(() => {
