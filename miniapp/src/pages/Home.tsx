@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { t } from '../lib/translations';
-import { Gift, ArrowDownToLine, Share2, PlusCircle, Info, DoorOpen, Users, Gamepad2, RefreshCw, ChevronDown, Clapperboard, Play, X, Sparkles, Volume2, VolumeX, Headphones, Flame } from 'lucide-react';
+import { Gift, ArrowDownToLine, Share2, PlusCircle, Info, DoorOpen, Users, Gamepad2, RefreshCw, ChevronDown, Clapperboard, Play, X, Sparkles, Volume2, VolumeX, Headphones, Flame, Clock } from 'lucide-react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
@@ -30,13 +30,15 @@ const ROOM_GRADIENTS = [
 ];
 
 export default function Home() {
-  const { user, language, rooms, selectedRoomId: storeSelectedRoomId, selectRoom, activeBonusDrop, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
+  const { user, language, rooms, selectedRoomId: storeSelectedRoomId, selectRoom, activeBonusDrop, fetchActiveBonusDrop, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
   const navigate = useNavigate();
   const location = useLocation();
 
   const [homeGames, setHomeGames] = useState<Record<number, { pool: number; start_at?: string; status: string; players: number }>>({});
   const fetchPoolsRef = useRef<() => void>(() => {});
   const [homeTimeLeft, setHomeTimeLeft] = useState<Record<number, number>>({});
+  const [bonusClockNowMs, setBonusClockNowMs] = useState<number>(() => Date.now());
+  const bonusZeroSyncedRef = useRef<string | null>(null);
   const [announcement, setAnnouncement] = useState<{ message: string; maxViews: number } | null>(null);
   const [showAnnouncement, setShowAnnouncement] = useState(false);
   const announcementShownRef = useRef(false);
@@ -132,6 +134,42 @@ export default function Home() {
       clearInterval(interval);
     };
   }, []);
+
+  useEffect(() => {
+    if (!activeBonusDrop || activeBonusDrop.status !== 'scheduled') return;
+    setBonusClockNowMs(Date.now());
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setBonusClockNowMs(now);
+      const startMs = new Date(activeBonusDrop.starts_at).getTime();
+      if (now >= startMs && bonusZeroSyncedRef.current !== activeBonusDrop.id) {
+        bonusZeroSyncedRef.current = activeBonusDrop.id;
+        fetchActiveBonusDrop();
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [activeBonusDrop, fetchActiveBonusDrop]);
+
+  const formatCountdownHms = (ms: number): string => {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
+  };
+
+  const formatEat24h = (iso: string): string => {
+    try {
+      return new Date(iso).toLocaleTimeString('en-GB', {
+        timeZone: 'Africa/Addis_Ababa',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+    } catch {
+      return '';
+    }
+  };
 
   const handleManualRefresh = async () => {
     setManualRefreshing(true);
@@ -642,6 +680,45 @@ export default function Home() {
 
       {/* HERO LIVE BINGO BANNER */}
       <div className="px-4 shrink-0 space-y-2">
+        {activeBonusDrop && activeBonusDrop.status === 'scheduled' && (
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('light');
+              navigate('/bonus');
+            }}
+            className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-indigo-600 via-violet-600 to-amber-500 text-white shadow-[0_6px_18px_rgba(99,102,241,0.35)] border border-amber-200/70 active:scale-[0.98] transition-all cursor-pointer"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
+                <Clock size={16} className="text-amber-200 animate-pulse" />
+              </span>
+              <div className="text-left min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[8.5px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-300 text-slate-900 shrink-0">
+                    {language === 'am' ? 'በቅርቡ' : 'SOON'} • {formatEat24h(activeBonusDrop.starts_at)} EAT
+                  </span>
+                  <p className="text-[11px] font-black leading-tight truncate">
+                    {language === 'am' ? activeBonusDrop.title_am : activeBonusDrop.title}
+                  </p>
+                </div>
+                <p className="text-[9.5px] font-bold text-indigo-100 leading-tight truncate mt-0.5">
+                  {(language === 'am' ? activeBonusDrop.subtitle_am : activeBonusDrop.subtitle)}{' '}
+                  • {activeBonusDrop.max_claims} {language === 'am' ? 'ተጫዋቾች' : 'players'}
+                </p>
+              </div>
+            </div>
+            <div className="px-2.5 py-1 rounded-xl bg-white text-indigo-700 text-[10px] font-black tracking-wide shrink-0 shadow-xs text-center">
+              <span className="block text-[8px] uppercase text-amber-600 leading-none">
+                {language === 'am' ? 'ቀሪ ጊዜ' : 'Starts In'}
+              </span>
+              <span className="font-mono text-[11px] font-black">
+                {formatCountdownHms(new Date(activeBonusDrop.starts_at).getTime() - bonusClockNowMs)}
+              </span>
+            </div>
+          </button>
+        )}
+
         {activeBonusDrop && activeBonusDrop.status === 'active' && activeBonusDrop.remaining_claims > 0 && !activeBonusDrop.already_claimed && (
           <button
             type="button"

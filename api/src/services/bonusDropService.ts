@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { supabase } from './supabase';
+import { generateStylizedSystemNames } from './systemPlayerService';
 
 export type BonusDropStatus = 'scheduled' | 'active' | 'completed' | 'cancelled';
 
@@ -261,18 +262,28 @@ async function loadAllDropsAndClaims(): Promise<{
 // Track next scheduled bot-claim timestamp per drop so bots join organically over time
 const nextBotClaimAtMap = new Map<string, number>();
 
+export interface PublicBonusClaimItem {
+  id: string;
+  first_name: string;
+  username: string | null;
+  amount: number;
+  claimed_at: string;
+}
+
 export async function getActiveBonusDropForUser(telegramId?: string | null): Promise<{
   activeDrop: (BonusDrop & {
     remaining_claims: number;
     real_remaining_claims: number;
     already_claimed: boolean;
     claimed_at: string | null;
+    server_now: string;
+    recent_claims: PublicBonusClaimItem[];
   }) | null;
 }> {
   const { drops, claims } = await loadAllDropsAndClaims();
-  const activeDrops = drops.filter((d) => d.status === 'active');
+  const nowIso = new Date().toISOString();
 
-  for (const chosen of activeDrops) {
+  const buildResponseDrop = (chosen: BonusDrop) => {
     const dropClaims = claims.filter((c) => c.drop_id === chosen.id);
     const realCount = Math.max(chosen.real_claimed_count, dropClaims.filter((c) => !c.is_system).length);
     const sysCount = Math.max(chosen.system_claimed_count, dropClaims.filter((c) => Boolean(c.is_system)).length);
@@ -283,27 +294,44 @@ export async function getActiveBonusDropForUser(telegramId?: string | null): Pro
       ? dropClaims.find((c) => !c.is_system && String(c.telegram_id) === String(telegramId)) || null
       : null;
 
-    // Only keep visible if there are real spots left (or total spots > 0 with realRemaining > 0) or if this user already claimed
-    if (realRemaining <= 0 && !myClaim) {
-      continue;
-    }
-
-    if (totalRemaining <= 0 && !myClaim) {
-      continue;
-    }
+    const recentClaims: PublicBonusClaimItem[] = dropClaims.slice(0, 40).map((c) => ({
+      id: c.id,
+      first_name: (c.first_name || 'Player').trim(),
+      username: c.is_system ? null : (c.username || null),
+      amount: Number(c.amount || chosen.reward_amount || 0),
+      claimed_at: c.claimed_at,
+    }));
 
     return {
-      activeDrop: {
-        ...chosen,
-        real_claimed_count: realCount,
-        system_claimed_count: sysCount,
-        claimed_count: totalCount,
-        remaining_claims: totalRemaining,
-        real_remaining_claims: realRemaining,
-        already_claimed: Boolean(myClaim),
-        claimed_at: myClaim?.claimed_at || null,
-      },
+      ...chosen,
+      real_claimed_count: realCount,
+      system_claimed_count: sysCount,
+      claimed_count: totalCount,
+      remaining_claims: totalRemaining,
+      real_remaining_claims: realRemaining,
+      already_claimed: Boolean(myClaim),
+      claimed_at: myClaim?.claimed_at || null,
+      server_now: nowIso,
+      recent_claims: recentClaims,
     };
+  };
+
+  // 1. Prefer any live ACTIVE drop first
+  const activeDrops = drops.filter((d) => d.status === 'active');
+  for (const chosen of activeDrops) {
+    const built = buildResponseDrop(chosen);
+    if (built.real_remaining_claims <= 0 && !built.already_claimed) continue;
+    if (built.remaining_claims <= 0 && !built.already_claimed) continue;
+    return { activeDrop: built };
+  }
+
+  // 2. Otherwise surface the nearest upcoming SCHEDULED drop so users see the attractive countdown notification
+  const scheduledDrops = drops
+    .filter((d) => d.status === 'scheduled')
+    .sort((a, b) => new Date(a.starts_at).getTime() - new Date(b.starts_at).getTime());
+
+  if (scheduledDrops.length > 0) {
+    return { activeDrop: buildResponseDrop(scheduledDrops[0]) };
   }
 
   return { activeDrop: null };
@@ -382,6 +410,7 @@ export async function claimActiveBonusDrop(
       throw new Error('Player account not found.');
     }
 
+    // Check if drop should complete now or let parallel bot scheduler finish first
     const rewardAmt = Number(target.reward_amount || 30);
     const newRealCount = realClaimsCount + 1;
     const newTotalCount = newRealCount + sysClaimsCount;
@@ -416,9 +445,12 @@ export async function claimActiveBonusDrop(
       throw balErr;
     }
 
-    // Nudge next system-player claim right behind real player rush so bots claim alongside real players!
+    // Wake parallel system-player scheduler immediately so system players always stay ahead & finish first
     if (sysClaimsCount < target.system_max_claims) {
-      nextBotClaimAtMap.set(target.id, Date.now() + 1500 + Math.floor(Math.random() * 2500));
+      nextBotClaimAtMap.set(target.id, Date.now());
+      setTimeout(() => {
+        tickSystemPlayerBonusClaims().catch(() => {});
+      }, 50);
     }
 
     return {
@@ -518,60 +550,148 @@ async function persistNewClaimAndUpdateDrop(
 }
 
 /**
- * Pick an authentic Official Room system player not already present in `usedTelegramIds`.
+ * Pick a parallel batch of unique Official Room system players (falling back to any system_players
+ * or stylized Ethiopian names if the drop quota exceeds existing bot rows).
  */
-async function pickOfficialSystemPlayer(usedTelegramIds: Set<string>): Promise<{
-  id: string | null;
-  telegram_id: string;
-  first_name: string;
-}> {
-  try {
-    // Prefer Official HDASE BINGO system players first
-    let { data: bots } = await supabase
-      .from('system_players')
-      .select('id, first_name, telegram_id, room_id')
-      .eq('room_id', HDASE_OFFICIAL_ROOM_ID)
-      .limit(200);
+async function pickBatchOfficialSystemPlayers(
+  count: number,
+  usedTelegramIds: Set<string>
+): Promise<Array<{ id: string | null; telegram_id: string; first_name: string }>> {
+  const picked: Array<{ id: string | null; telegram_id: string; first_name: string }> = [];
+  const localUsed = new Set(usedTelegramIds);
 
-    if (!bots || bots.length === 0) {
-      const fallbackRes = await supabase
+  try {
+    const [officialRes, otherRes] = await Promise.all([
+      supabase
         .from('system_players')
         .select('id, first_name, telegram_id, room_id')
-        .limit(200);
-      bots = fallbackRes.data || [];
-    }
+        .eq('room_id', HDASE_OFFICIAL_ROOM_ID)
+        .limit(400),
+      supabase
+        .from('system_players')
+        .select('id, first_name, telegram_id, room_id')
+        .neq('room_id', HDASE_OFFICIAL_ROOM_ID)
+        .limit(400),
+    ]);
 
-    const candidates = (bots || []).filter((b: any) => {
-      const tid = String(b.telegram_id || `1000000${String(b.id).slice(0, 4)}`);
-      return !usedTelegramIds.has(tid);
-    });
+    const pool = [...(officialRes.data || []), ...(otherRes.data || [])]
+      .sort(() => Math.random() - 0.5);
 
-    if (candidates.length > 0) {
-      const pick = candidates[Math.floor(Math.random() * candidates.length)];
-      const tid = String(
-        pick.telegram_id || `100000${Math.floor(10000 + Math.random() * 89999)}`
-      );
-      return {
-        id: pick.id || null,
+    for (const b of pool) {
+      if (picked.length >= count) break;
+      const tid = String(b.telegram_id || `1000000${String(b.id).slice(0, 5)}`);
+      if (localUsed.has(tid)) continue;
+      localUsed.add(tid);
+      picked.push({
+        id: b.id || null,
         telegram_id: tid,
-        first_name: pick.first_name || 'Player',
-      };
+        first_name: (b.first_name || 'Player').trim(),
+      });
     }
   } catch (err) {
-    console.warn('[BonusDropBots] Error fetching system_players:', err);
+    console.warn('[BonusDropBots] Error fetching system_players batch:', err);
   }
 
-  // Fallback synthetic Official-style name if system_players table is empty
-  const names = ['Abebe', 'Dawit', 'Mekdes', 'Biniyam', 'Tigist', 'Bereket', 'Hanna', 'Yohannes', 'Selam', 'Rahel'];
-  const name = names[Math.floor(Math.random() * names.length)];
-  const syntheticTid = `10000${Math.floor(100000 + Math.random() * 899999)}`;
-  return { id: null, telegram_id: syntheticTid, first_name: name };
+  if (picked.length < count) {
+    const needed = count - picked.length;
+    const synthNames = generateStylizedSystemNames(needed + 10);
+    for (let i = 0; i < needed; i++) {
+      let tid = '';
+      do {
+        tid = `10000${Math.floor(100000 + Math.random() * 899999)}`;
+      } while (localUsed.has(tid));
+      localUsed.add(tid);
+      picked.push({
+        id: null,
+        telegram_id: tid,
+        first_name: synthNames[i % synthNames.length] || 'Player',
+      });
+    }
+  }
+
+  return picked;
+}
+
+async function persistBatchBotClaimsAndUpdateDrop(
+  botClaims: BonusDropClaim[],
+  dropId: string,
+  newTotalCount: number,
+  realCount: number,
+  newSysCount: number,
+  nextStatus: BonusDropStatus,
+  nowIso: string,
+  drops: BonusDrop[],
+  claims: BonusDropClaim[],
+  useFallback: boolean
+) {
+  if (botClaims.length === 0) return;
+
+  if (useFallback) {
+    const updatedClaims = [...botClaims, ...claims];
+    const updatedDrops = drops.map((d) =>
+      d.id === dropId
+        ? {
+            ...d,
+            claimed_count: newTotalCount,
+            real_claimed_count: realCount,
+            system_claimed_count: newSysCount,
+            status: nextStatus,
+            updated_at: nowIso,
+          }
+        : d
+    );
+    await writeFallback(CLAIMS_FALLBACK_KEY, updatedClaims);
+    await writeFallback(DROPS_FALLBACK_KEY, updatedDrops);
+    return;
+  }
+
+  const { error: insErr } = await supabase.from('bonus_drop_claims').insert(botClaims);
+  if (insErr) {
+    if (isMissingColumnError(insErr)) {
+      const legacyBatch = botClaims.map((c) => ({
+        id: c.id,
+        drop_id: c.drop_id,
+        telegram_id: c.telegram_id,
+        amount: c.amount,
+        first_name: c.first_name,
+        username: c.username,
+        claimed_at: c.claimed_at,
+      }));
+      const { error: legacyErr } = await supabase.from('bonus_drop_claims').insert(legacyBatch);
+      if (legacyErr && legacyErr.code !== '23505') throw legacyErr;
+    } else if (insErr.code !== '23505') {
+      throw insErr;
+    }
+  }
+
+  const { error: updErr } = await supabase
+    .from('bonus_drops')
+    .update({
+      claimed_count: newTotalCount,
+      real_claimed_count: realCount,
+      system_claimed_count: newSysCount,
+      status: nextStatus,
+      updated_at: nowIso,
+    })
+    .eq('id', dropId);
+
+  if (updErr && isMissingColumnError(updErr)) {
+    await supabase
+      .from('bonus_drops')
+      .update({
+        claimed_count: newTotalCount,
+        status: nextStatus,
+        updated_at: nowIso,
+      })
+      .eq('id', dropId);
+  }
 }
 
 /**
- * Staggered System-Player Bonus Drop Claimer:
- * As soon as a drop is active, Official HDASE system players organically claim up to `system_max_claims`
- * (never touching real players' `real_max_claims` slots, and never touching real `users` wallet balances).
+ * Parallel System-Player Bonus Drop Claimer:
+ * - Persists scheduled drops to 'active' right when starts_at arrives (triggering live UI updates).
+ * - Claims Official HDASE system players in fast parallel waves so System players ALWAYS stay
+ *   ahead of Real players and finish BEFORE real players run out (never leaving system bots behind).
  */
 export async function tickSystemPlayerBonusClaims(): Promise<void> {
   await withClaimLock(async () => {
@@ -581,6 +701,15 @@ export async function tickSystemPlayerBonusClaims(): Promise<void> {
       const nowIso = new Date(nowMs).toISOString();
 
       for (const drop of drops) {
+        // Persist scheduled -> active transition when start time arrives
+        if (!useFallback && drop.status === 'active' && drop.mode === 'scheduled') {
+          await supabase
+            .from('bonus_drops')
+            .update({ status: 'active', updated_at: nowIso })
+            .eq('id', drop.id)
+            .eq('status', 'scheduled');
+        }
+
         if (drop.status !== 'active') {
           nextBotClaimAtMap.delete(drop.id);
           continue;
@@ -590,9 +719,9 @@ export async function tickSystemPlayerBonusClaims(): Promise<void> {
         const dropClaims = claims.filter((c) => c.drop_id === drop.id);
         const realCount = Math.max(drop.real_claimed_count, dropClaims.filter((c) => !c.is_system).length);
         const sysCount = Math.max(drop.system_claimed_count, dropClaims.filter((c) => Boolean(c.is_system)).length);
+        const sysRemaining = Math.max(0, drop.system_max_claims - sysCount);
 
-        if (sysCount >= drop.system_max_claims) {
-          // If real spots also filled, ensure drop marks completed
+        if (sysRemaining <= 0) {
           if (realCount >= drop.real_max_claims && drop.status === 'active') {
             if (useFallback) {
               await writeFallback(
@@ -610,28 +739,36 @@ export async function tickSystemPlayerBonusClaims(): Promise<void> {
           continue;
         }
 
-        // First scheduled claim for this drop
-        if (!nextBotClaimAtMap.has(drop.id)) {
-          nextBotClaimAtMap.set(drop.id, nowMs + 2500 + Math.floor(Math.random() * 4500));
-          continue;
+        const realMax = Math.max(1, drop.real_max_claims);
+        const realNearlyDone = realCount >= Math.max(1, realMax - 1);
+
+        // Unless real players are nearly done (where we flush immediately!), respect wave timer (~1.5s)
+        const scheduledAt = nextBotClaimAtMap.get(drop.id) ?? 0;
+        if (!realNearlyDone && nowMs < scheduledAt) continue;
+
+        // Calculate parallel batch size so system finishes BEFORE real players complete!
+        let batchSize = 0;
+        if (realNearlyDone) {
+          // Real players are filling the final slot(s): finish all remaining system players immediately!
+          batchSize = sysRemaining;
+        } else {
+          const baseWave = Math.max(2, Math.min(12, Math.ceil(drop.system_max_claims / 7)));
+          const realRatio = realCount / realMax;
+          // Keep system ratio at least 25% ahead of real ratio
+          const targetSysAhead = Math.min(
+            drop.system_max_claims,
+            Math.ceil((realRatio + 0.25) * drop.system_max_claims)
+          );
+          const aheadGap = Math.max(0, targetSysAhead - sysCount);
+          batchSize = Math.min(sysRemaining, Math.max(baseWave, aheadGap));
         }
 
-        const scheduledAt = nextBotClaimAtMap.get(drop.id)!;
-        if (nowMs < scheduledAt) continue;
+        if (batchSize <= 0) continue;
 
-        // If all real spots are already claimed, system bots wrap up remaining spots quickly (~1s apart)
-        const realFilled = realCount >= drop.real_max_claims;
         const usedTids = new Set(dropClaims.map((c) => String(c.telegram_id)));
-        const bot = await pickOfficialSystemPlayer(usedTids);
+        const botBatch = await pickBatchOfficialSystemPlayers(batchSize, usedTids);
 
-        const newSysCount = sysCount + 1;
-        const newTotalCount = realCount + newSysCount;
-        const nextStatus: BonusDropStatus =
-          realCount >= drop.real_max_claims && newSysCount >= drop.system_max_claims
-            ? 'completed'
-            : 'active';
-
-        const botClaim: BonusDropClaim = {
+        const botClaims: BonusDropClaim[] = botBatch.map((bot, idx) => ({
           id: crypto.randomUUID(),
           drop_id: drop.id,
           telegram_id: bot.telegram_id,
@@ -640,11 +777,18 @@ export async function tickSystemPlayerBonusClaims(): Promise<void> {
           username: null,
           is_system: true,
           system_player_id: bot.id,
-          claimed_at: nowIso,
-        };
+          claimed_at: new Date(nowMs - (botBatch.length - 1 - idx) * 120).toISOString(),
+        }));
 
-        await persistNewClaimAndUpdateDrop(
-          botClaim,
+        const newSysCount = sysCount + botClaims.length;
+        const newTotalCount = realCount + newSysCount;
+        const nextStatus: BonusDropStatus =
+          realCount >= drop.real_max_claims && newSysCount >= drop.system_max_claims
+            ? 'completed'
+            : 'active';
+
+        await persistBatchBotClaimsAndUpdateDrop(
+          botClaims,
           drop.id,
           newTotalCount,
           realCount,
@@ -656,15 +800,15 @@ export async function tickSystemPlayerBonusClaims(): Promise<void> {
           useFallback
         );
 
+        // Keep local in-memory arrays coherent if multiple drops exist in same loop
+        claims.unshift(...botClaims);
+
         console.log(
-          `🎁🤖 [BonusDrop] System player "${bot.first_name}" (${bot.telegram_id}) claimed drop #${drop.id.slice(0, 8)} | Sys ${newSysCount}/${drop.system_max_claims} | Total ${newTotalCount}/${drop.max_claims}`
+          `🎁🤖 [BonusDrop] +${botClaims.length} parallel system players claimed drop #${drop.id.slice(0, 8)} | Sys ${newSysCount}/${drop.system_max_claims} | Real ${realCount}/${drop.real_max_claims}`
         );
 
         if (newSysCount < drop.system_max_claims) {
-          const delayMs = realFilled
-            ? 800
-            : 3500 + Math.floor(Math.random() * 5500); // Natural staggered human-like pace (3.5s - 9s)
-          nextBotClaimAtMap.set(drop.id, nowMs + delayMs);
+          nextBotClaimAtMap.set(drop.id, nowMs + 1400 + Math.floor(Math.random() * 800));
         } else {
           nextBotClaimAtMap.delete(drop.id);
         }
@@ -680,8 +824,8 @@ export function startBonusDropBotScheduler() {
   if (bonusBotSchedulerHandle) return;
   bonusBotSchedulerHandle = setInterval(() => {
     tickSystemPlayerBonusClaims();
-  }, 2500);
-  console.log('🎁 Bonus Drop System Player scheduler running');
+  }, 1500);
+  console.log('🎁 Bonus Drop Parallel System Player scheduler running (1.5s waves)');
 }
 
 export async function listAllBonusDropsAdmin() {
@@ -833,7 +977,137 @@ export async function createBonusDropAdmin(input: {
     }
     throw error;
   }
+  if (initialStatus === 'active' && systemMaxClaims > 0) {
+    nextBotClaimAtMap.set(dropId, Date.now());
+    setTimeout(() => {
+      tickSystemPlayerBonusClaims().catch(() => {});
+    }, 300);
+  }
+
   return normalizeDrop(data);
+}
+
+export async function editBonusDropAdmin(
+  id: string,
+  input: {
+    title?: string;
+    subtitle?: string;
+    title_am?: string;
+    subtitle_am?: string;
+    reward_amount?: number;
+    max_claims?: number;
+    real_max_claims?: number;
+    system_max_claims?: number;
+    mode?: 'now' | 'scheduled';
+    starts_at?: string;
+    ends_at?: string | null;
+  }
+) {
+  const { drops, claims, useFallback } = await loadAllDropsAndClaims();
+  const target = drops.find((d) => d.id === id);
+  if (!target) throw new Error('Bonus drop not found');
+
+  const dropClaims = claims.filter((c) => c.drop_id === id);
+  const existingReal = Math.max(target.real_claimed_count, dropClaims.filter((c) => !c.is_system).length);
+  const existingSys = Math.max(target.system_claimed_count, dropClaims.filter((c) => Boolean(c.is_system)).length);
+
+  const rewardAmount = Math.max(1, Number(input.reward_amount ?? target.reward_amount) || target.reward_amount);
+  const realMaxClaims = Math.max(
+    Math.max(1, existingReal),
+    Math.floor(Number(input.real_max_claims ?? target.real_max_claims) || target.real_max_claims)
+  );
+  const systemMaxClaims = Math.max(
+    existingSys,
+    Math.floor(
+      input.system_max_claims !== undefined && input.system_max_claims !== null
+        ? Number(input.system_max_claims)
+        : target.system_max_claims
+    )
+  );
+  const totalMaxClaims = Math.max(1, realMaxClaims + systemMaxClaims);
+  const mode: 'now' | 'scheduled' = input.mode === 'scheduled' ? 'scheduled' : 'now';
+  const nowIso = new Date().toISOString();
+
+  let startsAtIso = mode === 'now' ? nowIso : target.starts_at;
+  if (mode === 'scheduled' && input.starts_at) {
+    const parsed = new Date(input.starts_at);
+    if (!isNaN(parsed.getTime())) {
+      startsAtIso = parsed.toISOString();
+    }
+  }
+
+  let endsAtIso: string | null = null;
+  if (input.ends_at) {
+    const parsedEnd = new Date(input.ends_at);
+    if (!isNaN(parsedEnd.getTime())) {
+      endsAtIso = parsedEnd.toISOString();
+    }
+  }
+
+  let nextStatus: BonusDropStatus = 'active';
+  if (existingReal >= realMaxClaims && existingSys >= systemMaxClaims) {
+    nextStatus = 'completed';
+  } else if (endsAtIso && Date.now() >= new Date(endsAtIso).getTime()) {
+    nextStatus = 'completed';
+  } else if (mode === 'scheduled' && new Date(startsAtIso).getTime() > Date.now()) {
+    nextStatus = 'scheduled';
+  } else {
+    nextStatus = 'active';
+  }
+
+  const updates: Partial<BonusDrop> = {
+    title: (input.title || '').trim() || `🎁 Special ${rewardAmount} ETB Gift! First ${totalMaxClaims} Players Only`,
+    subtitle: (input.subtitle || '').trim() || 'Tap now to claim your reward before spots fill up!',
+    title_am: (input.title_am || '').trim() || `🎁 ለመጀመሪያ ${totalMaxClaims} ተጫዋቾች ${rewardAmount} ብር ስጦታ!`,
+    subtitle_am: (input.subtitle_am || '').trim() || 'ሳያመልጥዎ አሁኑኑ ይጫኑ እና ስጦታዎን ይውሰዱ!',
+    reward_amount: rewardAmount,
+    real_max_claims: realMaxClaims,
+    system_max_claims: systemMaxClaims,
+    max_claims: totalMaxClaims,
+    mode,
+    starts_at: startsAtIso,
+    ends_at: endsAtIso,
+    status: nextStatus,
+    updated_at: nowIso,
+  };
+
+  await saveSplitMeta(id, realMaxClaims, systemMaxClaims);
+  if (nextStatus === 'active' && existingSys < systemMaxClaims) {
+    nextBotClaimAtMap.set(id, Date.now());
+  } else if (nextStatus === 'scheduled') {
+    nextBotClaimAtMap.delete(id);
+  }
+
+  if (useFallback) {
+    const updatedList = drops.map((d) => (d.id === id ? { ...d, ...updates } : d));
+    await writeFallback(DROPS_FALLBACK_KEY, updatedList);
+    return updatedList.find((d) => d.id === id)!;
+  }
+
+  let { data, error } = await supabase
+    .from('bonus_drops')
+    .update(updates)
+    .eq('id', id)
+    .select()
+    .single();
+
+  if (error && isMissingColumnError(error)) {
+    const legacyUpdates: any = { ...updates };
+    delete legacyUpdates.real_max_claims;
+    delete legacyUpdates.system_max_claims;
+    const retry = await supabase
+      .from('bonus_drops')
+      .update(legacyUpdates)
+      .eq('id', id)
+      .select()
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
+
+  if (error) throw error;
+  const metaMap = await readSplitMeta();
+  return normalizeDrop(data, metaMap);
 }
 
 export async function updateBonusDropAdmin(id: string, action: 'start_now' | 'stop') {
@@ -849,6 +1123,11 @@ export async function updateBonusDropAdmin(id: string, action: 'start_now' | 'st
 
   if (action === 'stop') {
     nextBotClaimAtMap.delete(id);
+  } else if (action === 'start_now' && target.system_max_claims > target.system_claimed_count) {
+    nextBotClaimAtMap.set(id, Date.now());
+    setTimeout(() => {
+      tickSystemPlayerBonusClaims().catch(() => {});
+    }, 200);
   }
 
   if (useFallback) {

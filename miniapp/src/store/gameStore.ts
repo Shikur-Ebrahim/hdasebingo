@@ -41,6 +41,14 @@ export interface Room {
   created_at?: string;
 }
 
+export interface BonusClaimFeedItem {
+  id: string;
+  first_name: string;
+  username?: string | null;
+  amount: number;
+  claimed_at: string;
+}
+
 export interface ActiveBonusDrop {
   id: string;
   title: string;
@@ -56,6 +64,8 @@ export interface ActiveBonusDrop {
   status: 'scheduled' | 'active' | 'completed' | 'cancelled';
   already_claimed: boolean;
   claimed_at?: string | null;
+  server_now?: string;
+  recent_claims?: BonusClaimFeedItem[];
 }
 
 interface GameStore {

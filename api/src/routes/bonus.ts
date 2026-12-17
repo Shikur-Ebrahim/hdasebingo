@@ -6,6 +6,7 @@ import {
   claimActiveBonusDrop,
   createBonusDropAdmin,
   deleteBonusDropAdmin,
+  editBonusDropAdmin,
   getActiveBonusDropForUser,
   listAllBonusDropsAdmin,
   updateBonusDropAdmin,
@@ -111,8 +112,13 @@ router.post('/admin/drops', validateTelegramAuth, requireAdmin, async (req: Auth
 
 router.put('/admin/drops/:id', validateTelegramAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
-    const action = req.body?.action === 'start_now' ? 'start_now' : 'stop';
-    const drop = await updateBonusDropAdmin(req.params.id, action);
+    const body = req.body || {};
+    if (body.action === 'start_now' || body.action === 'stop') {
+      const drop = await updateBonusDropAdmin(req.params.id, body.action);
+      res.json({ success: true, drop });
+      return;
+    }
+    const drop = await editBonusDropAdmin(req.params.id, body);
     res.json({ success: true, drop });
   } catch (err: any) {
     res.status(400).json({ error: err.message || 'Failed to update bonus drop' });

@@ -19,6 +19,7 @@ import {
   AlertCircle,
   Sparkles,
   X,
+  Edit3,
 } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
 import { formatCompactEtb } from './Inviter';
@@ -91,15 +92,37 @@ function eatInputToIso(localVal: string): string | null {
   return parsed.toISOString();
 }
 
+function getEatDatePart(localVal: string): string {
+  return (localVal || '').split('T')[0] || toEatLocalInputValue(Date.now()).split('T')[0];
+}
+
+function getEatHourPart(localVal: string): string {
+  const timePart = (localVal || '').split('T')[1] || '00:00';
+  return (timePart.split(':')[0] || '00').padStart(2, '0');
+}
+
+function getEatMinutePart(localVal: string): string {
+  const timePart = (localVal || '').split('T')[1] || '00:00';
+  return (timePart.split(':')[1] || '00').slice(0, 2).padStart(2, '0');
+}
+
+function setEatDateTimePart(prev: string, part: 'date' | 'hour' | 'minute', val: string): string {
+  const base = prev && prev.includes('T') ? prev : toEatLocalInputValue(Date.now() + 15 * 60 * 1000);
+  const d = part === 'date' ? val : getEatDatePart(base);
+  const h = part === 'hour' ? val.padStart(2, '0') : getEatHourPart(base);
+  const m = part === 'minute' ? val.padStart(2, '0') : getEatMinutePart(base);
+  return `${d}T${h}:${m}`;
+}
+
 function fmtEatDateTime(iso: string): string {
   try {
-    return new Date(iso).toLocaleString('en-US', {
+    return new Date(iso).toLocaleString('en-GB', {
       timeZone: 'Africa/Addis_Ababa',
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-      hour12: true,
+      hour12: false,
     });
   } catch {
     return iso;
@@ -123,8 +146,9 @@ export default function AdminBonus() {
   const [expandedDropId, setExpandedDropId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
 
-  // Create Modal state (default: 10 real + 10 system = 20 announced spots, 30 ETB each, Start Now)
+  // Create / Edit Modal state (default: 10 real + 10 system = 20 announced spots, 30 ETB each, Start Now)
   const [showCreate, setShowCreate] = useState(false);
+  const [editingDrop, setEditingDrop] = useState<AdminBonusDrop | null>(null);
   const [rewardAmount, setRewardAmount] = useState('30');
   const [realMaxClaims, setRealMaxClaims] = useState('10');
   const [systemMaxClaims, setSystemMaxClaims] = useState('10');
@@ -143,8 +167,8 @@ export default function AdminBonus() {
     setTimeout(() => setToast(null), 3200);
   };
 
-  const fetchDrops = useCallback(async () => {
-    setLoading(true);
+  const fetchDrops = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await fetch(`${API_URL}/bonus/admin/drops?_t=${Date.now()}`, {
         headers: getHeaders(),
@@ -157,13 +181,22 @@ export default function AdminBonus() {
     } catch (err) {
       console.error(err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     fetchDrops();
   }, [fetchDrops]);
+
+  useEffect(() => {
+    const hasLiveOrScheduled = drops.some((d) => d.status === 'active' || d.status === 'scheduled');
+    if (!hasLiveOrScheduled) return;
+    const t = setInterval(() => {
+      fetchDrops(true);
+    }, 3000);
+    return () => clearInterval(t);
+  }, [drops, fetchDrops]);
 
   if (!user || user.role !== 'admin') {
     return <Navigate to="/" replace />;
@@ -182,6 +215,7 @@ export default function AdminBonus() {
   };
 
   const openNewModal = () => {
+    setEditingDrop(null);
     setRewardAmount('30');
     setRealMaxClaims('10');
     setSystemMaxClaims('10');
@@ -193,6 +227,27 @@ export default function AdminBonus() {
     setSubtitleEn('Tap now to claim your reward before spots fill up!');
     setTitleAm('🎁 ለመጀመሪያ 20 ተጫዋቾች 30 ብር ስጦታ!');
     setSubtitleAm('ሳያመልጥዎ አሁኑኑ ይጫኑ እና ስጦታዎን ይውሰዱ!');
+    setShowCreate(true);
+  };
+
+  const openEditModal = (d: AdminBonusDrop) => {
+    setEditingDrop(d);
+    setRewardAmount(String(d.reward_amount || 30));
+    setRealMaxClaims(String(d.real_max_claims || d.max_claims || 10));
+    setSystemMaxClaims(String(d.system_max_claims ?? 0));
+    const isSched = d.status === 'scheduled' || d.mode === 'scheduled';
+    setMode(isSched ? 'scheduled' : 'now');
+    setStartsAtEat(
+      d.starts_at
+        ? toEatLocalInputValue(new Date(d.starts_at).getTime())
+        : toEatLocalInputValue(Date.now() + 10 * 60 * 1000)
+    );
+    setEndsAtEat(d.ends_at ? toEatLocalInputValue(new Date(d.ends_at).getTime()) : '');
+    setTitleEn(d.title || '');
+    setSubtitleEn(d.subtitle || '');
+    setTitleAm(d.title_am || '');
+    setSubtitleAm(d.subtitle_am || '');
+    setCustomTextsEdited(true);
     setShowCreate(true);
   };
 
@@ -210,7 +265,7 @@ export default function AdminBonus() {
     if (mode === 'scheduled') {
       const parsed = eatInputToIso(startsAtEat);
       if (!parsed) {
-        showToast('error', 'Please select a valid scheduled start date & time.');
+        showToast('error', 'Please select a valid 24h scheduled start date & time.');
         return;
       }
       startsIso = parsed;
@@ -220,10 +275,17 @@ export default function AdminBonus() {
 
     setSaving(true);
     try {
-      const res = await fetch(`${API_URL}/bonus/admin/drops`, {
-        method: 'POST',
+      const isEdit = Boolean(editingDrop);
+      const url = isEdit
+        ? `${API_URL}/bonus/admin/drops/${editingDrop!.id}`
+        : `${API_URL}/bonus/admin/drops`;
+      const method = isEdit ? 'PUT' : 'POST';
+
+      const res = await fetch(url, {
+        method,
         headers: getHeaders(),
         body: JSON.stringify({
+          ...(isEdit ? { action: 'edit' } : {}),
           reward_amount: amt,
           real_max_claims: realCnt,
           system_max_claims: sysCnt,
@@ -239,16 +301,21 @@ export default function AdminBonus() {
       });
       const json = await res.json();
       if (!res.ok) {
-        showToast('error', json.error || 'Failed to create bonus drop.');
+        showToast('error', json.error || `Failed to ${isEdit ? 'update' : 'create'} bonus drop.`);
         return;
       }
       showToast(
         'success',
-        mode === 'now'
+        isEdit
+          ? mode === 'scheduled'
+            ? 'Schedule updated! Upcoming notice refreshed for users.'
+            : 'Bonus Drop updated & live!'
+          : mode === 'now'
           ? 'Bonus Drop is LIVE! Bonus button & Home notice activated.'
-          : 'Bonus Drop scheduled! Will activate automatically at start time.'
+          : 'Bonus Drop scheduled! Countdown notification shown to users.'
       );
       setShowCreate(false);
+      setEditingDrop(null);
       await Promise.allSettled([fetchDrops(), fetchActiveBonusDrop()]);
     } catch {
       showToast('error', 'Network error.');
@@ -331,7 +398,7 @@ export default function AdminBonus() {
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={fetchDrops}
+              onClick={() => fetchDrops()}
               className="w-9 h-9 rounded-xl bg-slate-100 text-slate-600 flex items-center justify-center active:scale-95 cursor-pointer"
             >
               <RefreshCw size={15} className={loading ? 'animate-spin text-amber-600' : ''} />
@@ -462,14 +529,26 @@ export default function AdminBonus() {
                       <p className="text-[10.5px] font-medium text-slate-500">{d.subtitle}</p>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(d.id)}
-                      className="w-7 h-7 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center shrink-0 cursor-pointer"
-                      title="Delete"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {(d.status === 'scheduled' || d.status === 'active') && (
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(d)}
+                          className="w-7 h-7 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center cursor-pointer active:scale-95"
+                          title="Edit"
+                        >
+                          <Edit3 size={13} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(d.id)}
+                        className="w-7 h-7 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center shrink-0 cursor-pointer"
+                        title="Delete"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
                   </div>
 
                   {/* Progress + Real / System Split */}
@@ -504,6 +583,16 @@ export default function AdminBonus() {
                     </div>
 
                     <div className="flex items-center gap-1.5">
+                      {(d.status === 'scheduled' || d.status === 'active') && (
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(d)}
+                          className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 text-[10px] font-black flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 size={10} />
+                          <span>Edit</span>
+                        </button>
+                      )}
                       {d.status === 'scheduled' && (
                         <button
                           type="button"
@@ -596,9 +685,13 @@ export default function AdminBonus() {
           >
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-base font-black text-slate-900">Launch Bonus Drop</h3>
+                <h3 className="text-base font-black text-slate-900">
+                  {editingDrop ? 'Edit Bonus Drop' : 'Launch Bonus Drop'}
+                </h3>
                 <p className="text-[11px] text-slate-400 font-semibold">
-                  Reward credits directly to players' Bonus Balance
+                  {editingDrop
+                    ? 'Update spots, reward, 24h schedule or announcement texts'
+                    : "Reward credits directly to players' Bonus Balance"}
                 </p>
               </div>
               <button
@@ -705,29 +798,160 @@ export default function AdminBonus() {
             </div>
 
             {mode === 'scheduled' && (
-              <div className="grid grid-cols-1 gap-2.5 bg-amber-50 border border-amber-200 rounded-2xl p-3">
-                <div>
-                  <label className="text-[10px] font-black text-amber-800 uppercase block mb-1">
-                    Start Date & Time (EAT / UTC+3) *
-                  </label>
-                  <input
-                    type="datetime-local"
-                    value={startsAtEat}
-                    onChange={e => setStartsAtEat(e.target.value)}
-                    className="w-full bg-white border border-amber-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 outline-none"
-                    required
-                  />
+              <div className="grid grid-cols-1 gap-3 bg-amber-50 border border-amber-200 rounded-2xl p-3">
+                {/* 24-Hour Start Time Picker */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[10px] font-black text-amber-800 uppercase">
+                      Start Date & Time (00–24h EAT) *
+                    </label>
+                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-white text-amber-800 border border-amber-300">
+                      {getEatDatePart(startsAtEat)} • {getEatHourPart(startsAtEat)}:{getEatMinutePart(startsAtEat)} EAT
+                    </span>
+                  </div>
+
+                  {/* Quick Schedule Presets */}
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {[
+                      { label: '+10m', mins: 10 },
+                      { label: '+30m', mins: 30 },
+                      { label: '+1h', mins: 60 },
+                      { label: '+2h', mins: 120 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setStartsAtEat(toEatLocalInputValue(Date.now() + preset.mins * 60 * 1000))}
+                        className="px-2 py-1 rounded-lg bg-white border border-amber-300 text-[10px] font-black text-amber-800 active:scale-95 cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                    {['18:00', '20:00', '21:00', '22:00'].map((hhmm) => (
+                      <button
+                        key={hhmm}
+                        type="button"
+                        onClick={() => {
+                          const [hh, mm] = hhmm.split(':');
+                          setStartsAtEat(`${getEatDatePart(startsAtEat)}T${hh}:${mm}`);
+                        }}
+                        className={`px-2 py-1 rounded-lg border text-[10px] font-black active:scale-95 cursor-pointer ${
+                          `${getEatHourPart(startsAtEat)}:${getEatMinutePart(startsAtEat)}` === hhmm
+                            ? 'bg-amber-600 text-white border-amber-600'
+                            : 'bg-white border-amber-200 text-slate-700'
+                        }`}
+                      >
+                        {hhmm}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-12 gap-1.5">
+                    <input
+                      type="date"
+                      value={getEatDatePart(startsAtEat)}
+                      onChange={e => setStartsAtEat(prev => setEatDateTimePart(prev, 'date', e.target.value))}
+                      className="col-span-6 bg-white border border-amber-300 rounded-xl px-2.5 py-2 text-xs font-bold text-slate-800 outline-none"
+                      required
+                    />
+                    <select
+                      value={getEatHourPart(startsAtEat)}
+                      onChange={e => setStartsAtEat(prev => setEatDateTimePart(prev, 'hour', e.target.value))}
+                      className="col-span-3 bg-white border border-amber-300 rounded-xl px-2 py-2 text-xs font-black text-slate-800 text-center outline-none"
+                    >
+                      {Array.from({ length: 24 }, (_, h) => {
+                        const hh = String(h).padStart(2, '0');
+                        return (
+                          <option key={hh} value={hh}>
+                            {hh}h
+                          </option>
+                        );
+                      })}
+                    </select>
+                    <select
+                      value={getEatMinutePart(startsAtEat)}
+                      onChange={e => setStartsAtEat(prev => setEatDateTimePart(prev, 'minute', e.target.value))}
+                      className="col-span-3 bg-white border border-amber-300 rounded-xl px-2 py-2 text-xs font-black text-slate-800 text-center outline-none"
+                    >
+                      {Array.from({ length: 60 }, (_, m) => {
+                        const mm = String(m).padStart(2, '0');
+                        return (
+                          <option key={mm} value={mm}>
+                            :{mm}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label className="text-[10px] font-black text-amber-800 uppercase block mb-1">
-                    End Time (Optional EAT)
-                  </label>
-                  <input
-                    type="datetime-local"
-                    value={endsAtEat}
-                    onChange={e => setEndsAtEat(e.target.value)}
-                    className="w-full bg-white border border-amber-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 outline-none"
-                  />
+
+                {/* Optional 24-Hour End Time Picker */}
+                <div className="space-y-1.5 pt-2 border-t border-amber-200/70">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[10px] font-black text-amber-800 uppercase">
+                      End Time (Optional • 00–24h EAT)
+                    </label>
+                    {endsAtEat ? (
+                      <button
+                        type="button"
+                        onClick={() => setEndsAtEat('')}
+                        className="text-[10px] font-black text-rose-600 underline cursor-pointer"
+                      >
+                        Clear End Time
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const startIso = eatInputToIso(startsAtEat);
+                          const baseMs = startIso ? new Date(startIso).getTime() : Date.now();
+                          setEndsAtEat(toEatLocalInputValue(baseMs + 60 * 60 * 1000));
+                        }}
+                        className="text-[10px] font-black text-amber-700 underline cursor-pointer"
+                      >
+                        + Set End Time
+                      </button>
+                    )}
+                  </div>
+
+                  {endsAtEat && (
+                    <div className="grid grid-cols-12 gap-1.5">
+                      <input
+                        type="date"
+                        value={getEatDatePart(endsAtEat)}
+                        onChange={e => setEndsAtEat(prev => setEatDateTimePart(prev, 'date', e.target.value))}
+                        className="col-span-6 bg-white border border-amber-200 rounded-xl px-2.5 py-2 text-xs font-bold text-slate-800 outline-none"
+                      />
+                      <select
+                        value={getEatHourPart(endsAtEat)}
+                        onChange={e => setEndsAtEat(prev => setEatDateTimePart(prev, 'hour', e.target.value))}
+                        className="col-span-3 bg-white border border-amber-200 rounded-xl px-2 py-2 text-xs font-black text-slate-800 text-center outline-none"
+                      >
+                        {Array.from({ length: 24 }, (_, h) => {
+                          const hh = String(h).padStart(2, '0');
+                          return (
+                            <option key={hh} value={hh}>
+                              {hh}h
+                            </option>
+                          );
+                        })}
+                      </select>
+                      <select
+                        value={getEatMinutePart(endsAtEat)}
+                        onChange={e => setEndsAtEat(prev => setEatDateTimePart(prev, 'minute', e.target.value))}
+                        className="col-span-3 bg-white border border-amber-200 rounded-xl px-2 py-2 text-xs font-black text-slate-800 text-center outline-none"
+                      >
+                        {Array.from({ length: 60 }, (_, m) => {
+                          const mm = String(m).padStart(2, '0');
+                          return (
+                            <option key={mm} value={mm}>
+                              :{mm}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -806,7 +1030,13 @@ export default function AdminBonus() {
               disabled={saving}
               className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black text-sm shadow-md active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
             >
-              {saving ? 'Saving...' : mode === 'now' ? '🚀 Start Bonus Drop Now' : '⏰ Schedule Bonus Drop'}
+              {saving
+                ? 'Saving...'
+                : editingDrop
+                ? '💾 Save Changes'
+                : mode === 'now'
+                ? '🚀 Start Bonus Drop Now'
+                : '⏰ Schedule Bonus Drop'}
             </button>
           </form>
         </div>

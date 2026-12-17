@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import {
@@ -32,10 +32,64 @@ export default function Bonus() {
   const [refreshing, setRefreshing] = useState(false);
   const [claimedInfo, setClaimedInfo] = useState<{ amount: number } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [clockNowMs, setClockNowMs] = useState<number>(() => Date.now());
+  const unlockedSyncRef = useRef<string | null>(null);
 
   useEffect(() => {
     fetchActiveBonusDrop();
   }, [fetchActiveBonusDrop]);
+
+  useEffect(() => {
+    if (!activeBonusDrop || activeBonusDrop.status !== 'scheduled') return;
+    setClockNowMs(Date.now());
+    const t = setInterval(() => {
+      const now = Date.now();
+      setClockNowMs(now);
+      const startMs = new Date(activeBonusDrop.starts_at).getTime();
+      if (now >= startMs && unlockedSyncRef.current !== activeBonusDrop.id) {
+        unlockedSyncRef.current = activeBonusDrop.id;
+        fetchActiveBonusDrop();
+      }
+    }, 1000);
+    return () => clearInterval(t);
+  }, [activeBonusDrop, fetchActiveBonusDrop]);
+
+  const formatCountdown = (ms: number): string => {
+    const secTotal = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(secTotal / 3600);
+    const m = Math.floor((secTotal % 3600) / 60);
+    const s = secTotal % 60;
+    return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
+  };
+
+  const formatEat24h = (iso: string): string => {
+    try {
+      return new Date(iso).toLocaleString('en-GB', {
+        timeZone: 'Africa/Addis_Ababa',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+    } catch {
+      return iso;
+    }
+  };
+
+  const formatEatTimeOnly = (iso: string): string => {
+    try {
+      return new Date(iso).toLocaleTimeString('en-GB', {
+        timeZone: 'Africa/Addis_Ababa',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      });
+    } catch {
+      return '';
+    }
+  };
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -186,6 +240,58 @@ export default function Bonus() {
               <span>{isAm ? 'አሁኑኑ ይጫወቱ →' : 'Play Bingo Now →'}</span>
             </button>
           </div>
+        ) : activeBonusDrop && activeBonusDrop.status === 'scheduled' ? (
+          /* ── SCHEDULED UPCOMING COUNTDOWN CARD ── */
+          <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-[#0f172a] border-2 border-indigo-300/80 dark:border-indigo-500/40 shadow-2xl p-5 space-y-5">
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-indigo-600 to-violet-600 text-white text-[10px] font-black uppercase tracking-wider shadow-sm">
+                <Clock size={12} className="animate-pulse" />
+                <span>{isAm ? 'በቅርቡ ይጀምራል' : 'SCHEDULED DROP'}</span>
+              </span>
+
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10.5px] font-black">
+                <Users size={12} />
+                <span>
+                  {totalSlots} {isAm ? 'ተጫዋቾች' : 'Total Spots'}
+                </span>
+              </span>
+            </div>
+
+            <div className="text-center space-y-3 py-1">
+              <div className="w-20 h-20 mx-auto rounded-3xl bg-gradient-to-br from-indigo-500 via-violet-600 to-amber-500 text-white flex items-center justify-center shadow-xl shadow-indigo-500/30">
+                <Gift size={40} strokeWidth={2.2} className="animate-pulse" />
+              </div>
+
+              <div className="inline-block px-4 py-1 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-700/50">
+                <span className="text-2xl font-black text-orange-600 dark:text-amber-400">
+                  {activeBonusDrop.reward_amount} ETB
+                </span>
+              </div>
+
+              <div className="space-y-1.5 px-1">
+                <h2 className="text-lg font-black text-slate-900 dark:text-white leading-snug">
+                  {displayTitle}
+                </h2>
+                <p className="text-xs font-bold text-slate-500 dark:text-slate-300 leading-relaxed">
+                  {displaySubtitle}
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-gradient-to-br from-indigo-50 to-amber-50 dark:from-slate-800 dark:to-slate-800/80 rounded-2xl p-4 border border-indigo-200/80 dark:border-slate-700 text-center space-y-1">
+              <p className="text-[10px] font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-300">
+                {isAm ? 'መክፈቻ ሰዓት' : 'Opens In'} • {formatEat24h(activeBonusDrop.starts_at)} EAT (24h)
+              </p>
+              <p className="text-3xl font-mono font-black text-slate-900 dark:text-white tracking-wider">
+                {formatCountdown(new Date(activeBonusDrop.starts_at).getTime() - clockNowMs)}
+              </p>
+              <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                {isAm
+                  ? 'ሰዓቱ ሲደርስ በራስ-ሰር ይከፈታል — ዝግጁ ይሁኑ!'
+                  : 'Will unlock automatically at start time — get ready!'}
+              </p>
+            </div>
+          </div>
         ) : activeBonusDrop ? (
           /* ── ACTIVE DROP CLAIM CARD ── */
           <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-[#0f172a] border-2 border-amber-300/80 dark:border-amber-500/40 shadow-2xl p-5 space-y-5">
@@ -290,6 +396,49 @@ export default function Bonus() {
             >
               {isAm ? 'ወደ ጨዋታዎች ተመለስ' : 'Back to Games'}
             </button>
+          </div>
+        )}
+
+        {/* ── LIVE CLAIMED PLAYERS FEED (Real + System Claimers Seamless Feed) ── */}
+        {activeBonusDrop && activeBonusDrop.status !== 'scheduled' && (activeBonusDrop.recent_claims?.length || 0) > 0 && (
+          <div className="bg-white dark:bg-[#0f172a] rounded-3xl p-4 border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+                <h3 className="text-xs font-black text-slate-800 dark:text-white uppercase tracking-wide">
+                  {isAm ? 'የወሰዱ ተጫዋቾች' : 'Claimed Players'}
+                </h3>
+              </div>
+              <span className="text-[10.5px] font-black px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                {claimedSlots} / {totalSlots}
+              </span>
+            </div>
+
+            <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
+              {activeBonusDrop.recent_claims!.map((c, idx) => (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-700/60 text-xs"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-6 h-6 rounded-full bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-[10px] font-black flex items-center justify-center shrink-0">
+                      {idx + 1}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="font-black text-slate-800 dark:text-slate-100 truncate text-[11.5px]">
+                        {c.first_name || 'Player'}
+                      </p>
+                      <p className="text-[9.5px] font-semibold text-slate-400">
+                        {formatEatTimeOnly(c.claimed_at)} EAT
+                      </p>
+                    </div>
+                  </div>
+                  <span className="font-black text-emerald-600 dark:text-emerald-400 text-[11.5px] shrink-0">
+                    +{Number(c.amount || activeBonusDrop.reward_amount).toLocaleString('en-US')} ETB
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

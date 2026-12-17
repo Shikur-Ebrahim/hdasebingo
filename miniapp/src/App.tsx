@@ -74,7 +74,9 @@ function Navigation() {
   }
 
   const showBonusTab = Boolean(
-    (activeBonusDrop && activeBonusDrop.status === 'active' && activeBonusDrop.remaining_claims > 0) ||
+    (activeBonusDrop &&
+      ((activeBonusDrop.status === 'active' && activeBonusDrop.remaining_claims > 0) ||
+        activeBonusDrop.status === 'scheduled')) ||
     location.pathname === '/bonus'
   );
 
@@ -93,7 +95,12 @@ function Navigation() {
           const Icon = item.icon;
           const isProfileTab = item.icon === User;
           const isActive = isProfileTab ? isProfileOpen : (!isProfileOpen && location.pathname === item.path);
-          const hasUnclaimedBonus = Boolean(item.isBonus && activeBonusDrop && !activeBonusDrop.already_claimed);
+          const hasUnclaimedBonus = Boolean(
+            item.isBonus && activeBonusDrop && activeBonusDrop.status === 'active' && !activeBonusDrop.already_claimed
+          );
+          const hasScheduledBonus = Boolean(
+            item.isBonus && activeBonusDrop && activeBonusDrop.status === 'scheduled'
+          );
           
           return (
             <Link
@@ -120,10 +127,10 @@ function Navigation() {
             >
               <div className="relative">
                 <Icon size={24} strokeWidth={isActive ? 2.5 : 2} className={hasUnclaimedBonus && !isActive ? 'animate-bounce' : ''} />
-                {hasUnclaimedBonus && (
+                {(hasUnclaimedBonus || hasScheduledBonus) && (
                   <span className="absolute -top-0.5 -right-1 flex h-2.5 w-2.5">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-500 border border-white dark:border-slate-900"></span>
+                    <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${hasScheduledBonus ? 'bg-amber-400' : 'bg-rose-400'}`}></span>
+                    <span className={`relative inline-flex rounded-full h-2.5 w-2.5 border border-white dark:border-slate-900 ${hasScheduledBonus ? 'bg-amber-500' : 'bg-rose-500'}`}></span>
                   </span>
                 )}
               </div>
