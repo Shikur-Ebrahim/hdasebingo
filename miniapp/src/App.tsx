@@ -300,7 +300,11 @@ function App() {
           if (m) detectedPromoterRef = `ref_${m[1]}`;
         }
         if (/^\d+$/.test(sp)) {
-          localStorage.setItem('hdase_social_campaign', sp);
+          if (Number(sp) >= 1000000) {
+            detectedPromoterRef = `ref_${sp}`;
+          } else {
+            localStorage.setItem('hdase_social_campaign', sp);
+          }
         } else if (sp.includes('sm_')) {
           const smM = sp.match(/sm_(\d+)/);
           if (smM) localStorage.setItem('hdase_social_campaign', smM[1]);

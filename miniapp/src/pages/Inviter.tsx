@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo, useCallback } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { QRCodeCanvas } from 'qrcode.react';
@@ -19,7 +19,6 @@ import {
   Search,
   Sparkles,
   ShieldCheck,
-  Link2,
   Send,
   Coins,
   Landmark,
@@ -30,14 +29,15 @@ import {
   X,
   AlertCircle,
   Lock,
+  Download,
 } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
+import { renderHdaseLuxuryFlyer } from '../lib/hdaseFlyer';
 import AgentAttackBank from '../components/AgentAttackBank';
 import AgentWithdrawModal from '../components/AgentWithdrawModal';
 import WithdrawalLockedModal from '../components/WithdrawalLockedModal';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
-const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
 
 type InviterLang = 'en' | 'am';
 
@@ -148,11 +148,15 @@ const INVITER_I18N = {
     copyBotLink: 'Copy Bot Link',
     copied: 'Copied!',
     shareTelegram: 'Share in Telegram',
-    webLinkTitle: 'Direct Web / App Link',
-    copyWebLink: 'Copy Web Link',
-    webCopied: 'Web Link Copied!',
-    qrTitle: 'Your Inviter QR Code',
-    qrDesc: 'Players scanning this QR code start HDASE BINGO linked directly to your account.',
+    qrTitle: 'Official HDASE BINGO QR Flyer',
+    qrDesc: 'Players scanning this Official HDASE BINGO QR code start the bot directly linked to your Telegram ID.',
+    downloadFlyer: 'Download Image',
+    downloadedFlyer: 'Saved to Files!',
+    saveToGallery: 'Save to Gallery',
+    sentToTelegram: 'Sent to Telegram!',
+    shareFlyer: 'Share Flyer',
+    flyerSizeLabel: '750 × 1150 px',
+    renderingFlyer: 'Rendering HDASE Flyer...',
     profileTitle: 'Inviter Profile & PWA Login',
     telegramIdLabel: 'Your Telegram ID',
     copyId: 'Copy ID',
@@ -220,11 +224,15 @@ const INVITER_I18N = {
     copyBotLink: 'ሊንክ ቅዳ',
     copied: 'ተቀድቷል!',
     shareTelegram: 'በቴሌግራም አጋራ',
-    webLinkTitle: 'የዌብ / አፕ መጋበዣ ሊንክ',
-    copyWebLink: 'የዌብ ሊንክ ቅዳ',
-    webCopied: 'የዌብ ሊንክ ተቀድቷል!',
-    qrTitle: 'የእርስዎ የጋባዥ QR ኮድ',
-    qrDesc: 'ይህን QR ኮድ የቃኙ ተጫዋቾች በቀጥታ በእርስዎ ስም ይመዘገባሉ።',
+    qrTitle: 'ኦፊሴላዊ የህዳሴ ቢንጎ QR ፖስተር',
+    qrDesc: 'ይህን ኦፊሴላዊ የህዳሴ ቢንጎ QR ኮድ የቃኙ ተጫዋቾች በቀጥታ በእርስዎ ቴሌግራም ID ይመዘገባሉ።',
+    downloadFlyer: 'ምስል አውርድ',
+    downloadedFlyer: 'ወርዷል!',
+    saveToGallery: 'ወደ ጋለሪ አስቀምጥ',
+    sentToTelegram: 'ወደ ቴሌግራም ተልኳል!',
+    shareFlyer: 'ፖስተር አጋራ',
+    flyerSizeLabel: '750 × 1150 px',
+    renderingFlyer: 'የህዳሴ ፖስተር በመዘጋጀት ላይ...',
     profileTitle: 'የጋባዥ መገለጫ እና PWA መግቢያ',
     telegramIdLabel: 'የእርስዎ ቴሌግራም ID',
     copyId: 'ID ቅዳ',
@@ -311,7 +319,13 @@ export default function Inviter() {
   const [commFilter, setCommFilter] = useState<'all' | 'released' | 'pending'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedBot, setCopiedBot] = useState(false);
-  const [copiedWeb, setCopiedWeb] = useState(false);
+
+  // Official HDASE QR Flyer Canva graphic state
+  const qrCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [flyerPreviewUrl, setFlyerPreviewUrl] = useState<string | null>(null);
+  const [downloadedFlyer, setDownloadedFlyer] = useState(false);
+  const [isSavingFlyer, setIsSavingFlyer] = useState(false);
+  const [flyerSentToTg, setFlyerSentToTg] = useState(false);
 
   // Dedicated Agent/Promoter/Inviter Bank + Withdrawal modals
   const [showAttackBank, setShowAttackBank] = useState(false);
@@ -361,11 +375,18 @@ export default function Inviter() {
 
   const botUsername = import.meta.env.VITE_BOT_USERNAME || 'hdasebingo_bot';
   const tgId = data?.inviter?.telegram_id || user?.telegram_id || '';
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://hdasebingo-44kc.vercel.app';
-  const botInviteLink =
-    data?.inviter?.bot_invite_link ||
-    `https://t.me/${botUsername}?start=ref_${tgId}_room_${HDASE_OFFICIAL_ROOM_ID}`;
-  const webInviteLink = `${origin}/join?room=${HDASE_OFFICIAL_ROOM_ID}&ref=${tgId}`;
+  const botInviteLink = tgId
+    ? `https://t.me/${botUsername}?start=${tgId}`
+    : `https://t.me/${botUsername}`;
+
+  useEffect(() => {
+    if (activeTab !== 'share') return;
+    const t = setTimeout(() => {
+      const url = renderHdaseLuxuryFlyer(qrCanvasRef.current, botUsername);
+      if (url) setFlyerPreviewUrl(url);
+    }, 100);
+    return () => clearTimeout(t);
+  }, [activeTab, botInviteLink, botUsername]);
 
   const commissionRate = data?.inviter?.commission_rate ?? Number(user?.inviter_commission_rate ?? 10);
   const mainBalance = Number(user?.main_balance ?? data?.inviter?.main_balance ?? 0);
@@ -400,20 +421,74 @@ export default function Inviter() {
     );
   }, [data?.invited_users, searchQuery]);
 
-  const handleCopy = async (text: string, which: 'bot' | 'web') => {
+  const handleCopy = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       if (typeof WebApp !== 'undefined' && WebApp.HapticFeedback) {
         WebApp.HapticFeedback.notificationOccurred('success');
       }
-      if (which === 'bot') {
-        setCopiedBot(true);
-        setTimeout(() => setCopiedBot(false), 2000);
+      setCopiedBot(true);
+      setTimeout(() => setCopiedBot(false), 2000);
+    } catch {}
+  };
+
+  const handleDownloadFlyer = () => {
+    const dataUrl = renderHdaseLuxuryFlyer(qrCanvasRef.current, botUsername);
+    if (!dataUrl) return;
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `hdasebingo-invite-${tgId || 'qr'}.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setDownloadedFlyer(true);
+    setTimeout(() => setDownloadedFlyer(false), 2500);
+  };
+
+  const handleSendFlyerToTelegram = async () => {
+    const dataUrl = renderHdaseLuxuryFlyer(qrCanvasRef.current, botUsername);
+    if (!dataUrl) return;
+    setIsSavingFlyer(true);
+    try {
+      const headers = getAuthHeaders();
+      const res = await fetch(`${API_URL}/player/send-flyer`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          image_base64: dataUrl,
+          room_name: `Official HDASE BINGO (${tgId})`,
+        }),
+      });
+      if (res.ok) {
+        setFlyerSentToTg(true);
+        setTimeout(() => setFlyerSentToTg(false), 4000);
       } else {
-        setCopiedWeb(true);
-        setTimeout(() => setCopiedWeb(false), 2000);
+        handleDownloadFlyer();
+      }
+    } catch {
+      handleDownloadFlyer();
+    } finally {
+      setIsSavingFlyer(false);
+    }
+  };
+
+  const handleShareFlyer = async () => {
+    const dataUrl = renderHdaseLuxuryFlyer(qrCanvasRef.current, botUsername);
+    if (!dataUrl) return;
+    try {
+      const res = await fetch(dataUrl);
+      const blob = await res.blob();
+      const file = new File([blob], `hdasebingo-invite-${tgId || 'qr'}.png`, { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: 'HDASE BINGO Official QR',
+          text: `Scan to play HDASE BINGO on Telegram (@${botUsername})!`,
+          files: [file],
+        });
+        return;
       }
     } catch {}
+    handleCopy(botInviteLink);
   };
 
   const handleTelegramShare = () => {
@@ -916,23 +991,36 @@ export default function Inviter() {
           </div>
         )}
 
-        {/* ─── TAB 3: INVITE LINK & QR ─── */}
+        {/* ─── TAB 3: INVITE LINK & OFFICIAL HDASE QR FLYER ─── */}
         {activeTab === 'share' && (
-          <div className="space-y-2.5">
-            {/* Telegram Bot Start Link */}
+          <div className="space-y-3">
+            {/* Hidden high-res QR code canvas used to composite the luxury HDASE BINGO flyer */}
+            <div style={{ position: 'absolute', top: -9999, left: -9999, opacity: 0, pointerEvents: 'none' }}>
+              <QRCodeCanvas
+                ref={qrCanvasRef}
+                value={botInviteLink}
+                size={600}
+                level="H"
+                marginSize={2}
+                bgColor="#ffffff"
+                fgColor="#000000"
+              />
+            </div>
+
+            {/* Telegram Bot Start Link (Telegram ID Only) */}
             <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-2xs space-y-2.5">
               <div className="flex items-center gap-1.5">
                 <Send size={14} className="text-sky-600" />
                 <h3 className="text-xs font-black text-slate-800">{txt.botLinkTitle}</h3>
               </div>
               <p className="text-[10.5px] text-slate-500 font-medium">{txt.botLinkDesc(commissionRate)}</p>
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[10.5px] font-mono text-slate-700 break-all">
+              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-mono font-bold text-slate-800 break-all">
                 {botInviteLink}
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => handleCopy(botInviteLink, 'bot')}
+                  onClick={() => handleCopy(botInviteLink)}
                   className="py-2.5 rounded-xl bg-slate-900 text-white text-[11px] font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
                 >
                   {copiedBot ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
@@ -949,32 +1037,65 @@ export default function Inviter() {
               </div>
             </div>
 
-            {/* Web / App Link */}
-            <div className="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-2xs space-y-2.5">
-              <div className="flex items-center gap-1.5">
-                <Link2 size={14} className="text-indigo-600" />
-                <h3 className="text-xs font-black text-slate-800">{txt.webLinkTitle}</h3>
-              </div>
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[10.5px] font-mono text-slate-700 break-all">
-                {webInviteLink}
-              </div>
+            {/* Action Buttons for Official HDASE BINGO Flyer */}
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => handleCopy(webInviteLink, 'web')}
-                className="w-full py-2.5 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-black flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                onClick={handleDownloadFlyer}
+                className="flex items-center justify-center gap-1.5 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-black py-3 px-3 rounded-2xl shadow-md shadow-amber-500/20 active:scale-95 transition-all text-[11px] cursor-pointer"
               >
-                {copiedWeb ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
-                <span>{copiedWeb ? txt.webCopied : txt.copyWebLink}</span>
+                {downloadedFlyer ? <CheckCircle2 size={15} /> : <Download size={15} />}
+                <span>{downloadedFlyer ? txt.downloadedFlyer : txt.downloadFlyer}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSendFlyerToTelegram}
+                disabled={isSavingFlyer}
+                className="flex items-center justify-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white font-black py-3 px-3 rounded-2xl shadow-md shadow-blue-500/20 active:scale-95 transition-all text-[11px] disabled:opacity-50 cursor-pointer"
+              >
+                {isSavingFlyer ? (
+                  <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                ) : flyerSentToTg ? (
+                  <CheckCircle2 size={15} />
+                ) : (
+                  <Send size={15} />
+                )}
+                <span>{flyerSentToTg ? txt.sentToTelegram : txt.saveToGallery}</span>
               </button>
             </div>
 
-            {/* Scannable QR Code */}
-            <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs flex flex-col items-center text-center space-y-2.5">
-              <span className="text-xs font-black text-slate-800">{txt.qrTitle}</span>
-              <div className="p-3 bg-white rounded-2xl border-2 border-teal-200 shadow-sm">
-                <QRCodeCanvas value={botInviteLink} size={170} level="M" includeMargin={false} />
+            <button
+              type="button"
+              onClick={handleShareFlyer}
+              className="w-full flex items-center justify-center gap-2 bg-white hover:bg-slate-50 text-slate-700 font-black py-2.5 px-4 rounded-2xl border border-slate-200 shadow-xs active:scale-95 transition-all text-[11px] cursor-pointer"
+            >
+              <Share2 size={14} className="text-amber-600" />
+              <span>{txt.shareFlyer}</span>
+            </button>
+
+            {/* Exact Official HDASE BINGO Canva Graphic Flyer Preview */}
+            <div className="bg-white rounded-3xl p-3 border border-slate-200 shadow-sm space-y-2">
+              <div className="flex items-center justify-between px-1.5">
+                <span className="text-xs font-black text-slate-800">{txt.qrTitle}</span>
+                <span className="text-[10px] font-bold text-slate-400">{txt.flyerSizeLabel}</span>
               </div>
-              <p className="text-[10.5px] text-slate-500 font-medium max-w-xs">{txt.qrDesc}</p>
+              <p className="text-[10.5px] text-slate-500 font-medium px-1.5">{txt.qrDesc}</p>
+
+              <div className="relative rounded-2xl overflow-hidden border border-slate-200 shadow-inner bg-slate-100 flex items-center justify-center">
+                {flyerPreviewUrl ? (
+                  <img
+                    src={flyerPreviewUrl}
+                    alt="Official HDASE BINGO Inviter QR Flyer"
+                    className="w-full h-auto object-contain select-none"
+                  />
+                ) : (
+                  <div className="py-20 flex flex-col items-center justify-center space-y-2 text-slate-400">
+                    <div className="w-7 h-7 border-3 border-amber-500 border-t-transparent rounded-full animate-spin" />
+                    <span className="text-xs font-semibold">{txt.renderingFlyer}</span>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         )}

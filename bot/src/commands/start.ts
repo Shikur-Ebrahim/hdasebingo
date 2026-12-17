@@ -33,7 +33,22 @@ export async function startCommand(ctx: Context) {
       } else {
         if (/^\d+$/.test(payload)) {
           const parsedCode = parseInt(payload, 10);
-          if (parsedCode > 0 && parsedCode < 1000000) socialCampaignCode = parsedCode;
+          if (parsedCode >= 1000000) {
+            // Pure Telegram ID start parameter (used by role='inviter' links)
+            inviterId = payload;
+          } else if (parsedCode > 0) {
+            // Short numeric codes belong to Social Media campaigns unless no campaign matches
+            const { data: camp } = await supabase
+              .from('social_media_campaigns')
+              .select('id')
+              .eq('code', parsedCode)
+              .maybeSingle();
+            if (camp?.id) {
+              socialCampaignCode = parsedCode;
+            } else {
+              inviterId = payload;
+            }
+          }
         } else if (payload.includes('sm_')) {
           const m = payload.match(/sm_(\d+)/);
           if (m) socialCampaignCode = parseInt(m[1], 10);
@@ -92,9 +107,12 @@ export async function startCommand(ctx: Context) {
   }
 
   const botUsername = 'hdasebingo_bot';
-  const shareRoomId = (userRecord?.role === 'inviter') ? HDASE_OFFICIAL_ROOM_ID : effectiveRoomId;
-  const invitePayload = shareRoomId ? `ref_${user.id}_room_${shareRoomId}` : `ref_${user.id}`;
-  const inviteLink = `https://t.me/${botUsername}?start=${invitePayload}`;
+  const inviteLink =
+    userRecord?.role === 'inviter'
+      ? `https://t.me/${botUsername}?start=${user.id}`
+      : effectiveRoomId
+      ? `https://t.me/${botUsername}?start=ref_${user.id}_room_${effectiveRoomId}`
+      : `https://t.me/${botUsername}?start=ref_${user.id}`;
   const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(inviteLink)}`;
 
   const playButtonText = invitedRoomName 

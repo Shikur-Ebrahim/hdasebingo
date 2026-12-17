@@ -208,7 +208,7 @@ router.get('/dashboard', validateTelegramAuth, async (req: AuthRequest, res) => 
         withdrawal_locked: Boolean((inviter as any).withdrawal_locked),
         has_password: Boolean((inviter as any).password_hash),
         official_room_id: HDASE_OFFICIAL_ROOM_ID,
-        bot_invite_link: `https://t.me/${botUsername}?start=ref_${inviter.telegram_id}_room_${HDASE_OFFICIAL_ROOM_ID}`,
+        bot_invite_link: `https://t.me/${botUsername}?start=${inviter.telegram_id}`,
       },
       stats: {
         total_invited: invitedUsers.length,
