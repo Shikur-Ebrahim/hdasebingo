@@ -57,12 +57,16 @@ router.get('/zero-win-depositors', async (req, res) => {
     const op = req.query.op === 'lte' ? 'lte' : 'gte';
     const winFilter = req.query.win_filter === 'all' ? 'all' : 'zero';
     const search = typeof req.query.q === 'string' ? req.query.q : '';
+    const limit = Math.max(1, Math.min(100, parseInt(String(req.query.limit || '10'), 10) || 10));
+    const offset = Math.max(0, parseInt(String(req.query.offset || '0'), 10) || 0);
 
     const result = await getZeroWinDepositorsAnalysis({
       threshold,
       op,
       winFilter,
       search,
+      limit,
+      offset,
     });
     res.json(result);
   } catch (err: any) {

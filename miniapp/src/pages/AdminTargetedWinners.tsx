@@ -211,19 +211,22 @@ export default function AdminTargetedWinners() {
   const [actingId, setActingId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
 
-  // Zero-Win Depositors Analysis Modal state (read-only lookup & ID copy)
+  // Zero-Win Depositors Analysis Modal state (read-only lookup & ID copy, fast 10-per-page loading)
   const [showDepositorsSheet, setShowDepositorsSheet] = useState(false);
   const [depThreshold, setDepThreshold] = useState<string>('500');
   const [depOp, setDepOp] = useState<'gte' | 'lte'>('gte');
   const [depWinFilter, setDepWinFilter] = useState<'zero' | 'all'>('zero');
   const [depSearch, setDepSearch] = useState('');
   const [depLoading, setDepLoading] = useState(false);
+  const [depLoadingMore, setDepLoadingMore] = useState(false);
+  const [depHasMore, setDepHasMore] = useState(false);
   const [depPlayers, setDepPlayers] = useState<UnwonDepositorItem[]>([]);
   const [depSummary, setDepSummary] = useState({ total_matching: 0, total_deposits_sum: 0 });
   const [copiedDepId, setCopiedDepId] = useState<string | null>(null);
 
   const searchTimerRef = useRef<any>(null);
   const depFetchTimerRef = useRef<any>(null);
+  const depRequestSeqRef = useRef(0);
 
   const showToast = (type: 'success' | 'error', msg: string) => {
     setToast({ type, msg });
@@ -256,38 +259,82 @@ export default function AdminTargetedWinners() {
   }, [fetchData]);
 
   const fetchZeroWinDepositors = useCallback(
-    async (opts?: { threshold?: string; op?: 'gte' | 'lte'; winFilter?: 'zero' | 'all'; q?: string }) => {
+    async (opts?: { threshold?: string; op?: 'gte' | 'lte'; winFilter?: 'zero' | 'all'; q?: string; offset?: number; append?: boolean }) => {
       const th = opts?.threshold ?? depThreshold;
       const opVal = opts?.op ?? depOp;
       const wfVal = opts?.winFilter ?? depWinFilter;
       const qVal = opts?.q ?? depSearch;
+      const offsetVal = Math.max(0, opts?.offset ?? 0);
+      const isAppend = Boolean(opts?.append && offsetVal > 0);
+      const pageSize = 10;
 
-      setDepLoading(true);
+      const reqSeq = ++depRequestSeqRef.current;
+      if (isAppend) setDepLoadingMore(true);
+      else setDepLoading(true);
+
       try {
         const params = new URLSearchParams({
           threshold: String(Math.max(0, Number(th || 0))),
           op: opVal,
           win_filter: wfVal,
+          limit: String(pageSize),
+          offset: String(offsetVal),
         });
         if (qVal.trim()) params.set('q', qVal.trim());
 
         const res = await fetch(`${API_URL}/admin/targeted-winners/zero-win-depositors?${params.toString()}`, {
           headers: getAuthHeaders(true),
         });
+        if (reqSeq !== depRequestSeqRef.current) return;
         if (!res.ok) {
           const d = await res.json().catch(() => ({}));
           throw new Error(d.error || 'Failed to analyze depositors');
         }
         const data = await res.json();
-        setDepPlayers(data.players || []);
+        if (reqSeq !== depRequestSeqRef.current) return;
+
+        const incoming: UnwonDepositorItem[] = data.players || [];
+        const totalMatching = Number(data.summary?.total_matching || 0);
+
+        if (isAppend) {
+          setDepPlayers((prev) => {
+            const seen = new Set(prev.map((x) => x.telegram_id));
+            const next = [...prev];
+            for (const item of incoming) {
+              if (!seen.has(item.telegram_id)) {
+                seen.add(item.telegram_id);
+                next.push(item);
+              }
+            }
+            setDepHasMore(
+              typeof data.summary?.has_more === 'boolean'
+                ? data.summary.has_more
+                : next.length < totalMatching
+            );
+            return next;
+          });
+        } else {
+          setDepPlayers(incoming);
+          setDepHasMore(
+            typeof data.summary?.has_more === 'boolean'
+              ? data.summary.has_more
+              : incoming.length < totalMatching
+          );
+        }
+
         setDepSummary({
-          total_matching: Number(data.summary?.total_matching || 0),
+          total_matching: totalMatching,
           total_deposits_sum: Number(data.summary?.total_deposits_sum || 0),
         });
       } catch (err: any) {
-        showToast('error', err.message || 'Analysis failed');
+        if (reqSeq === depRequestSeqRef.current) {
+          showToast('error', err.message || 'Analysis failed');
+        }
       } finally {
-        setDepLoading(false);
+        if (reqSeq === depRequestSeqRef.current) {
+          setDepLoading(false);
+          setDepLoadingMore(false);
+        }
       }
     },
     [depThreshold, depOp, depWinFilter, depSearch]
@@ -297,7 +344,7 @@ export default function AdminTargetedWinners() {
     if (!showDepositorsSheet) return;
     if (depFetchTimerRef.current) clearTimeout(depFetchTimerRef.current);
     depFetchTimerRef.current = setTimeout(() => {
-      fetchZeroWinDepositors();
+      fetchZeroWinDepositors({ offset: 0, append: false });
     }, 220);
     return () => {
       if (depFetchTimerRef.current) clearTimeout(depFetchTimerRef.current);
@@ -1479,7 +1526,7 @@ export default function AdminTargetedWinners() {
               {/* Summary Strip */}
               <div className="flex items-center justify-between bg-indigo-50/90 border border-indigo-200 rounded-xl px-3 py-1.5 text-[10.5px]">
                 <span className="font-black text-indigo-800">
-                  Found: {depSummary.total_matching} player{depSummary.total_matching === 1 ? '' : 's'}
+                  Showing {depPlayers.length.toLocaleString('en-US')} of {depSummary.total_matching.toLocaleString('en-US')} player{depSummary.total_matching === 1 ? '' : 's'}
                 </span>
                 <span className="font-black text-indigo-700">
                   Deposits: {depSummary.total_deposits_sum.toLocaleString('en-US')} ETB
@@ -1503,76 +1550,101 @@ export default function AdminTargetedWinners() {
                   </p>
                 </div>
               ) : (
-                depPlayers.map((p) => (
-                  <div
-                    key={p.id}
-                    className="bg-white rounded-2xl border border-slate-200 p-3 shadow-2xs space-y-2"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-xs font-black text-slate-800 truncate">{p.first_name}</span>
-                          {p.username && (
-                            <span className="text-[10px] font-bold text-slate-400">@{p.username}</span>
-                          )}
-                          {p.has_active_rule && (
-                            <span className="text-[9px] font-black bg-emerald-100 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded-full">
-                              Active Rule
-                            </span>
-                          )}
+                <>
+                  {depPlayers.map((p) => (
+                    <div
+                      key={p.id}
+                      className="bg-white rounded-2xl border border-slate-200 p-3 shadow-2xs space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-black text-slate-800 truncate">{p.first_name}</span>
+                            {p.username && (
+                              <span className="text-[10px] font-bold text-slate-400">@{p.username}</span>
+                            )}
+                            {p.has_active_rule && (
+                              <span className="text-[9px] font-black bg-emerald-100 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded-full">
+                                Active Rule
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10.5px] font-mono font-black text-slate-500 mt-0.5">
+                            ID: {p.telegram_id}
+                          </p>
                         </div>
-                        <p className="text-[10.5px] font-mono font-black text-slate-500 mt-0.5">
-                          ID: {p.telegram_id}
-                        </p>
-                      </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleCopyDepositorId(p.telegram_id)}
-                        className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-black flex items-center gap-1 shrink-0 active:scale-95 transition-all ${
-                          copiedDepId === p.telegram_id
-                            ? 'bg-emerald-500 text-white'
-                            : 'bg-slate-900 hover:bg-slate-800 text-white'
-                        }`}
-                      >
-                        {copiedDepId === p.telegram_id ? <Check size={12} /> : <Copy size={12} />}
-                        <span>{copiedDepId === p.telegram_id ? 'Copied' : 'Copy ID'}</span>
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-1.5 bg-slate-50 rounded-xl p-2 border border-slate-100 text-center">
-                      <div>
-                        <p className="text-[9px] font-black text-slate-400 uppercase">Total Deposit</p>
-                        <p className="text-xs font-black text-emerald-700">
-                          {p.total_deposited.toLocaleString('en-US')} ETB
-                        </p>
-                        <p className="text-[8.5px] font-semibold text-slate-400">
-                          {p.deposit_count} deposit{p.deposit_count === 1 ? '' : 's'}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[9px] font-black text-slate-400 uppercase">Win History</p>
-                        <p
-                          className={`text-xs font-black ${
-                            p.total_wins === 0 ? 'text-rose-600' : 'text-indigo-700'
+                        <button
+                          type="button"
+                          onClick={() => handleCopyDepositorId(p.telegram_id)}
+                          className={`px-2.5 py-1.5 rounded-xl text-[10.5px] font-black flex items-center gap-1 shrink-0 active:scale-95 transition-all ${
+                            copiedDepId === p.telegram_id
+                              ? 'bg-emerald-500 text-white'
+                              : 'bg-slate-900 hover:bg-slate-800 text-white'
                           }`}
                         >
-                          {p.total_wins} Win{p.total_wins === 1 ? '' : 's'}
-                        </p>
-                        <p className="text-[8.5px] font-semibold text-slate-400">
-                          {p.total_games} games played
-                        </p>
+                          {copiedDepId === p.telegram_id ? <Check size={12} /> : <Copy size={12} />}
+                          <span>{copiedDepId === p.telegram_id ? 'Copied' : 'Copy ID'}</span>
+                        </button>
                       </div>
-                      <div>
-                        <p className="text-[9px] font-black text-slate-400 uppercase">Balance</p>
-                        <p className="text-xs font-black text-slate-800">
-                          {p.main_balance.toLocaleString('en-US')} ETB
-                        </p>
-                        <p className="text-[8.5px] font-semibold text-slate-400">Main wallet</p>
+
+                      <div className="grid grid-cols-3 gap-1.5 bg-slate-50 rounded-xl p-2 border border-slate-100 text-center">
+                        <div>
+                          <p className="text-[9px] font-black text-slate-400 uppercase">Total Deposit</p>
+                          <p className="text-xs font-black text-emerald-700">
+                            {p.total_deposited.toLocaleString('en-US')} ETB
+                          </p>
+                          <p className="text-[8.5px] font-semibold text-slate-400">
+                            {p.deposit_count} deposit{p.deposit_count === 1 ? '' : 's'}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[9px] font-black text-slate-400 uppercase">Win History</p>
+                          <p
+                            className={`text-xs font-black ${
+                              p.total_wins === 0 ? 'text-rose-600' : 'text-indigo-700'
+                            }`}
+                          >
+                            {p.total_wins} Win{p.total_wins === 1 ? '' : 's'}
+                          </p>
+                          <p className="text-[8.5px] font-semibold text-slate-400">
+                            {p.total_games} games played
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-[9px] font-black text-slate-400 uppercase">Balance</p>
+                          <p className="text-xs font-black text-slate-800">
+                            {p.main_balance.toLocaleString('en-US')} ETB
+                          </p>
+                          <p className="text-[8.5px] font-semibold text-slate-400">Main wallet</p>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))
+                  ))}
+
+                  {depHasMore && (
+                    <button
+                      type="button"
+                      disabled={depLoadingMore}
+                      onClick={() => fetchZeroWinDepositors({ offset: depPlayers.length, append: true })}
+                      className="w-full py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-black flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all"
+                    >
+                      {depLoadingMore ? (
+                        <>
+                          <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                          <span>Loading next 10 players...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus size={14} />
+                          <span>
+                            Load Next 10 ({depSummary.total_matching - depPlayers.length} remaining)
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>

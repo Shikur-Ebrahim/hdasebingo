@@ -249,7 +249,8 @@ class TargetedWinnerService {
     const { data, error } = await supabase
       .from('targeted_winners')
       .select('*')
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true });
 
     if (error) {
       if (isMissingTableError(error)) {
@@ -1007,6 +1008,8 @@ export interface ZeroWinDepositorFilter {
   op?: 'gte' | 'lte';
   winFilter?: 'zero' | 'all';
   search?: string;
+  limit?: number;
+  offset?: number;
 }
 
 export interface ZeroWinDepositorItem {
@@ -1026,10 +1029,45 @@ export interface ZeroWinDepositorItem {
   created_at: string | null;
 }
 
+function isDepositorRpcMissing(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    code === '42883' ||
+    code === 'PGRST202' ||
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('get_zero_win_depositors_page')
+  );
+}
+
+interface AggregatedDepositorEntry {
+  id: string;
+  telegram_id: string;
+  first_name: string;
+  username: string | null;
+  role: string;
+  main_balance: number;
+  bonus_balance: number;
+  total_wins: number;
+  total_games: number;
+  total_deposited: number;
+  deposit_count: number;
+  last_deposit_at: string | null;
+  created_at: string | null;
+}
+
+let depositorsFallbackCache: {
+  loadedAt: number;
+  rows: AggregatedDepositorEntry[];
+} | null = null;
+const DEPOSITORS_CACHE_TTL_MS = 15_000;
+
 /**
- * Analyze all approved player deposits across the full database and return players
- * matching the dynamic deposit threshold (>= or <= threshold, default >= 500 ETB)
- * who have zero win history (total_wins === 0 by default).
+ * Analyze all approved player deposits across the full database (1,000,000+ rows via SQL RPC
+ * with deterministic keyset-ordered JS fallback) and return paginated chunks (default 10 per page)
+ * matching the dynamic deposit threshold (>= or <= threshold, default >= 500 ETB).
  */
 export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilter = {}): Promise<{
   players: ZeroWinDepositorItem[];
@@ -1039,106 +1077,168 @@ export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilte
     op: 'gte' | 'lte';
     win_filter: 'zero' | 'all';
     total_deposits_sum: number;
+    limit: number;
+    offset: number;
+    has_more: boolean;
   };
 }> {
   const threshold = Math.max(0, Number(filter.threshold ?? 500) || 0);
   const op: 'gte' | 'lte' = filter.op === 'lte' ? 'lte' : 'gte';
   const winFilter: 'zero' | 'all' = filter.winFilter === 'all' ? 'all' : 'zero';
   const cleanSearch = (filter.search || '').trim().toLowerCase().replace(/^@/, '');
+  const limit = Math.max(1, Math.min(100, Math.floor(Number(filter.limit) || 10)));
+  const offset = Math.max(0, Math.floor(Number(filter.offset) || 0));
 
-  const [approvedDeposits, allUsers, activeRules] = await Promise.all([
-    fetchAllPaginatedRows(async (fromIdx, toIdx) => {
-      return supabase
-        .from('deposits')
-        .select('telegram_id, amount, created_at')
-        .eq('status', 'approved')
-        .order('created_at', { ascending: false })
-        .range(fromIdx, toIdx);
-    }),
-    fetchAllPaginatedRows(async (fromIdx, toIdx) => {
-      return supabase
-        .from('users')
-        .select('id, telegram_id, first_name, username, role, status, main_balance, bonus_balance, total_wins, total_games, created_at')
-        .order('created_at', { ascending: false })
-        .range(fromIdx, toIdx);
-    }),
+  // 1. Primary ultra-fast Postgres RPC path (handles 1,000,000+ rows natively in DB)
+  try {
+    const { data: rpcData, error: rpcErr } = await supabase.rpc('get_zero_win_depositors_page', {
+      p_threshold: threshold,
+      p_op: op,
+      p_win_filter: winFilter,
+      p_search: cleanSearch,
+      p_limit: limit,
+      p_offset: offset,
+    });
+
+    if (!rpcErr && rpcData && Array.isArray(rpcData.players) && rpcData.summary) {
+      const totalMatching = Number(rpcData.summary.total_matching || 0);
+      return {
+        players: rpcData.players,
+        summary: {
+          total_matching: totalMatching,
+          threshold,
+          op,
+          win_filter: winFilter,
+          total_deposits_sum: Number(rpcData.summary.total_deposits_sum || 0),
+          limit,
+          offset,
+          has_more: Boolean(rpcData.summary.has_more ?? (offset + rpcData.players.length < totalMatching)),
+        },
+      };
+    }
+
+    if (rpcErr && !isDepositorRpcMissing(rpcErr)) {
+      console.warn('[TargetedWinners] RPC get_zero_win_depositors_page fallback:', rpcErr.message);
+    }
+  } catch (err: any) {
+    if (!isDepositorRpcMissing(err)) {
+      console.warn('[TargetedWinners] RPC invocation fallback:', err?.message || err);
+    }
+  }
+
+  // 2. Fallback path (pre-migration / local mock): deterministic full pagination + 15s cache
+  const nowMs = Date.now();
+  const [aggregatedRows, activeRules] = await Promise.all([
+    (async () => {
+      if (depositorsFallbackCache && nowMs - depositorsFallbackCache.loadedAt < DEPOSITORS_CACHE_TTL_MS && offset > 0) {
+        return depositorsFallbackCache.rows;
+      }
+
+      const [approvedDeposits, allUsers] = await Promise.all([
+        fetchAllPaginatedRows(async (fromIdx, toIdx) => {
+          return supabase
+            .from('deposits')
+            .select('id, telegram_id, amount, created_at')
+            .eq('status', 'approved')
+            .order('id', { ascending: true })
+            .range(fromIdx, toIdx);
+        }),
+        fetchAllPaginatedRows(async (fromIdx, toIdx) => {
+          return supabase
+            .from('users')
+            .select('id, telegram_id, first_name, username, role, status, main_balance, bonus_balance, total_wins, total_games, created_at')
+            .order('id', { ascending: true })
+            .range(fromIdx, toIdx);
+        }),
+      ]);
+
+      const depMap = new Map<string, { total: number; count: number; lastAt: string | null }>();
+      for (const d of approvedDeposits || []) {
+        const tid = String(d.telegram_id || '').trim();
+        if (!tid) continue;
+        const cur = depMap.get(tid) || { total: 0, count: 0, lastAt: null };
+        cur.total += Number(d.amount || 0);
+        cur.count += 1;
+        if (d.created_at && (!cur.lastAt || d.created_at > cur.lastAt)) {
+          cur.lastAt = d.created_at;
+        }
+        depMap.set(tid, cur);
+      }
+
+      const combined: AggregatedDepositorEntry[] = [];
+      for (const u of allUsers || []) {
+        const tid = String(u.telegram_id || '').trim();
+        if (!tid || tid.startsWith('10000000') || tid.startsWith('sys_')) continue;
+        if (String(u.status || '').toLowerCase() === 'inactive') continue;
+        if (u.role && u.role !== 'user') continue;
+
+        const dep = depMap.get(tid);
+        if (!dep || dep.count === 0) continue;
+
+        combined.push({
+          id: String(u.id),
+          telegram_id: tid,
+          first_name: u.first_name || 'Player',
+          username: u.username || null,
+          role: u.role || 'user',
+          main_balance: Number(u.main_balance || 0),
+          bonus_balance: Number(u.bonus_balance || 0),
+          total_wins: Number(u.total_wins || 0),
+          total_games: Number(u.total_games || 0),
+          total_deposited: Number(dep.total.toFixed(2)),
+          deposit_count: dep.count,
+          last_deposit_at: dep.lastAt,
+          created_at: u.created_at || null,
+        });
+      }
+
+      // Sort highest deposited first (deterministic tie-break on telegram_id)
+      combined.sort((a, b) => {
+        if (b.total_deposited !== a.total_deposited) return b.total_deposited - a.total_deposited;
+        if (b.deposit_count !== a.deposit_count) return b.deposit_count - a.deposit_count;
+        return a.telegram_id.localeCompare(b.telegram_id);
+      });
+
+      depositorsFallbackCache = { loadedAt: Date.now(), rows: combined };
+      return combined;
+    })(),
     targetedWinnerService.listRulesAdmin('active').then((r) => r.rules).catch(() => []),
   ]);
 
   const activeRuleTids = new Set(activeRules.map((r) => String(r.telegram_id)));
-
-  // Aggregate total approved deposits per telegram_id
-  const depMap = new Map<string, { total: number; count: number; lastAt: string | null }>();
-  for (const d of approvedDeposits || []) {
-    const tid = String(d.telegram_id || '').trim();
-    if (!tid) continue;
-    const cur = depMap.get(tid) || { total: 0, count: 0, lastAt: null };
-    cur.total += Number(d.amount || 0);
-    cur.count += 1;
-    if (d.created_at && (!cur.lastAt || d.created_at > cur.lastAt)) {
-      cur.lastAt = d.created_at;
-    }
-    depMap.set(tid, cur);
-  }
-
-  const players: ZeroWinDepositorItem[] = [];
+  const matched: ZeroWinDepositorItem[] = [];
   let totalDepositsSum = 0;
 
-  for (const u of allUsers || []) {
-    const tid = String(u.telegram_id || '').trim();
-    if (!tid || tid.startsWith('10000000') || tid.startsWith('sys_')) continue;
-    if (u.status === 'inactive') continue;
-    if (u.role && u.role !== 'user') continue;
+  for (const row of aggregatedRows) {
+    if (winFilter === 'zero' && row.total_wins > 0) continue;
 
-    const dep = depMap.get(tid);
-    if (!dep || dep.count === 0) continue;
-
-    const totalDeposited = Number(dep.total.toFixed(2));
-    const totalWins = Number(u.total_wins || 0);
-
-    if (winFilter === 'zero' && totalWins > 0) continue;
-
-    const matchesThreshold = op === 'lte' ? totalDeposited <= threshold : totalDeposited >= threshold;
+    const matchesThreshold = op === 'lte' ? row.total_deposited <= threshold : row.total_deposited >= threshold;
     if (!matchesThreshold) continue;
 
     if (cleanSearch) {
-      const hay = `${tid} ${u.first_name || ''} ${u.username || ''}`.toLowerCase();
+      const hay = `${row.telegram_id} ${row.first_name || ''} ${row.username || ''}`.toLowerCase();
       if (!hay.includes(cleanSearch)) continue;
     }
 
-    totalDepositsSum += totalDeposited;
-    players.push({
-      id: String(u.id),
-      telegram_id: tid,
-      first_name: u.first_name || 'Player',
-      username: u.username || null,
-      role: u.role || 'user',
-      main_balance: Number(u.main_balance || 0),
-      bonus_balance: Number(u.bonus_balance || 0),
-      total_wins: totalWins,
-      total_games: Number(u.total_games || 0),
-      total_deposited: totalDeposited,
-      deposit_count: dep.count,
-      last_deposit_at: dep.lastAt,
-      has_active_rule: activeRuleTids.has(tid),
-      created_at: u.created_at || null,
+    totalDepositsSum += row.total_deposited;
+    matched.push({
+      ...row,
+      has_active_rule: activeRuleTids.has(row.telegram_id),
     });
   }
 
-  // Sort highest deposited 0-win players first
-  players.sort((a, b) => {
-    if (b.total_deposited !== a.total_deposited) return b.total_deposited - a.total_deposited;
-    return b.deposit_count - a.deposit_count;
-  });
-
+  const pagePlayers = matched.slice(offset, offset + limit);
   return {
-    players,
+    players: pagePlayers,
     summary: {
-      total_matching: players.length,
+      total_matching: matched.length,
       threshold,
       op,
       win_filter: winFilter,
       total_deposits_sum: Number(totalDepositsSum.toFixed(2)),
+      limit,
+      offset,
+      has_more: offset + pagePlayers.length < matched.length,
     },
   };
 }
