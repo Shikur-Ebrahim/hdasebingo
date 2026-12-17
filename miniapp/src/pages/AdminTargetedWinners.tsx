@@ -18,6 +18,16 @@ import {
   Layers,
   UserCheck,
   Hourglass,
+  ChevronDown,
+  Globe,
+  Building2,
+  Check,
+  Shuffle,
+  Maximize2,
+  Grid,
+  Minus,
+  Plus,
+  Coins,
 } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
 import { getAuthHeaders } from '../lib/api';
@@ -81,21 +91,51 @@ interface Stats {
 }
 
 const DURATION_PRESETS = [
-  { label: '2h', hours: 2 },
-  { label: '6h', hours: 6 },
-  { label: '12h', hours: 12 },
-  { label: '24h', hours: 24 },
-  { label: '48h', hours: 48 },
+  { label: '2 Hours', short: '2h', hours: 2 },
+  { label: '6 Hours', short: '6h', hours: 6 },
+  { label: '12 Hours', short: '12h', hours: 12 },
+  { label: '24 Hours', short: '24h', hours: 24 },
+  { label: '48 Hours', short: '48h', hours: 48 },
 ];
 
 const WIN_COUNT_PRESETS = [1, 2, 3, 5];
 const GAP_PRESETS = [5, 10, 15, 20];
 
-const PATTERN_OPTIONS: { value: PatternPreference; label: string; desc: string }[] = [
-  { value: 'random', label: 'Random Mix', desc: '4 Corners, Middle Corners & 1 Line' },
-  { value: 'outer_corners', label: '4 Corners', desc: 'Outer 4 corners only' },
-  { value: 'inner_corners', label: 'Middle Corners', desc: '2nd / Inner 4 corners only' },
-  { value: 'line', label: '1 Line', desc: 'Row, Column or Diagonal' },
+const PATTERN_OPTIONS: {
+  value: PatternPreference;
+  label: string;
+  desc: string;
+  icon: any;
+  accent: string;
+}[] = [
+  {
+    value: 'random',
+    label: 'Random Mix',
+    desc: '4 Corners, Middle & 1 Line',
+    icon: Shuffle,
+    accent: 'text-amber-600 bg-amber-100',
+  },
+  {
+    value: 'outer_corners',
+    label: '4 Corners',
+    desc: 'Outer 4 corners pattern',
+    icon: Maximize2,
+    accent: 'text-emerald-600 bg-emerald-100',
+  },
+  {
+    value: 'inner_corners',
+    label: 'Middle Corners',
+    desc: 'Inner 2nd corner frame',
+    icon: Grid,
+    accent: 'text-indigo-600 bg-indigo-100',
+  },
+  {
+    value: 'line',
+    label: '1 Line',
+    desc: 'Row, Column or Diagonal',
+    icon: Minus,
+    accent: 'text-rose-600 bg-rose-100',
+  },
 ];
 
 function formatRemaining(expiresAt: string): string {
@@ -137,7 +177,11 @@ export default function AdminTargetedWinners() {
   const [selectedUser, setSelectedUser] = useState<UserSearchItem | null>(null);
 
   const [selectedRoomId, setSelectedRoomId] = useState<string>(''); // '' = All Rooms
+  const [showRoomSheet, setShowRoomSheet] = useState(false);
+  const [roomSearch, setRoomSearch] = useState('');
+
   const [stake, setStake] = useState<string>('5');
+  const [showCustomStake, setShowCustomStake] = useState(false);
   const [targetWins, setTargetWins] = useState<string>('1');
   const [durationHours, setDurationHours] = useState<string>('24');
   const [gapGames, setGapGames] = useState<string>('10');
@@ -195,7 +239,9 @@ export default function AdminTargetedWinners() {
         }
       });
     }
-    return Array.from(set).filter((n) => n > 0).sort((a, b) => a - b);
+    return Array.from(set)
+      .filter((n) => n > 0)
+      .sort((a, b) => a - b);
   })();
 
   if (!user || user.role !== 'admin') {
@@ -239,7 +285,8 @@ export default function AdminTargetedWinners() {
 
   const handleCreateRule = async (e: React.FormEvent) => {
     e.preventDefault();
-    const tid = selectedUser?.telegram_id || (/^\d{4,}$/.test(userQuery.trim()) ? userQuery.trim() : '');
+    const tid =
+      selectedUser?.telegram_id || (/^\d{4,}$/.test(userQuery.trim()) ? userQuery.trim() : '');
     if (!tid) {
       showToast('error', 'Select a player from search or enter a valid Telegram ID');
       return;
@@ -306,7 +353,7 @@ export default function AdminTargetedWinners() {
         const d = await res.json().catch(() => ({}));
         throw new Error(d.error || 'Cancel failed');
       }
-      showToast('success', 'Rule cancelled');
+      showToast('success', 'Rule stopped');
       await fetchData();
     } catch (err: any) {
       showToast('error', err.message || 'Cancel failed');
@@ -337,9 +384,20 @@ export default function AdminTargetedWinners() {
     statusFilter === 'all' ? rules : rules.filter((r) => r.status === statusFilter);
 
   const numericTargetWins = Math.max(1, Math.floor(Number(targetWins || 1)));
+  const selectedRoomObj = rooms.find((r) => r.id === selectedRoomId) || null;
+  const filteredRooms = rooms.filter((rm) =>
+    rm.room_name.toLowerCase().includes(roomSearch.trim().toLowerCase())
+  );
+
+  const updateWinCount = (nextVal: number) => {
+    const clamped = Math.max(1, Math.min(100, Math.floor(nextVal)));
+    setTargetWins(String(clamped));
+    if (clamped === 1) setGapGames('0');
+    else if (Number(gapGames) === 0) setGapGames('10');
+  };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col pb-10">
+    <div className="min-h-screen bg-slate-50 flex flex-col pb-12">
       {/* Toast */}
       {toast && (
         <div
@@ -355,88 +413,97 @@ export default function AdminTargetedWinners() {
       )}
 
       {/* Header */}
-      <div className="bg-white px-3 py-3 shadow-sm border-b border-gray-100 flex items-center sticky top-0 z-20">
+      <div className="bg-white/95 backdrop-blur-md px-3.5 py-3 shadow-xs border-b border-slate-100 flex items-center sticky top-0 z-20">
         <Link
           to="/admin"
-          className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-700 active:bg-slate-200 transition-colors shrink-0"
+          className="w-9 h-9 rounded-2xl bg-slate-100 flex items-center justify-center text-slate-700 active:scale-95 transition-all shrink-0"
         >
           <ArrowLeft size={18} />
         </Link>
         <div className="ml-3 flex-1 min-w-0">
-          <h1 className="text-base font-black text-slate-800 leading-tight truncate">
+          <h1 className="text-[15px] font-black text-slate-800 leading-tight truncate">
             Targeted Player Wins
           </h1>
           <p className="text-[10px] font-semibold text-slate-400 truncate">
-            Stake-based natural Bingo pattern win control
+            Stake & pattern win scheduler
           </p>
         </div>
         <button
           type="button"
           onClick={fetchData}
           disabled={loading}
-          className="w-8 h-8 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 active:scale-95 transition-all shrink-0"
+          className="w-9 h-9 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 active:scale-95 transition-all shrink-0"
         >
           <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
         </button>
       </div>
 
-      <div className="px-3 py-3 space-y-3 max-w-2xl w-full mx-auto">
-        {/* Stats Strip */}
+      <div className="px-3 py-3 space-y-3 w-full max-w-md mx-auto">
+        {/* Compact Mobile Stats Row */}
         <div className="grid grid-cols-3 gap-2">
-          <div className="bg-white rounded-2xl p-2.5 border border-emerald-100 shadow-xs">
-            <p className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider">Active</p>
-            <p className="text-lg font-black text-emerald-600 leading-tight mt-0.5">{stats.activeCount}</p>
-            <p className="text-[9px] text-slate-400 font-semibold">{stats.inCooldownCount} in gap wait</p>
+          <div className="bg-white rounded-2xl p-2.5 border border-emerald-100 shadow-2xs">
+            <div className="flex items-center justify-between">
+              <p className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider">Active</p>
+              <span className="w-2 h-2 rounded-full bg-emerald-500" />
+            </div>
+            <p className="text-xl font-black text-emerald-600 leading-tight mt-0.5">{stats.activeCount}</p>
+            <p className="text-[9px] text-slate-400 font-bold truncate">{stats.inCooldownCount} in gap</p>
           </div>
-          <div className="bg-white rounded-2xl p-2.5 border border-amber-100 shadow-xs">
-            <p className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider">Wins Won</p>
-            <p className="text-lg font-black text-amber-600 leading-tight mt-0.5">
+          <div className="bg-white rounded-2xl p-2.5 border border-amber-100 shadow-2xs">
+            <div className="flex items-center justify-between">
+              <p className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider">Won</p>
+              <Trophy size={11} className="text-amber-500" />
+            </div>
+            <p className="text-xl font-black text-amber-600 leading-tight mt-0.5">
               {stats.totalWinsDelivered}
-              <span className="text-xs text-slate-400 font-bold"> / {stats.totalWinsTarget}</span>
+              <span className="text-xs text-slate-400 font-bold">/{stats.totalWinsTarget}</span>
             </p>
-            <p className="text-[9px] text-slate-400 font-semibold">Delivered / Target</p>
+            <p className="text-[9px] text-slate-400 font-bold truncate">Hits / Goal</p>
           </div>
-          <div className="bg-white rounded-2xl p-2.5 border border-indigo-100 shadow-xs">
-            <p className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider">Completed</p>
-            <p className="text-lg font-black text-indigo-600 leading-tight mt-0.5">{stats.completedCount}</p>
-            <p className="text-[9px] text-slate-400 font-semibold">{stats.expiredCount} expired</p>
+          <div className="bg-white rounded-2xl p-2.5 border border-indigo-100 shadow-2xs">
+            <div className="flex items-center justify-between">
+              <p className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider">Done</p>
+              <CheckCircle2 size={11} className="text-indigo-500" />
+            </div>
+            <p className="text-xl font-black text-indigo-600 leading-tight mt-0.5">{stats.completedCount}</p>
+            <p className="text-[9px] text-slate-400 font-bold truncate">{stats.expiredCount} expired</p>
           </div>
         </div>
 
         {/* Create Form Card */}
         <form
           onSubmit={handleCreateRule}
-          className="bg-white rounded-2xl border border-amber-200/80 shadow-sm overflow-hidden"
+          className="bg-white rounded-3xl border border-amber-200/90 shadow-sm overflow-hidden"
         >
-          <div className="px-3.5 py-2.5 bg-gradient-to-r from-amber-50 via-orange-50 to-yellow-50 border-b border-amber-100 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-xl bg-amber-500 text-white flex items-center justify-center shadow-xs">
-                <Target size={15} />
+          <div className="px-4 py-3 bg-gradient-to-r from-amber-50 via-orange-50 to-yellow-50 border-b border-amber-100 flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-500 text-white flex items-center justify-center shadow-xs shrink-0">
+                <Target size={16} />
               </div>
               <div>
-                <p className="text-xs font-black text-slate-800 leading-none">Set Player Win Rule</p>
-                <p className="text-[9.5px] text-slate-500 font-medium mt-0.5">
-                  Calls genuine 4-Corner, Middle-Corner & 1-Line patterns
+                <p className="text-[13px] font-black text-slate-800 leading-none">Set Player Win Rule</p>
+                <p className="text-[10px] text-slate-500 font-semibold mt-0.5">
+                  4-Corner, Middle-Corner & 1-Line natural calls
                 </p>
               </div>
             </div>
-            <Sparkles size={15} className="text-amber-500" />
+            <Sparkles size={16} className="text-amber-500 shrink-0" />
           </div>
 
-          <div className="p-3.5 space-y-3">
+          <div className="p-3.5 space-y-4">
             {/* 1. User Search / Telegram ID */}
-            <div className="relative">
-              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">
+            <div>
+              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5">
                 Player Telegram ID or Search
               </label>
               <div className="relative">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
                   value={userQuery}
                   onChange={(e) => handleUserSearchChange(e.target.value)}
-                  placeholder="Enter Telegram ID (e.g. 7229545203) or @username..."
-                  className="w-full pl-8 pr-8 py-2.5 rounded-xl border border-slate-200 focus:border-amber-400 outline-none bg-slate-50 focus:bg-white text-xs font-bold text-slate-800"
+                  placeholder="Enter ID (e.g. 7229545203) or @username..."
+                  className="w-full pl-9 pr-9 py-2.5 rounded-2xl border border-slate-200 focus:border-amber-400 outline-none bg-slate-50 focus:bg-white text-xs font-bold text-slate-800 transition-colors"
                 />
                 {userQuery && (
                   <button
@@ -446,34 +513,35 @@ export default function AdminTargetedWinners() {
                       setSelectedUser(null);
                       setSearchResults([]);
                     }}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
                   >
                     <X size={14} />
                   </button>
                 )}
               </div>
 
-              {/* Search Dropdown */}
               {(searching || searchResults.length > 0) && (
-                <div className="mt-1 bg-white border border-slate-200 rounded-xl shadow-lg max-h-48 overflow-y-auto divide-y divide-slate-100">
+                <div className="mt-1.5 bg-white border border-slate-200 rounded-2xl shadow-lg max-h-52 overflow-y-auto divide-y divide-slate-100">
                   {searching ? (
-                    <div className="p-3 text-center text-[11px] font-bold text-slate-400">Searching...</div>
+                    <div className="p-3.5 text-center text-[11px] font-bold text-slate-400">Searching...</div>
                   ) : (
                     searchResults.map((u) => (
                       <button
                         key={u.id}
                         type="button"
                         onClick={() => handlePickUser(u)}
-                        className="w-full px-3 py-2 text-left hover:bg-amber-50 flex items-center justify-between gap-2 transition-colors"
+                        className="w-full px-3.5 py-2.5 text-left hover:bg-amber-50 active:bg-amber-100 flex items-center justify-between gap-2 transition-colors"
                       >
                         <div className="min-w-0">
                           <p className="text-xs font-black text-slate-800 truncate">
                             {u.first_name || 'Player'}{' '}
                             {u.username ? <span className="text-slate-400 font-semibold">@{u.username}</span> : null}
                           </p>
-                          <p className="text-[10px] font-mono text-slate-500 font-bold">ID: {u.telegram_id}</p>
+                          <p className="text-[10px] font-mono text-slate-500 font-bold mt-0.5">
+                            ID: {u.telegram_id}
+                          </p>
                         </div>
-                        <span className="text-[10px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg shrink-0">
+                        <span className="text-[10px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-xl shrink-0">
                           {Number(u.main_balance || 0).toFixed(0)} ETB
                         </span>
                       </button>
@@ -483,95 +551,151 @@ export default function AdminTargetedWinners() {
               )}
 
               {selectedUser && (
-                <div className="mt-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between text-[11px]">
+                <div className="mt-2 px-3 py-2 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between text-[11px]">
                   <span className="font-black text-emerald-800 flex items-center gap-1.5 truncate">
-                    <UserCheck size={13} />
-                    {selectedUser.first_name || 'Player'} •{' '}
-                    <span className="font-mono">{selectedUser.telegram_id}</span>
+                    <UserCheck size={14} className="shrink-0" />
+                    <span className="truncate">{selectedUser.first_name || 'Player'}</span>
+                    <span className="font-mono text-emerald-700">({selectedUser.telegram_id})</span>
                   </span>
-                  <span className="font-black text-emerald-700 shrink-0">
+                  <span className="font-black text-emerald-700 bg-white px-2 py-0.5 rounded-lg border border-emerald-200 shrink-0">
                     {Number(selectedUser.main_balance || 0).toFixed(0)} ETB
                   </span>
                 </div>
               )}
             </div>
 
-            {/* 2. Room Filter + Selected Stake */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">
-                  Room Scope
-                </label>
-                <select
-                  value={selectedRoomId}
-                  onChange={(e) => setSelectedRoomId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:border-amber-400 outline-none bg-slate-50 text-xs font-bold text-slate-800"
-                >
-                  <option value="">All Rooms (Any Room)</option>
-                  {rooms.map((rm) => (
-                    <option key={rm.id} value={rm.id}>
-                      {rm.room_name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            {/* 2. Custom Mobile Room Dropdown Button */}
+            <div>
+              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5">
+                Room Scope
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setRoomSearch('');
+                  setShowRoomSheet(true);
+                }}
+                className="w-full px-3 py-2.5 rounded-2xl border border-slate-200 hover:border-amber-300 bg-slate-50/90 active:scale-[0.99] flex items-center justify-between gap-2.5 transition-all text-left"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                      !selectedRoomObj
+                        ? 'bg-indigo-100 text-indigo-600'
+                        : selectedRoomObj.is_pinned || selectedRoomObj.room_name.toUpperCase().includes('HDASE')
+                        ? 'bg-amber-100 text-amber-600'
+                        : 'bg-sky-100 text-sky-600'
+                    }`}
+                  >
+                    {!selectedRoomObj ? (
+                      <Globe size={16} />
+                    ) : selectedRoomObj.is_pinned || selectedRoomObj.room_name.toUpperCase().includes('HDASE') ? (
+                      <Flame size={16} />
+                    ) : (
+                      <Building2 size={16} />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-black text-slate-800 truncate">
+                      {selectedRoomObj ? selectedRoomObj.room_name : 'All Rooms (Any Room)'}
+                    </p>
+                    <p className="text-[10px] font-semibold text-slate-400 truncate mt-0.5">
+                      {selectedRoomObj && Array.isArray(selectedRoomObj.stakes)
+                        ? `Stakes: ${selectedRoomObj.stakes.join(', ')} ETB`
+                        : 'Applies across every active Bingo room'}
+                    </p>
+                  </div>
+                </div>
+                <div className="w-7 h-7 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-slate-500 shrink-0">
+                  <ChevronDown size={15} />
+                </div>
+              </button>
+            </div>
 
-              <div>
-                <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">
+            {/* 3. Selected Stake (Uniform Mobile Grid) */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-[10px] font-black text-slate-500 uppercase tracking-wider flex items-center gap-1">
+                  <Coins size={11} className="text-amber-500" />
                   Selected Stake (ETB)
                 </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {availableStakes.map((s) => (
+                <button
+                  type="button"
+                  onClick={() => setShowCustomStake((prev) => !prev)}
+                  className="text-[10px] font-black text-amber-600 hover:text-amber-700"
+                >
+                  {showCustomStake ? 'Hide custom' : '+ Custom ETB'}
+                </button>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {availableStakes.map((s) => {
+                  const active = Number(stake) === s;
+                  return (
                     <button
                       key={s}
                       type="button"
-                      onClick={() => setStake(String(s))}
-                      className={`px-2.5 py-1.5 rounded-xl text-xs font-black border transition-all active:scale-95 ${
-                        Number(stake) === s
-                          ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
+                      onClick={() => {
+                        setStake(String(s));
+                        setShowCustomStake(false);
+                      }}
+                      className={`h-10 rounded-2xl text-xs font-black border flex items-center justify-center transition-all active:scale-95 ${
+                        active
+                          ? 'bg-gradient-to-b from-amber-400 to-amber-500 text-white border-amber-500 shadow-xs'
                           : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
                       {s}
                     </button>
-                  ))}
+                  );
+                })}
+              </div>
+              {showCustomStake && (
+                <div className="mt-2 flex items-center gap-2 bg-amber-50/70 border border-amber-200 rounded-2xl px-3 py-1.5">
+                  <span className="text-[10px] font-black text-amber-700 uppercase">Custom Stake:</span>
                   <input
                     type="number"
                     min="1"
                     value={stake}
                     onChange={(e) => setStake(e.target.value)}
-                    className="w-16 px-2 py-1 rounded-xl border border-slate-200 bg-slate-50 text-xs font-black text-center text-slate-800 outline-none focus:border-amber-400"
+                    className="flex-1 bg-white border border-amber-200 rounded-xl px-2.5 py-1 text-xs font-black text-center text-slate-800 outline-none focus:border-amber-500"
                     placeholder="ETB"
                   />
+                  <span className="text-[11px] font-black text-amber-700">ETB</span>
                 </div>
-              </div>
+              )}
             </div>
 
-            {/* 3. Target Wins + Expiry Hours */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">
-                  Win Count (1 or Above)
-                </label>
+            {/* 4. Win Count (1 or Above) */}
+            <div>
+              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5">
+                Win Count (1 or Above)
+              </label>
+              <div className="grid grid-cols-4 gap-1.5 mb-2">
+                {WIN_COUNT_PRESETS.map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => updateWinCount(n)}
+                    className={`h-9 rounded-2xl text-xs font-black border transition-all active:scale-95 ${
+                      numericTargetWins === n
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {n} {n === 1 ? 'Win' : 'Wins'}
+                  </button>
+                ))}
+              </div>
+              {/* Clean Stepper Bar */}
+              <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-2xl p-1">
+                <button
+                  type="button"
+                  onClick={() => updateWinCount(numericTargetWins - 1)}
+                  className="w-9 h-8 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-slate-700 active:scale-90 transition-all"
+                >
+                  <Minus size={14} />
+                </button>
                 <div className="flex items-center gap-1.5">
-                  {WIN_COUNT_PRESETS.map((n) => (
-                    <button
-                      key={n}
-                      type="button"
-                      onClick={() => {
-                        setTargetWins(String(n));
-                        if (n === 1) setGapGames('0');
-                        else if (Number(gapGames) === 0) setGapGames('10');
-                      }}
-                      className={`flex-1 py-1.5 rounded-xl text-xs font-black border transition-all active:scale-95 ${
-                        numericTargetWins === n
-                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
-                          : 'bg-slate-50 text-slate-700 border-slate-200'
-                      }`}
-                    >
-                      {n}x
-                    </button>
-                  ))}
                   <input
                     type="number"
                     min="1"
@@ -580,113 +704,165 @@ export default function AdminTargetedWinners() {
                     onChange={(e) => {
                       const val = e.target.value;
                       setTargetWins(val);
-                      if (Number(val) > 1 && Number(gapGames) === 0) {
-                        setGapGames('10');
-                      }
+                      if (Number(val) > 1 && Number(gapGames) === 0) setGapGames('10');
                     }}
-                    className="w-14 py-1.5 px-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-black text-center text-slate-800 outline-none focus:border-indigo-400"
+                    className="w-12 bg-transparent text-sm font-black text-center text-slate-800 outline-none"
                   />
+                  <span className="text-[11px] font-bold text-slate-500">
+                    {numericTargetWins === 1 ? 'total win' : 'total wins'}
+                  </span>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => updateWinCount(numericTargetWins + 1)}
+                  className="w-9 h-8 rounded-xl bg-white border border-slate-200 flex items-center justify-center text-slate-700 active:scale-90 transition-all"
+                >
+                  <Plus size={14} />
+                </button>
               </div>
+            </div>
 
-              <div>
-                <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">
-                  Expiry Window (Default 24h)
+            {/* 5. Expiry Window (Clean Mobile Grid) */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-[10px] font-black text-slate-500 uppercase tracking-wider">
+                  Expiry Window
                 </label>
-                <div className="flex items-center gap-1">
-                  {DURATION_PRESETS.map((d) => (
-                    <button
-                      key={d.hours}
-                      type="button"
-                      onClick={() => setDurationHours(String(d.hours))}
-                      className={`flex-1 py-1.5 rounded-xl text-[11px] font-black border transition-all active:scale-95 ${
-                        Number(durationHours) === d.hours
-                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                          : 'bg-slate-50 text-slate-700 border-slate-200'
-                      }`}
-                    >
-                      {d.label}
-                    </button>
-                  ))}
+                <span className="text-[10px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                  {durationHours || 24}h active
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5 mb-2">
+                {DURATION_PRESETS.map((d) => (
+                  <button
+                    key={d.hours}
+                    type="button"
+                    onClick={() => setDurationHours(String(d.hours))}
+                    className={`h-9 rounded-2xl text-xs font-black border transition-all active:scale-95 ${
+                      Number(durationHours) === d.hours
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {d.short}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-2xl px-3 py-1.5">
+                <span className="text-[10.5px] font-bold text-slate-500 flex items-center gap-1.5">
+                  <Clock size={12} className="text-emerald-600" />
+                  Custom Hours:
+                </span>
+                <div className="flex items-center gap-1.5">
                   <input
                     type="number"
                     step="0.5"
                     min="0.5"
                     value={durationHours}
                     onChange={(e) => setDurationHours(e.target.value)}
-                    className="w-14 py-1.5 px-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-black text-center text-slate-800 outline-none focus:border-emerald-400"
-                    title="Hours"
+                    className="w-16 bg-white border border-slate-200 rounded-xl px-2 py-1 text-xs font-black text-center text-slate-800 outline-none focus:border-emerald-500"
                   />
+                  <span className="text-[11px] font-bold text-slate-500">hrs</span>
                 </div>
               </div>
             </div>
 
-            {/* 4. Multi-win Cooldown Gap (shown whenever win count > 1) */}
+            {/* 6. Multi-win Cooldown Gap (shown whenever win count > 1) */}
             {numericTargetWins > 1 && (
-              <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-2.5 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-black text-indigo-800 uppercase tracking-wider flex items-center gap-1">
+              <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black text-indigo-800 uppercase tracking-wider flex items-center gap-1.5">
                     <Hourglass size={12} />
-                    Wait Games After Each Win (Other Players Win In Between)
+                    Wait Games After Each Win
                   </span>
-                  <span className="text-[10px] font-black text-indigo-600">Default: 10 games</span>
+                  <span className="text-[10px] font-black text-indigo-600 bg-white px-2 py-0.5 rounded-full border border-indigo-200 shrink-0">
+                    {gapGames || 0} games
+                  </span>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="grid grid-cols-4 gap-1.5">
                   {GAP_PRESETS.map((g) => (
                     <button
                       key={g}
                       type="button"
                       onClick={() => setGapGames(String(g))}
-                      className={`flex-1 py-1 rounded-lg text-[11px] font-black border transition-all ${
+                      className={`h-8 rounded-xl text-[11px] font-black border transition-all active:scale-95 ${
                         Number(gapGames) === g
-                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
                           : 'bg-white text-indigo-700 border-indigo-200'
                       }`}
                     >
-                      {g} games
+                      {g} Games
                     </button>
                   ))}
-                  <input
-                    type="number"
-                    min="0"
-                    max="200"
-                    value={gapGames}
-                    onChange={(e) => setGapGames(e.target.value)}
-                    className="w-14 py-1 px-2 rounded-lg border border-indigo-200 bg-white text-xs font-black text-center text-indigo-900 outline-none"
-                  />
+                </div>
+                <div className="flex items-center justify-between bg-white border border-indigo-200 rounded-xl p-1">
+                  <button
+                    type="button"
+                    onClick={() => setGapGames(String(Math.max(0, Number(gapGames || 0) - 1)))}
+                    className="w-8 h-7 rounded-lg bg-indigo-50 flex items-center justify-center text-indigo-700 active:scale-90"
+                  >
+                    <Minus size={13} />
+                  </button>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min="0"
+                      max="200"
+                      value={gapGames}
+                      onChange={(e) => setGapGames(e.target.value)}
+                      className="w-12 text-xs font-black text-center text-indigo-900 outline-none"
+                    />
+                    <span className="text-[10px] font-bold text-indigo-500">games wait</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setGapGames(String(Math.min(200, Number(gapGames || 0) + 1)))}
+                    className="w-8 h-7 rounded-lg bg-indigo-50 flex items-center justify-center text-indigo-700 active:scale-90"
+                  >
+                    <Plus size={13} />
+                  </button>
                 </div>
               </div>
             )}
 
-            {/* 5. Pattern Style */}
+            {/* 7. Winning Pattern Style (2x2 Mobile Card Grid) */}
             <div>
-              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">
+              <label className="block text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1.5">
                 Winning Pattern Mode
               </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                {PATTERN_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => setPatternPref(opt.value)}
-                    className={`p-2 rounded-xl border text-left transition-all active:scale-95 ${
-                      patternPref === opt.value
-                        ? 'bg-amber-50 border-amber-400 ring-1 ring-amber-400'
-                        : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    <p
-                      className={`text-[11px] font-black leading-tight ${
-                        patternPref === opt.value ? 'text-amber-800' : 'text-slate-700'
+              <div className="grid grid-cols-2 gap-2">
+                {PATTERN_OPTIONS.map((opt) => {
+                  const Icon = opt.icon;
+                  const active = patternPref === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setPatternPref(opt.value)}
+                      className={`p-2.5 rounded-2xl border text-left transition-all active:scale-95 flex items-start gap-2.5 ${
+                        active
+                          ? 'bg-amber-50/90 border-amber-400 ring-1 ring-amber-400 shadow-2xs'
+                          : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
-                      {opt.label}
-                    </p>
-                    <p className="text-[9px] text-slate-400 font-medium leading-tight mt-0.5">
-                      {opt.desc}
-                    </p>
-                  </button>
-                ))}
+                      <div className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${opt.accent}`}>
+                        <Icon size={14} />
+                      </div>
+                      <div className="min-w-0">
+                        <p
+                          className={`text-[11.5px] font-black leading-tight truncate ${
+                            active ? 'text-amber-900' : 'text-slate-700'
+                          }`}
+                        >
+                          {opt.label}
+                        </p>
+                        <p className="text-[9.5px] text-slate-400 font-semibold leading-tight mt-0.5">
+                          {opt.desc}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -696,21 +872,21 @@ export default function AdminTargetedWinners() {
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder="Optional note (e.g. VIP bonus recovery)..."
-              className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 outline-none focus:border-amber-400"
+              className="w-full px-3.5 py-2.5 rounded-2xl border border-slate-200 bg-slate-50 focus:bg-white text-xs font-semibold text-slate-700 outline-none focus:border-amber-400"
             />
 
             <button
               type="submit"
               disabled={submitting}
-              className="w-full h-10 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 hover:from-amber-600 hover:to-orange-600 active:scale-[0.98] disabled:opacity-50 text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 shadow-sm transition-all"
+              className="w-full h-11 bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 hover:from-amber-600 hover:to-orange-600 active:scale-[0.98] disabled:opacity-50 text-white font-black text-xs rounded-2xl flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 transition-all"
             >
               {submitting ? (
                 <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
               ) : (
                 <>
-                  <Trophy size={14} />
+                  <Trophy size={15} />
                   <span>
-                    Activate Target Win ({stake || 5} ETB • {numericTargetWins} Win
+                    Activate ({stake || 5} ETB • {numericTargetWins} Win
                     {numericTargetWins > 1 ? 's' : ''} • {durationHours || 24}h)
                   </span>
                 </>
@@ -720,13 +896,13 @@ export default function AdminTargetedWinners() {
         </form>
 
         {/* Filter Tabs */}
-        <div className="flex items-center gap-1.5 bg-white p-1 rounded-2xl border border-slate-200 shadow-xs">
+        <div className="grid grid-cols-4 gap-1 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-2xs">
           {(['all', 'active', 'completed', 'expired'] as const).map((tab) => (
             <button
               key={tab}
               type="button"
               onClick={() => setStatusFilter(tab)}
-              className={`flex-1 py-1.5 rounded-xl text-[11px] font-black capitalize transition-all ${
+              className={`py-2 rounded-xl text-[11px] font-black capitalize transition-all ${
                 statusFilter === tab
                   ? 'bg-slate-900 text-white shadow-xs'
                   : 'text-slate-500 hover:text-slate-800'
@@ -739,16 +915,16 @@ export default function AdminTargetedWinners() {
 
         {/* Rules List */}
         {loading ? (
-          <div className="bg-white rounded-2xl p-8 text-center border border-slate-100">
+          <div className="bg-white rounded-3xl p-8 text-center border border-slate-100">
             <div className="w-6 h-6 border-2 border-amber-500 border-t-transparent rounded-full animate-spin mx-auto" />
             <p className="text-xs font-bold text-slate-400 mt-2">Loading rules...</p>
           </div>
         ) : visibleRules.length === 0 ? (
-          <div className="bg-white rounded-2xl p-8 text-center border border-slate-100">
+          <div className="bg-white rounded-3xl p-8 text-center border border-slate-100">
             <Target size={28} className="text-slate-300 mx-auto mb-2" />
             <p className="text-xs font-black text-slate-500">No targeted winner rules found</p>
             <p className="text-[10px] text-slate-400 mt-0.5">
-              Set a Telegram ID & stake above to activate pattern-assisted solo wins
+              Set a Telegram ID & stake above to activate pattern-assisted wins
             </p>
           </div>
         ) : (
@@ -772,7 +948,7 @@ export default function AdminTargetedWinners() {
               return (
                 <div
                   key={rule.id}
-                  className="bg-white rounded-2xl border border-slate-200/80 p-3 shadow-xs space-y-2.5"
+                  className="bg-white rounded-3xl border border-slate-200/80 p-3.5 shadow-2xs space-y-2.5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -783,32 +959,32 @@ export default function AdminTargetedWinners() {
                         {rule.user?.username && (
                           <span className="text-[10px] font-bold text-slate-400">@{rule.user.username}</span>
                         )}
-                        <span className="text-[10px] font-mono font-black bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded-md">
+                        <span className="text-[10px] font-mono font-black bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded-lg">
                           {rule.telegram_id}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                        <span className="inline-flex items-center gap-1 text-[10px] font-black bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded-lg">
-                          <Flame size={10} /> {rule.stake} ETB Stake
+                      <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+                        <span className="inline-flex items-center gap-1 text-[10px] font-black bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded-xl">
+                          <Flame size={10} /> {rule.stake} ETB
                         </span>
-                        <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-slate-50 text-slate-600 border border-slate-200 px-2 py-0.5 rounded-lg">
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-slate-50 text-slate-600 border border-slate-200 px-2 py-0.5 rounded-xl">
                           <Layers size={10} /> {rule.room_name || 'All Rooms'}
                         </span>
-                        <span className="text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200 px-2 py-0.5 rounded-lg">
+                        <span className="text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200 px-2 py-0.5 rounded-xl">
                           {PATTERN_OPTIONS.find((p) => p.value === rule.pattern_preference)?.label || 'Random Mix'}
                         </span>
                       </div>
                     </div>
 
                     <span
-                      className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full border shrink-0 ${statusBadge}`}
+                      className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full border shrink-0 ${statusBadge}`}
                     >
                       {rule.status}
                     </span>
                   </div>
 
                   {/* Progress + Cooldown */}
-                  <div className="bg-slate-50 rounded-xl p-2 border border-slate-100 space-y-1.5">
+                  <div className="bg-slate-50 rounded-2xl p-2.5 border border-slate-100 space-y-1.5">
                     <div className="flex items-center justify-between text-[10.5px]">
                       <span className="font-black text-slate-700">
                         Wins: {rule.wins_achieved} / {rule.target_wins}
@@ -831,19 +1007,24 @@ export default function AdminTargetedWinners() {
                       <div className="flex items-center justify-between text-[10px]">
                         <span className={inCooldown ? 'font-black text-amber-700' : 'font-black text-emerald-700'}>
                           {inCooldown
-                            ? `⏳ Cooldown: ${rule.games_since_last_win} / ${rule.gap_games} games waited`
-                            : '✅ Ready on next game player joins'}
+                            ? `⏳ Wait: ${rule.games_since_last_win} / ${rule.gap_games} games`
+                            : '✅ Ready for next win'}
                         </span>
                         <span className="text-slate-400 font-semibold">
-                          Observed: {rule.total_games_observed} games
+                          {rule.total_games_observed} games watched
                         </span>
                       </div>
                     )}
 
                     {rule.last_won_pattern && (
                       <p className="text-[10px] font-bold text-emerald-700">
-                        🏆 Last Win Pattern: {rule.last_won_pattern}
-                        {rule.last_won_at ? ` • ${new Date(rule.last_won_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+                        🏆 Last Win: {rule.last_won_pattern}
+                        {rule.last_won_at
+                          ? ` • ${new Date(rule.last_won_at).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}`
+                          : ''}
                       </p>
                     )}
 
@@ -857,7 +1038,7 @@ export default function AdminTargetedWinners() {
                         type="button"
                         onClick={() => handleCancelRule(rule.id)}
                         disabled={actingId === rule.id}
-                        className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[11px] font-black flex items-center gap-1 active:scale-95 transition-all"
+                        className="flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[11px] font-black flex items-center gap-1.5 active:scale-95 transition-all"
                       >
                         <Ban size={12} />
                         <span>Stop Rule</span>
@@ -867,7 +1048,7 @@ export default function AdminTargetedWinners() {
                       type="button"
                       onClick={() => handleDeleteRule(rule.id)}
                       disabled={actingId === rule.id}
-                      className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-[11px] font-black flex items-center gap-1 active:scale-95 transition-all"
+                      className="flex-1 sm:flex-initial justify-center px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-[11px] font-black flex items-center gap-1.5 active:scale-95 transition-all"
                     >
                       <Trash2 size={12} />
                       <span>Delete</span>
@@ -879,6 +1060,158 @@ export default function AdminTargetedWinners() {
           </div>
         )}
       </div>
+
+      {/* ── CUSTOM MOBILE BOTTOM SHEET: ROOM SCOPE SELECTOR ──────────────── */}
+      {showRoomSheet && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShowRoomSheet(false)}
+        >
+          <div
+            className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border-t sm:border border-slate-200 max-h-[82vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Drag handle + header */}
+            <div className="pt-2.5 pb-3 px-4 border-b border-slate-100 shrink-0">
+              <div className="w-10 h-1 rounded-full bg-slate-300 mx-auto mb-2.5 sm:hidden" />
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-black text-slate-800">Choose Room Scope</h3>
+                  <p className="text-[10.5px] font-semibold text-slate-400">
+                    Apply win boost to All Rooms or a specific Bingo Room
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowRoomSheet(false)}
+                  className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-600 active:scale-90"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {/* Search room */}
+              <div className="relative mt-2.5">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={roomSearch}
+                  onChange={(e) => setRoomSearch(e.target.value)}
+                  placeholder="Search room by name..."
+                  className="w-full pl-8 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 focus:border-amber-400 outline-none text-xs font-bold text-slate-800"
+                />
+              </div>
+            </div>
+
+            {/* Room Option Cards */}
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {/* All Rooms Option */}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedRoomId('');
+                  setShowRoomSheet(false);
+                }}
+                className={`w-full p-3 rounded-2xl border flex items-center justify-between gap-2.5 text-left transition-all active:scale-[0.99] ${
+                  selectedRoomId === ''
+                    ? 'bg-indigo-50/90 border-indigo-400 ring-1 ring-indigo-400'
+                    : 'bg-slate-50/70 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center shrink-0">
+                    <Globe size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-black text-slate-800">All Rooms (Any Room)</p>
+                    <p className="text-[10px] font-semibold text-slate-500">
+                      Boost applies in whatever room user plays this stake
+                    </p>
+                  </div>
+                </div>
+                <div
+                  className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
+                    selectedRoomId === ''
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-white border border-slate-300'
+                  }`}
+                >
+                  {selectedRoomId === '' && <Check size={13} />}
+                </div>
+              </button>
+
+              {filteredRooms.map((rm) => {
+                const isSelected = selectedRoomId === rm.id;
+                const isOfficial = rm.is_pinned || rm.room_name.toUpperCase().includes('HDASE');
+                return (
+                  <button
+                    key={rm.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedRoomId(rm.id);
+                      if (Array.isArray(rm.stakes) && rm.stakes.length > 0 && !rm.stakes.includes(Number(stake))) {
+                        setStake(String(rm.stakes[0]));
+                      }
+                      setShowRoomSheet(false);
+                    }}
+                    className={`w-full p-3 rounded-2xl border flex items-center justify-between gap-2.5 text-left transition-all active:scale-[0.99] ${
+                      isSelected
+                        ? 'bg-amber-50/90 border-amber-400 ring-1 ring-amber-400'
+                        : 'bg-white border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                          isOfficial ? 'bg-amber-100 text-amber-600' : 'bg-sky-100 text-sky-600'
+                        }`}
+                      >
+                        {isOfficial ? <Flame size={18} /> : <Building2 size={18} />}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="text-xs font-black text-slate-800 truncate">{rm.room_name}</p>
+                          {isOfficial && (
+                            <span className="text-[8.5px] font-black uppercase bg-amber-500 text-white px-1.5 py-0.5 rounded-full">
+                              Official
+                            </span>
+                          )}
+                        </div>
+                        {Array.isArray(rm.stakes) && rm.stakes.length > 0 && (
+                          <div className="flex items-center gap-1 flex-wrap mt-1">
+                            {rm.stakes.map((s) => (
+                              <span
+                                key={s}
+                                className="text-[9px] font-black bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded-md"
+                              >
+                                {s} ETB
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div
+                      className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${
+                        isSelected
+                          ? 'bg-amber-500 text-white'
+                          : 'bg-white border border-slate-300'
+                      }`}
+                    >
+                      {isSelected && <Check size={13} />}
+                    </div>
+                  </button>
+                );
+              })}
+
+              {filteredRooms.length === 0 && (
+                <p className="text-center text-xs font-bold text-slate-400 py-6">No matching rooms</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
