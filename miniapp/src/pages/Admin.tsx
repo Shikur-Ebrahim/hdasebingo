@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useGameStore } from '../store/gameStore';
-import { Users, UserCog, ArrowDownToLine, ArrowUpFromLine, Landmark, CreditCard, Gamepad2, Settings2, Radio, Building2, Video, Megaphone, BadgeDollarSign, Percent, ShieldCheck, QrCode, Sparkles, Coins, Bot, Flame, Gift, Share2 } from 'lucide-react';
+import { Users, UserCog, ArrowDownToLine, ArrowUpFromLine, Landmark, CreditCard, Gamepad2, Settings2, Radio, Building2, Video, Megaphone, BadgeDollarSign, Percent, ShieldCheck, QrCode, Sparkles, Coins, Bot, Flame, Gift, Share2, LogOut } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
@@ -8,7 +8,9 @@ import { supabase } from '../lib/supabase';
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 export default function Admin() {
-  const { user } = useGameStore();
+  const { user, logoutPwa } = useGameStore();
+  const isInsideTelegram =
+    typeof WebApp !== 'undefined' && Boolean(WebApp.initData && WebApp.initData.trim() !== '');
   const [stats, setStats] = useState({ 
     pendingDeposits: 0, 
     pendingWithdrawals: 0, 
@@ -122,6 +124,26 @@ export default function Admin() {
 
   return (
     <div className="flex flex-col min-h-screen bg-slate-50  p-4 pt-6 pb-8">
+      {!isInsideTelegram && (
+        <div className="mb-3 bg-white rounded-2xl border border-slate-200 px-3.5 py-2.5 flex items-center justify-between shadow-xs">
+          <div className="min-w-0">
+            <p className="text-[10px] font-black text-violet-600 uppercase tracking-wider leading-none">
+              PWA Admin Session
+            </p>
+            <p className="text-xs font-bold text-slate-700 truncate mt-1">
+              {user.first_name} • ID: <span className="font-mono font-black">{user.telegram_id}</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={logoutPwa}
+            className="h-8 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-black text-[11px] flex items-center gap-1 shrink-0 active:scale-95 transition-all"
+          >
+            <LogOut size={12} />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-3">
         {adminModules.map((mod) => {
           const Icon = mod.icon;

@@ -24,6 +24,7 @@ import {
   Megaphone,
 } from 'lucide-react';
 import WebApp from '@twa-dev/sdk';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -97,7 +98,7 @@ export default function AdminBroadcast() {
   const fetchPosts = async () => {
     setLoading(true);
     try {
-      const r = await fetch(`${API_URL}/broadcast`, { headers: { 'x-telegram-init-data': initData } });
+      const r = await fetch(`${API_URL}/broadcast`, { headers: getAuthHeaders(false) });
       const d = await r.json();
       setPosts(d.posts || []);
     } catch {
@@ -109,7 +110,7 @@ export default function AdminBroadcast() {
 
   const fetchDefaultChannel = async () => {
     try {
-      const r = await fetch(`${API_URL}/broadcast/channel-default`, { headers: { 'x-telegram-init-data': initData } });
+      const r = await fetch(`${API_URL}/broadcast/channel-default`, { headers: getAuthHeaders(false) });
       const d = await r.json();
       if (d.defaultChannel) {
         setDefaultChannel(d.defaultChannel);
@@ -209,7 +210,7 @@ export default function AdminBroadcast() {
     try {
       const pr = await fetch(`${API_URL}/broadcast/presign`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-telegram-init-data': initData },
+        headers: getAuthHeaders(true),
         body: JSON.stringify({ filename: file.name, contentType: file.type }),
       });
       if (!pr.ok) {
@@ -294,7 +295,7 @@ export default function AdminBroadcast() {
 
       const r = await fetch(url, {
         method,
-        headers: { 'Content-Type': 'application/json', 'x-telegram-init-data': initData },
+        headers: getAuthHeaders(true),
         body: JSON.stringify(payload),
       });
       const d = await r.json();
@@ -326,7 +327,7 @@ export default function AdminBroadcast() {
     try {
       const r = await fetch(`${API_URL}/broadcast/${postId}/send`, {
         method: 'POST',
-        headers: { 'x-telegram-init-data': initData },
+        headers: getAuthHeaders(false),
       });
       const d = await r.json();
       if (!r.ok) {
@@ -347,7 +348,7 @@ export default function AdminBroadcast() {
     try {
       const r = await fetch(`${API_URL}/broadcast/${postId}`, {
         method: 'DELETE',
-        headers: { 'x-telegram-init-data': initData },
+        headers: getAuthHeaders(false),
       });
       if (r.ok) {
         setPosts(prev => prev.filter(p => p.id !== postId));

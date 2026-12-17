@@ -8,6 +8,7 @@ import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
 import { renderHdaseLuxuryFlyer } from '../lib/hdaseFlyer';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -104,10 +105,7 @@ export default function AdminHdaseQr() {
     try {
       const res = await fetch(`${API_URL}/player/send-flyer`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-telegram-init-data': WebApp?.initData || '',
-        },
+        headers: getAuthHeaders(true),
         body: JSON.stringify({
           image_base64: dataUrl,
           room_name: 'Official HDASE BINGO Bot QR',

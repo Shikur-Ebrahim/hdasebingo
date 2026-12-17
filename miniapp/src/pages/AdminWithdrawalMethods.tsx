@@ -3,6 +3,7 @@ import { useGameStore } from '../store/gameStore';
 import { ArrowLeft, Plus, Edit2, Trash2, UploadCloud, Save, X, ChevronDown, CheckCircle2, CreditCard } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -79,7 +80,7 @@ export default function AdminWithdrawalMethods() {
     try {
       const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
       const res = await fetch(`${API_URL}/admin/withdrawal-methods`, {
-        headers: { 'x-telegram-init-data': initData }
+        headers: getAuthHeaders(false)
       });
       if (res.ok) setMethods(await res.json());
     } catch (err) {
@@ -111,7 +112,7 @@ export default function AdminWithdrawalMethods() {
       const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
       const res = await fetch(`${API_URL}/admin/withdrawal-methods/${id}`, {
         method: 'DELETE',
-        headers: { 'x-telegram-init-data': initData }
+        headers: getAuthHeaders(false)
       });
       if (res.ok) fetchMethods();
     } catch (err) { console.error(err); }
@@ -121,7 +122,7 @@ export default function AdminWithdrawalMethods() {
     const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
     const res = await fetch(`${API_URL}/upload/presign`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-telegram-init-data': initData },
+      headers: getAuthHeaders(true),
       body: JSON.stringify({ filename: file.name, contentType: file.type })
     });
     if (!res.ok) {
@@ -153,7 +154,7 @@ export default function AdminWithdrawalMethods() {
 
       const res = await fetch(url, {
         method: editingId ? 'PUT' : 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-telegram-init-data': initData },
+        headers: getAuthHeaders(true),
         body: JSON.stringify(payload)
       });
 

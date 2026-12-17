@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useGameStore } from '../store/gameStore';
 import WebApp from '@twa-dev/sdk';
+import { getAuthHeaders } from '../lib/api';
 import {
   Megaphone,
   Search,
@@ -85,10 +86,7 @@ export default function AdminPromoters() {
   const [editCommissionRate, setEditCommissionRate] = useState<number>(3);
   const [savingEdit, setSavingEdit] = useState(false);
 
-  const getHeaders = () => ({
-    'Content-Type': 'application/json',
-    'x-telegram-init-data': typeof WebApp !== 'undefined' ? WebApp.initData : '',
-  });
+  const getHeaders = () => getAuthHeaders(true);
 
   const showToast = (type: 'success' | 'error', msg: string) => {
     setToast({ type, msg });

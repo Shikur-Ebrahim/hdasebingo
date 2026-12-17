@@ -32,6 +32,7 @@ import {
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
+import { getAuthHeaders } from '../lib/api';
 import { VERIFIED_BANKS, getBankDetails, BankItem } from '../components/AgentAttackBank';
 
 const API = import.meta.env.VITE_API_URL || '/api';
@@ -98,10 +99,7 @@ export default function AdminAgentBanks() {
     setTimeout(() => setCopiedField(null), 2000);
   };
 
-  const getHeaders = () => {
-    const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-    return { 'Content-Type': 'application/json', 'x-telegram-init-data': initData };
-  };
+  const getHeaders = () => getAuthHeaders(true);
 
   const fetchAccounts = useCallback(async () => {
     try {
@@ -127,8 +125,7 @@ export default function AdminAgentBanks() {
     // Fetch live method logos
     (async () => {
       try {
-        const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-        const headers = { 'x-telegram-init-data': initData };
+        const headers = getAuthHeaders(false);
         const [depRes, withRes] = await Promise.all([
           fetch(`${API}/deposit/methods`, { headers }).then(r => r.ok ? r.json() : []),
           fetch(`${API}/withdraw/methods`, { headers }).then(r => r.ok ? r.json() : []),

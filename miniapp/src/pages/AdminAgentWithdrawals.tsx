@@ -20,6 +20,7 @@ import {
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
+import { getAuthHeaders } from '../lib/api';
 
 const API = import.meta.env.VITE_API_URL || '/api';
 
@@ -68,10 +69,7 @@ export default function AdminAgentWithdrawals() {
     setTimeout(() => setCopiedField(null), 2000);
   };
 
-  const getHeaders = () => {
-    const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-    return { 'Content-Type': 'application/json', 'x-telegram-init-data': initData };
-  };
+  const getHeaders = () => getAuthHeaders(true);
 
   const fetchWithdrawals = useCallback(async () => {
     try {

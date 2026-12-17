@@ -25,6 +25,7 @@ import {
 import { Link } from 'react-router-dom';
 import { useGameStore } from '../store/gameStore';
 import WebApp from '@twa-dev/sdk';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -107,10 +108,7 @@ export default function AdminAgents() {
   const [editRoomGames, setEditRoomGames] = useState('0');
   const [savingEdit, setSavingEdit] = useState(false);
 
-  const getHeaders = () => ({
-    'Content-Type': 'application/json',
-    'x-telegram-init-data': typeof WebApp !== 'undefined' ? WebApp.initData : '',
-  });
+  const getHeaders = () => getAuthHeaders(true);
 
   const showToast = (type: 'success' | 'error', msg: string) => {
     setToast({ type, msg });

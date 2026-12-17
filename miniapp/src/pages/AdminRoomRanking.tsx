@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, RefreshCw, Trophy, ChevronUp, ChevronDown } from 'lucide-react';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -58,13 +59,11 @@ export default function AdminRoomRanking() {
   const [sortKey, setSortKey] = useState<SortKey>('room_comm');
   const [sortAsc, setSortAsc] = useState(false);
 
-  const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-
   const fetchData = async (p: string) => {
     setLoading(true);
     try {
       const res = await fetch(`${API_URL}/admin/room-ranking?period=${p}`, {
-        headers: { 'x-telegram-init-data': initData },
+        headers: getAuthHeaders(false),
       });
       if (!res.ok) throw new Error('Failed');
       const data = await res.json();

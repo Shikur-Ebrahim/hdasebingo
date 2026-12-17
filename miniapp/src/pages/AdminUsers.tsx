@@ -3,6 +3,7 @@ import { ArrowLeft, Search, RefreshCw, Users, ChevronRight, X, Wallet, Gift, Arr
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -101,10 +102,7 @@ export default function AdminUsers() {
   const searchTimer = useRef<any>(null);
   const LIMIT = 20;
 
-  const getHeaders = () => ({
-    'Content-Type': 'application/json',
-    'x-telegram-init-data': typeof WebApp !== 'undefined' ? WebApp.initData : '',
-  });
+  const getHeaders = () => getAuthHeaders(true);
 
   const showToast = (type: 'success' | 'error', msg: string) => {
     setToast({ type, msg });

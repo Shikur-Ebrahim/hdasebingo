@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { getAuthHeaders } from '../lib/api';
 import {
   ArrowLeft,
   Percent,
@@ -44,15 +45,7 @@ export default function AdminUserWithdrawalFee() {
   // Live test calculator
   const [testAmount, setTestAmount] = useState<string>('1000');
 
-  const getHeaders = () => {
-    const initData = typeof window !== 'undefined' && (window as any).Telegram?.WebApp?.initData
-      ? (window as any).Telegram.WebApp.initData
-      : '';
-    return {
-      'Content-Type': 'application/json',
-      'x-telegram-init-data': initData,
-    };
-  };
+  const getHeaders = () => getAuthHeaders(true);
 
   const fetchSettings = async () => {
     setLoading(true);

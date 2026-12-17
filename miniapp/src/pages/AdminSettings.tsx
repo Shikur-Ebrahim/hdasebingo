@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
-import { ArrowLeft, Settings, Save, Gift, Users, Headphones, Megaphone, CheckCircle2, AlertCircle, Phone, PhoneCall, CalendarDays, ToggleLeft, ToggleRight } from 'lucide-react';
+import { ArrowLeft, Settings, Save, Gift, Users, Headphones, Megaphone, CheckCircle2, AlertCircle, Phone, PhoneCall, CalendarDays, ToggleLeft, ToggleRight, KeyRound, Copy, Check, Eye, EyeOff, ShieldCheck, LogOut } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -30,11 +31,21 @@ const SETTING_FIELDS: SettingField[] = [
 ];
 
 export default function AdminSettings() {
-  const { user } = useGameStore();
+  const { user, fetchUser, logoutPwa } = useGameStore();
   const [values, setValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
+
+  // ── Admin PWA Account & Password state ─────────────────────────────────────
+  const [copiedId, setCopiedId] = useState(false);
+  const [currPass, setCurrPass] = useState('');
+  const [newPass, setNewPass] = useState('');
+  const [confirmPass, setConfirmPass] = useState('');
+  const [showNewPass, setShowNewPass] = useState(false);
+  const [passLoading, setPassLoading] = useState(false);
+  const [passError, setPassError] = useState<string | null>(null);
+  const [passSuccess, setPassSuccess] = useState<string | null>(null);
 
   // ── Weekend Bonus state ────────────────────────────────────────────────────
   const [wkEnabled, setWkEnabled] = useState(false);
@@ -42,10 +53,12 @@ export default function AdminSettings() {
   const [wkPct, setWkPct]         = useState('10');
   const [savingWk, setSavingWk]   = useState(false);
 
-  const getHeaders = () => ({
-    'Content-Type': 'application/json',
-    'x-telegram-init-data': typeof WebApp !== 'undefined' ? WebApp.initData : '',
-  });
+  const getHeaders = () => getAuthHeaders(true);
+
+  const isInsideTelegram =
+    typeof WebApp !== 'undefined' && Boolean(WebApp.initData && WebApp.initData.trim() !== '');
+  const hasPasswordSet = Boolean(user?.password_hash);
+  const needsCurrentPass = !isInsideTelegram && hasPasswordSet;
 
   const showToast = (type: 'success' | 'error', msg: string) => {
     setToast({ type, msg });
@@ -138,6 +151,71 @@ export default function AdminSettings() {
     }
   };
 
+  const handleCopyTelegramId = async () => {
+    const idText = String(user?.telegram_id || '').trim();
+    if (!idText) return;
+    try {
+      await navigator.clipboard.writeText(idText);
+      setCopiedId(true);
+      setTimeout(() => setCopiedId(false), 2000);
+    } catch {
+      // Fallback for webviews where clipboard API is restricted
+      showToast('error', `ID: ${idText}`);
+    }
+  };
+
+  const handleSavePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPassError(null);
+    setPassSuccess(null);
+
+    if (needsCurrentPass && !currPass.trim()) {
+      setPassError('Please enter your current password.');
+      return;
+    }
+    if (newPass.trim().length < 4) {
+      setPassError('Password must be at least 4 characters.');
+      return;
+    }
+    if (newPass.trim() !== confirmPass.trim()) {
+      setPassError('Passwords do not match.');
+      return;
+    }
+
+    setPassLoading(true);
+    try {
+      const res = await fetch(`${API_URL}/auth/set-password`, {
+        method: 'POST',
+        headers: getHeaders(),
+        body: JSON.stringify({
+          password: newPass.trim(),
+          current_password: currPass.trim() || undefined,
+        }),
+      });
+      const resJson = await res.json();
+      if (!res.ok) {
+        throw new Error(resJson.error || 'Failed to save password');
+      }
+
+      setCurrPass('');
+      setNewPass('');
+      setConfirmPass('');
+      const msg = 'Password saved! Use your Telegram ID and password to log in on the PWA app.';
+      setPassSuccess(msg);
+      showToast('success', 'Admin PWA password saved!');
+      if (typeof WebApp !== 'undefined' && WebApp.HapticFeedback) {
+        WebApp.HapticFeedback.notificationOccurred('success');
+      }
+      await fetchUser();
+    } catch (err: any) {
+      const errMsg = err?.message || 'Failed to save password';
+      setPassError(errMsg);
+      showToast('error', errMsg);
+    } finally {
+      setPassLoading(false);
+    }
+  };
+
   const toggleWkDay = (day: number) => {
     setWkDays(prev => prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]);
   };
@@ -191,6 +269,157 @@ export default function AdminSettings() {
           </div>
         ) : (
           <>
+            {/* ── ADMIN ACCOUNT & PWA LOGIN PASSWORD ─────────────── */}
+            <div className="bg-white rounded-2xl shadow-sm border border-violet-100 overflow-hidden">
+              <div className="flex items-center justify-between px-3 py-2.5 bg-gradient-to-r from-violet-50 via-indigo-50 to-sky-50 border-b border-violet-100">
+                <div className="flex items-center space-x-2">
+                  <div className="w-7 h-7 rounded-lg bg-violet-100 flex items-center justify-center shrink-0">
+                    <ShieldCheck size={15} className="text-violet-600" />
+                  </div>
+                  <div>
+                    <p className="text-[12px] font-black text-slate-800 leading-none">PWA Login & Password</p>
+                    <p className="text-[9px] text-slate-500 leading-none mt-0.5">
+                      Sign in on browser / PWA using your Telegram ID
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[9.5px] font-black border ${
+                    hasPasswordSet
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-amber-50 text-amber-700 border-amber-200'
+                  }`}
+                >
+                  {hasPasswordSet ? 'Password Set' : 'Not Set'}
+                </span>
+              </div>
+
+              <div className="p-3 space-y-3">
+                {/* Telegram ID Display & Copy */}
+                <div className="bg-slate-50 border border-slate-200/90 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[9px] font-black text-slate-400 uppercase tracking-wider leading-none">
+                      {user?.role === 'admin' ? 'Admin Telegram ID' : 'Account Telegram ID'}
+                    </p>
+                    <p className="text-sm font-black text-slate-800 font-mono tracking-tight mt-1 truncate">
+                      {user?.telegram_id}
+                    </p>
+                    <p className="text-[10px] text-slate-500 font-semibold truncate mt-0.5">
+                      {user?.first_name}
+                      {user?.username ? ` • @${user.username}` : ''}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleCopyTelegramId}
+                      className={`h-8 px-2.5 rounded-lg font-black text-[11px] flex items-center gap-1 transition-all active:scale-95 ${
+                        copiedId
+                          ? 'bg-emerald-500 text-white'
+                          : 'bg-slate-800 hover:bg-slate-900 text-white'
+                      }`}
+                    >
+                      {copiedId ? <Check size={12} /> : <Copy size={12} />}
+                      <span>{copiedId ? 'Copied' : 'Copy ID'}</span>
+                    </button>
+                    {!isInsideTelegram && (
+                      <button
+                        type="button"
+                        onClick={logoutPwa}
+                        title="Sign out of PWA"
+                        className="h-8 px-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-black text-[11px] flex items-center gap-1 transition-all active:scale-95"
+                      >
+                        <LogOut size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Set / Update Password Form */}
+                <form onSubmit={handleSavePassword} className="space-y-2">
+                  {needsCurrentPass && (
+                    <input
+                      type="password"
+                      placeholder="Current Password"
+                      value={currPass}
+                      onChange={(e) => {
+                        setCurrPass(e.target.value);
+                        setPassError(null);
+                      }}
+                      className="w-full border border-slate-200 focus:border-violet-400 outline-none rounded-xl px-3 py-2 font-bold text-slate-800 bg-slate-50 text-xs"
+                    />
+                  )}
+
+                  <div className="relative">
+                    <input
+                      type={showNewPass ? 'text' : 'password'}
+                      placeholder={hasPasswordSet ? 'New Password (min 4 chars)' : 'Set Password (min 4 chars)'}
+                      value={newPass}
+                      onChange={(e) => {
+                        setNewPass(e.target.value);
+                        setPassError(null);
+                        setPassSuccess(null);
+                      }}
+                      className="w-full border border-slate-200 focus:border-violet-400 outline-none rounded-xl pl-3 pr-9 py-2 font-bold text-slate-800 bg-slate-50 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPass(prev => !prev)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
+                      aria-label={showNewPass ? 'Hide password' : 'Show password'}
+                    >
+                      {showNewPass ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
+
+                  <input
+                    type={showNewPass ? 'text' : 'password'}
+                    placeholder="Confirm Password"
+                    value={confirmPass}
+                    onChange={(e) => {
+                      setConfirmPass(e.target.value);
+                      setPassError(null);
+                      setPassSuccess(null);
+                    }}
+                    className="w-full border border-slate-200 focus:border-violet-400 outline-none rounded-xl px-3 py-2 font-bold text-slate-800 bg-slate-50 text-xs"
+                  />
+
+                  {passError && (
+                    <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-xl px-3 py-1.5 text-[11px] font-bold flex items-center gap-1.5">
+                      <AlertCircle size={13} className="shrink-0" />
+                      <span>{passError}</span>
+                    </div>
+                  )}
+
+                  {passSuccess && (
+                    <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-xl px-3 py-1.5 text-[11px] font-bold flex items-center gap-1.5">
+                      <CheckCircle2 size={13} className="shrink-0" />
+                      <span>{passSuccess}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={passLoading}
+                    className="w-full h-9 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-700 hover:to-indigo-700 active:scale-95 disabled:opacity-50 text-white font-black text-[12px] rounded-xl flex items-center justify-center space-x-1.5 shadow-sm transition-all"
+                  >
+                    {passLoading ? (
+                      <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    ) : (
+                      <>
+                        <KeyRound size={13} />
+                        <span>{hasPasswordSet ? 'Update PWA Password' : 'Save PWA Password'}</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+
+                <p className="text-[9.5px] text-slate-400 font-medium leading-snug text-center">
+                  After setting a password, open the PWA app &rarr; tap <strong>Login</strong> &rarr; enter ID <strong className="font-mono text-slate-600">{user?.telegram_id}</strong> and your password.
+                </p>
+              </div>
+            </div>
+
             {/* ── SUPPORT CONTACT NUMBER (ETHIOPIA) ─────────────── */}
             <div className="space-y-2">
               {/* Section label */}

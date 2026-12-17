@@ -8,6 +8,7 @@ import {
 import { Link, Navigate } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -121,10 +122,7 @@ export default function AdminAudit() {
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
 
-  const getHeaders = () => {
-    const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-    return { 'Content-Type': 'application/json', 'x-telegram-init-data': initData };
-  };
+  const getHeaders = () => getAuthHeaders(true);
 
   const PRESET_TO_API: Record<string, string> = {
     'All Time': 'all',

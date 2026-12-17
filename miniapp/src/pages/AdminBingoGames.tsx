@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import WebApp from "@twa-dev/sdk";
 import { useGameStore } from "../store/gameStore";
+import { getAuthHeaders } from "../lib/api";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
@@ -66,10 +67,7 @@ export default function AdminBingoGames() {
   const [saving, setSaving]     = useState(false);
   const [saveMsg, setSaveMsg]   = useState("");
 
-  const hdrs = () => ({
-    "Content-Type": "application/json",
-    "x-telegram-init-data": WebApp?.initData ?? "",
-  });
+  const hdrs = () => getAuthHeaders(true);
 
   const fetchGames = useCallback(async () => {
     setLoading(true);

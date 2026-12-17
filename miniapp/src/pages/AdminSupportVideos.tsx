@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ChevronLeft, Plus, Trash2, Edit3, Upload, CheckCircle, XCircle, Video, Loader2, Eye, EyeOff, Play, X, ChevronUp, ChevronDown, Sparkles } from 'lucide-react';
 import WebApp from '@twa-dev/sdk';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -75,7 +76,7 @@ export default function AdminSupportVideos() {
   const fetchVideos = async () => {
     try {
       const res = await fetch(`${API_URL}/admin/support-videos`, {
-        headers: { 'x-telegram-init-data': initData },
+        headers: getAuthHeaders(false),
       });
       const data = await res.json();
       setVideos(data.videos || []);
@@ -174,7 +175,7 @@ export default function AdminSupportVideos() {
   const uploadVideoFile = async (f: File): Promise<{ video_url: string; video_key: string }> => {
     const presignRes = await fetch(`${API_URL}/upload/presign`, {
       method: 'POST',
-      headers: { 'x-telegram-init-data': initData, 'Content-Type': 'application/json' },
+      headers: getAuthHeaders(true),
       body: JSON.stringify({ filename: f.name, contentType: f.type }),
     });
     if (!presignRes.ok) throw new Error('Failed to get upload URL');
@@ -225,7 +226,7 @@ export default function AdminSupportVideos() {
 
       const res = await fetch(url, {
         method,
-        headers: { 'x-telegram-init-data': initData, 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(true),
         body: JSON.stringify(payload),
       });
       if (!res.ok) throw new Error((await res.json()).error || 'Save failed');
@@ -246,7 +247,7 @@ export default function AdminSupportVideos() {
     try {
       await fetch(`${API_URL}/admin/support-videos/${v.id}`, {
         method: 'DELETE',
-        headers: { 'x-telegram-init-data': initData },
+        headers: getAuthHeaders(false),
       });
       showToast('Deleted');
       setVideos(prev => prev.filter(x => x.id !== v.id));
@@ -259,7 +260,7 @@ export default function AdminSupportVideos() {
     try {
       await fetch(`${API_URL}/admin/support-videos/${v.id}`, {
         method: 'PUT',
-        headers: { 'x-telegram-init-data': initData, 'Content-Type': 'application/json' },
+        headers: getAuthHeaders(true),
         body: JSON.stringify({ is_active: !v.is_active }),
       });
       setVideos(prev => prev.map(x => x.id === v.id ? { ...x, is_active: !x.is_active } : x));
