@@ -40,6 +40,14 @@ export default function Bonus() {
   }, [fetchActiveBonusDrop]);
 
   useEffect(() => {
+    if (!activeBonusDrop || activeBonusDrop.status !== 'active') return;
+    const poll = setInterval(() => {
+      if (!claiming) fetchActiveBonusDrop();
+    }, 3500);
+    return () => clearInterval(poll);
+  }, [activeBonusDrop?.id, activeBonusDrop?.status, claiming, fetchActiveBonusDrop]);
+
+  useEffect(() => {
     if (!activeBonusDrop || activeBonusDrop.status !== 'scheduled') return;
     setClockNowMs(Date.now());
     const t = setInterval(() => {
@@ -106,6 +114,9 @@ export default function Bonus() {
 
     setErrorMsg(null);
     setClaiming(true);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
+
     try {
       if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('heavy');
 
@@ -127,12 +138,13 @@ export default function Bonus() {
         method: 'POST',
         headers,
         body: JSON.stringify({ drop_id: activeBonusDrop.id }),
+        signal: controller.signal,
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setErrorMsg(data.error || 'Could not claim right now.');
-        await fetchActiveBonusDrop();
+        fetchActiveBonusDrop();
         return;
       }
 
@@ -156,10 +168,18 @@ export default function Bonus() {
         });
       }
 
-      await Promise.allSettled([refreshBalance(), fetchActiveBonusDrop()]);
+      // Sync full store in background so Claim UI celebrates instantaneously without blocking
+      Promise.allSettled([refreshBalance(), fetchActiveBonusDrop()]);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Network error while claiming.');
+      if (err?.name === 'AbortError') {
+        setErrorMsg('Connection timed out. Please tap Claim again.');
+        refreshBalance();
+        fetchActiveBonusDrop();
+      } else {
+        setErrorMsg(err?.message || 'Network error while claiming.');
+      }
     } finally {
+      clearTimeout(timeoutId);
       setClaiming(false);
     }
   };
