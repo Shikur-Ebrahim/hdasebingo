@@ -103,6 +103,18 @@ class BingoEngine {
   private gamePlayersCache = new Map<string, any[]>();
   private lastWaitingSweepTime = 0;
   private lastWatchdogTime = 0;
+  private atomicPayoutRpcAvailable: boolean | null = null;
+  private settledPayoutKeys = new Set<string>();
+  private pendingPayoutRetries = new Map<string, {
+    gameId: string;
+    telegramId?: string;
+    userId?: string;
+    amount: number;
+    winIncrement: number;
+    payoutType: 'win' | 'split_win' | 'rematch_refund' | 'waiter_win' | 'waiter_split_win' | 'agent_commission' | 'promoter_commission';
+    cartelaNumber?: number | null;
+    attempts: number;
+  }>();
 
   setPlayerMode(telegramId: string, gameId?: string, isManual?: boolean) {
     if (isManual === undefined) return;
@@ -320,9 +332,215 @@ class BingoEngine {
         const room = rooms.find(r => r.id === sw.room_id);
         await this.handleWaiting(sw, room);
       }
+
+      // 3. Reconcile any queued failed payouts + recent finished real-winner games (when atomic RPC ledger is active)
+      await this.reconcilePendingPayouts();
     } catch (wErr) {
       console.warn('[BingoEngine Watchdog] Error running watchdog:', wErr);
     }
+  }
+
+  private markSettledKey(key: string) {
+    this.settledPayoutKeys.add(key);
+    if (this.settledPayoutKeys.size > 5000) {
+      const oldest = this.settledPayoutKeys.values().next().value;
+      if (oldest) this.settledPayoutKeys.delete(oldest);
+    }
+  }
+
+  /**
+   * Atomically credits a winner prize, rematch refund, or commission with automatic retries
+   * and CAS fallback so a winning player NEVER misses their balance update.
+   */
+  public async creditBingoPayoutWithRetry(params: {
+    gameId: string;
+    telegramId?: string;
+    userId?: string;
+    amount: number;
+    winIncrement: number;
+    payoutType: 'win' | 'split_win' | 'rematch_refund' | 'waiter_win' | 'waiter_split_win' | 'agent_commission' | 'promoter_commission';
+    cartelaNumber?: number | null;
+  }): Promise<boolean> {
+    const cleanTid = params.telegramId ? String(params.telegramId).trim() : '';
+    const cleanUid = params.userId ? String(params.userId).trim() : '';
+    const targetKey = cleanTid || cleanUid;
+    const amount = Math.round(Math.max(0, Number(params.amount) || 0) * 100) / 100;
+    const winInc = Math.max(0, Math.floor(Number(params.winIncrement) || 0));
+
+    if (!params.gameId || !targetKey || (amount <= 0 && winInc <= 0)) {
+      return false;
+    }
+
+    const dedupKey = `${params.gameId}:${targetKey}:${params.payoutType}`;
+    if (this.settledPayoutKeys.has(dedupKey)) {
+      return true;
+    }
+
+    const isPayoutRpcMissing = (err: any) => {
+      const code = String(err?.code || '');
+      const msg = String(err?.message || '').toLowerCase();
+      return (
+        code === '42883' ||
+        code === 'PGRST202' ||
+        code === '42P01' ||
+        code === 'PGRST205' ||
+        msg.includes('credit_bingo_payout_atomic') ||
+        msg.includes('bingo_payout_ledger')
+      );
+    };
+
+    const retryDelays = [150, 350, 750, 1500];
+    let useCasFallback = this.atomicPayoutRpcAvailable === false;
+
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      try {
+        // 1. Primary path: atomic Postgres ledger + balance credit RPC
+        if (!useCasFallback && typeof (supabase as any).rpc === 'function') {
+          const { data: rpcData, error: rpcErr } = await supabase.rpc('credit_bingo_payout_atomic', {
+            p_game_id: params.gameId,
+            p_telegram_id: cleanTid || null,
+            p_user_id: cleanUid || null,
+            p_amount: amount,
+            p_win_inc: winInc,
+            p_payout_type: params.payoutType,
+            p_cartela_number: params.cartelaNumber ?? null,
+          });
+
+          if (!rpcErr && rpcData && (rpcData.success || rpcData.already_credited)) {
+            this.atomicPayoutRpcAvailable = true;
+            this.markSettledKey(dedupKey);
+            this.pendingPayoutRetries.delete(dedupKey);
+            return true;
+          }
+
+          if (rpcErr && isPayoutRpcMissing(rpcErr)) {
+            this.atomicPayoutRpcAvailable = false;
+            useCasFallback = true;
+          } else if (rpcErr) {
+            throw rpcErr;
+          }
+        }
+
+        // 2. Fallback path (pre-migration 056): optimistic Compare-And-Swap update loop
+        if (useCasFallback) {
+          for (let casRound = 0; casRound < 6; casRound++) {
+            const isUidUuid = cleanUid && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanUid);
+            const { data: uRow, error: uErr } = await (cleanTid
+              ? supabase.from('users').select('id, telegram_id, main_balance, total_wins').eq('telegram_id', cleanTid).maybeSingle()
+              : isUidUuid
+              ? supabase.from('users').select('id, telegram_id, main_balance, total_wins').eq('id', cleanUid).maybeSingle()
+              : supabase.from('users').select('id, telegram_id, main_balance, total_wins').eq('telegram_id', cleanUid).maybeSingle());
+
+            if (uErr) throw uErr;
+            if (!uRow) {
+              console.error(`❌ [Payout] User row not found for ${dedupKey}`);
+              break;
+            }
+
+            const prevMain = uRow.main_balance === null || uRow.main_balance === undefined ? 0 : Number(uRow.main_balance);
+            const prevWins = uRow.total_wins === null || uRow.total_wins === undefined ? 0 : Number(uRow.total_wins);
+            const nextMain = Number((prevMain + amount).toFixed(2));
+            const nextWins = prevWins + winInc;
+
+            let updQ = supabase
+              .from('users')
+              .update({
+                main_balance: nextMain,
+                total_wins: nextWins,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', uRow.id);
+
+            // Optimistic concurrency guard: only match if balance hasn't changed mid-flight
+            if (uRow.main_balance !== null && uRow.main_balance !== undefined) {
+              updQ = updQ.eq('main_balance', uRow.main_balance);
+            }
+
+            const { data: updatedRows, error: updErr } = await updQ.select('id, main_balance');
+            if (updErr) throw updErr;
+            if (updatedRows && updatedRows.length > 0) {
+              this.markSettledKey(dedupKey);
+              this.pendingPayoutRetries.delete(dedupKey);
+              return true;
+            }
+            // CAS conflict due to concurrent write -> retry immediately with fresh balance!
+          }
+          throw new Error(`CAS conflict exhausted for ${dedupKey}`);
+        }
+      } catch (err: any) {
+        console.warn(`⚠️ [Payout] Attempt ${attempt + 1} failed for ${dedupKey}:`, err?.message || err);
+      }
+
+      if (attempt < retryDelays.length) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+      }
+    }
+
+    // Queue for background watchdog recovery so payout still completes on DB recovery
+    const prevQueued = this.pendingPayoutRetries.get(dedupKey);
+    this.pendingPayoutRetries.set(dedupKey, {
+      gameId: params.gameId,
+      telegramId: cleanTid || undefined,
+      userId: cleanUid || undefined,
+      amount,
+      winIncrement: winInc,
+      payoutType: params.payoutType,
+      cartelaNumber: params.cartelaNumber ?? null,
+      attempts: (prevQueued?.attempts || 0) + 1,
+    });
+    console.error(`🚨 [Payout] Queued ${dedupKey} (+${amount} ETB) for watchdog recovery after retries!`);
+    return false;
+  }
+
+  private async reconcilePendingPayouts() {
+    // 1. Drain explicit queued retry items
+    if (this.pendingPayoutRetries.size > 0) {
+      const entries = Array.from(this.pendingPayoutRetries.entries());
+      for (const [key, item] of entries) {
+        const ok = await this.creditBingoPayoutWithRetry(item);
+        if (ok) {
+          this.pendingPayoutRetries.delete(key);
+          console.log(`✅ [Watchdog Payout Recovery] Successfully credited queued ${key} (+${item.amount} ETB)`);
+        }
+      }
+    }
+
+    // 2. When atomic SQL ledger is active, re-verify recent finished real-winner games (last 10 mins)
+    // Because credit_bingo_payout_atomic has UNIQUE(game_id, target_key, payout_type), already-paid winners no-op safely in 1ms!
+    if (this.atomicPayoutRpcAvailable !== true) return;
+    try {
+      const since10m = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+      const { data: recentWins } = await supabase
+        .from('bingo_games')
+        .select('id, winner_telegram_id, winner_first_name, winner_prize, winner_cartela')
+        .eq('status', 'finished')
+        .gt('winner_prize', 0)
+        .gte('finished_at', since10m)
+        .limit(30);
+
+      for (const g of recentWins || []) {
+        const tids = String(g.winner_telegram_id || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => s && !s.startsWith('sys_') && !s.startsWith('10000000'));
+        if (tids.length === 0) continue;
+
+        const isSplit = tids.length > 1 || String(g.winner_first_name || '').includes(' & ');
+        const payoutType = isSplit ? 'split_win' : 'win';
+        for (const tid of tids) {
+          const dedupKey = `${g.id}:${tid}:${payoutType}`;
+          if (this.settledPayoutKeys.has(dedupKey)) continue;
+          await this.creditBingoPayoutWithRetry({
+            gameId: g.id,
+            telegramId: tid,
+            amount: Number(g.winner_prize || 0),
+            winIncrement: 1,
+            payoutType,
+            cartelaNumber: tids.length === 1 ? g.winner_cartela : null,
+          });
+        }
+      }
+    } catch {}
   }
 
   public async createGame(roomId: string, stake: number) {
@@ -875,44 +1093,42 @@ class BingoEngine {
         }
 
         // If winner was a Waiter Player backed by the Agent Balance:
-        // Credit the entire Derash pot to the Agent's main_balance!
+        // Credit the entire Derash pot atomically to the Agent's main_balance!
         if ((w as any).is_waiter && (w as any).waiter_agent_id) {
-          try {
-            const { data: agentUser } = await supabase
-              .from('users')
-              .select('id, main_balance')
-              .eq('id', (w as any).waiter_agent_id)
-              .maybeSingle();
-
-            if (agentUser) {
-              const creditedBal = Number(agentUser.main_balance || 0) + finalPrize;
-              await supabase.from('users').update({ main_balance: creditedBal }).eq('id', agentUser.id);
-              console.log(`💰 Waiter Player Won: Agent ${agentUser.id} credited +${finalPrize} ETB (Derash pot) to main_balance!`);
-            }
-          } catch (agentCreditErr) {
-            console.error('Error crediting agent balance for waiter win:', agentCreditErr);
+          const credited = await this.creditBingoPayoutWithRetry({
+            gameId,
+            userId: String((w as any).waiter_agent_id),
+            amount: finalPrize,
+            winIncrement: 0,
+            payoutType: 'waiter_win',
+            cartelaNumber: w.cartela_number,
+          });
+          if (credited) {
+            console.log(`💰 Waiter Player Won: Agent ${(w as any).waiter_agent_id} credited +${finalPrize} ETB (Derash pot) to main_balance!`);
           }
         }
 
         console.log(`🤖 ${(w as any).is_waiter ? 'Waiter Player' : 'System Bot'} "${w.first_name}" won Game #${formatGameId(gameId)}: ${finalPrize} ETB on Cartela #${w.cartela_number}`);
       } else {
-        // Real user won: award full derash to wallet
-        const { data: u } = await supabase.from('users')
-          .select('main_balance, total_wins')
-          .eq('telegram_id', w.telegram_id)
-          .single();
-        if (u) {
-          await supabase.from('users').update({
-            main_balance: Number(u.main_balance) + finalPrize,
-            total_wins:   Number(u.total_wins) + 1,
-          }).eq('telegram_id', w.telegram_id);
+        // Real user won: atomically award full derash to wallet (with retries + CAS fallback)
+        const credited = await this.creditBingoPayoutWithRetry({
+          gameId,
+          telegramId: String(w.telegram_id),
+          amount: finalPrize,
+          winIncrement: 1,
+          payoutType: 'win',
+          cartelaNumber: w.cartela_number,
+        });
+
+        if (!credited) {
+          console.error(`🚨 CRITICAL: Winner ${w.telegram_id} credit queued for watchdog recovery on Game #${formatGameId(gameId)} (${finalPrize} ETB)`);
         }
 
-        const msg = isEarlyCall 
+        const msg = isEarlyCall
           ? `🚀 EARLY CALL BINGO (${called.length} calls)! You won ${finalPrize} ETB on Cartela #${w.cartela_number}!`
           : `🎉 BINGO! You won ${finalPrize} ETB on Cartela #${w.cartela_number}!`;
         await notify(w.telegram_id, msg);
-        console.log(`🏆 Real Player "${w.first_name}" won Game #${formatGameId(gameId)}: ${finalPrize} ETB (Risk: -${roomOwnerRiskAmount} ETB)`);
+        console.log(`🏆 Real Player "${w.first_name}" won Game #${formatGameId(gameId)}: ${finalPrize} ETB (Credited: ${credited}, Risk: -${roomOwnerRiskAmount} ETB)`);
       }
 
       // Commission: ONLY taken from real players if real unique players >= 3 (above 2 players)
@@ -998,34 +1214,31 @@ class BingoEngine {
             } catch {}
           }
 
-          // If waiter bot tied: credit split prize to the Agent's main_balance!
+          // If waiter bot tied: atomically credit split prize to the Agent's main_balance!
           if ((w as any).is_waiter && (w as any).waiter_agent_id) {
-            try {
-              const { data: agentUser } = await supabase
-                .from('users')
-                .select('id, main_balance')
-                .eq('id', (w as any).waiter_agent_id)
-                .maybeSingle();
-
-              if (agentUser) {
-                const creditedBal = Number(agentUser.main_balance || 0) + splitPrize;
-                await supabase.from('users').update({ main_balance: creditedBal }).eq('id', agentUser.id);
-                console.log(`💰 Waiter Player Split Won: Agent ${agentUser.id} credited +${splitPrize} ETB to main_balance!`);
-              }
-            } catch (agentCreditErr) {
-              console.error('Error crediting agent balance for waiter split win:', agentCreditErr);
+            const credited = await this.creditBingoPayoutWithRetry({
+              gameId,
+              userId: String((w as any).waiter_agent_id),
+              amount: splitPrize,
+              winIncrement: 0,
+              payoutType: 'waiter_split_win',
+              cartelaNumber: w.cartela_number,
+            });
+            if (credited) {
+              console.log(`💰 Waiter Player Split Won: Agent ${(w as any).waiter_agent_id} credited +${splitPrize} ETB to main_balance!`);
             }
           }
         } else {
-          const { data: u } = await supabase.from('users')
-            .select('main_balance, total_wins')
-            .eq('telegram_id', w.telegram_id)
-            .single();
-          if (u) {
-            await supabase.from('users').update({
-              main_balance: Number(u.main_balance) + splitPrize,
-              total_wins:   Number(u.total_wins) + 1,
-            }).eq('telegram_id', w.telegram_id);
+          const credited = await this.creditBingoPayoutWithRetry({
+            gameId,
+            telegramId: String(w.telegram_id),
+            amount: splitPrize,
+            winIncrement: 1,
+            payoutType: 'split_win',
+            cartelaNumber: w.cartela_number,
+          });
+          if (!credited) {
+            console.error(`🚨 CRITICAL: Split winner ${w.telegram_id} credit queued on Game #${formatGameId(gameId)} (${splitPrize} ETB)`);
           }
           await notify(
             w.telegram_id,
@@ -1068,20 +1281,25 @@ class BingoEngine {
 
     if (claimErr || !claim || claim.length === 0) return;
 
-    // Refund only real players
+    // Refund only real players (grouped by telegram_id so multi-cartela rematch refunds sum cleanly & atomically)
+    const rematchRefundTotals = new Map<string, number>();
     for (const p of realPlayers) {
-      const { data: u } = await supabase.from('users')
-        .select('main_balance')
-        .eq('telegram_id', p.telegram_id)
-        .single();
-      if (u) {
-        await supabase.from('users').update({
-          main_balance: Number(u.main_balance) + Number(stake),
-        }).eq('telegram_id', p.telegram_id);
-      }
+      const tid = String(p.telegram_id || '').trim();
+      if (!tid) continue;
+      rematchRefundTotals.set(tid, (rematchRefundTotals.get(tid) || 0) + Number(stake));
+    }
+
+    for (const [tid, totalRefundAmt] of rematchRefundTotals.entries()) {
+      await this.creditBingoPayoutWithRetry({
+        gameId,
+        telegramId: tid,
+        amount: totalRefundAmt,
+        winIncrement: 0,
+        payoutType: 'rematch_refund',
+      });
       await notify(
-        p.telegram_id,
-        `🔄 REMATCH! ${winners.length} players hit BINGO at the same time on Game #${formatGameId(gameId)}. Your ${stake} ETB stake has been refunded.`
+        tid,
+        `🔄 REMATCH! ${winners.length} players hit BINGO at the same time on Game #${formatGameId(gameId)}. Your ${totalRefundAmt} ETB stake has been refunded.`
       );
     }
 
@@ -1142,47 +1360,45 @@ class BingoEngine {
 
       const realPot = realCartelas * stake;
 
-      // 1. Award Agent Commission
+      // 1. Award Agent Commission (atomically so concurrent wins never overwrite balance)
       if (room.agent_id) {
         const commRate = Number(room.commission_rate ?? 10);
         if (commRate > 0) {
           const commAmount = Number(((realPot * commRate) / 100).toFixed(2));
           if (commAmount > 0) {
             const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(room.agent_id);
-            const agentQuery = isUuid
-              ? supabase.from('users').select('id, telegram_id, main_balance, first_name').eq('id', room.agent_id)
-              : supabase.from('users').select('id, telegram_id, main_balance, first_name').eq('telegram_id', room.agent_id);
-
-            const { data: agentUser } = await agentQuery.maybeSingle();
-            if (agentUser) {
-              await supabase.from('users').update({
-                main_balance: Number(agentUser.main_balance || 0) + commAmount,
-              }).eq('id', agentUser.id);
-
-              console.log(`💼 Room Commission: Agent ${agentUser.first_name} credited +${commAmount} ETB (${commRate}% from real pot ${realPot} ETB) for Game #${formatGameId(gameId)} in "${room.room_name}"`);
+            const agentOk = await this.creditBingoPayoutWithRetry({
+              gameId,
+              telegramId: isUuid ? undefined : String(room.agent_id),
+              userId: isUuid ? String(room.agent_id) : undefined,
+              amount: commAmount,
+              winIncrement: 0,
+              payoutType: 'agent_commission',
+            });
+            if (agentOk) {
+              console.log(`💼 Room Commission: Agent ${room.agent_id} credited +${commAmount} ETB (${commRate}% from real pot ${realPot} ETB) for Game #${formatGameId(gameId)} in "${room.room_name}"`);
             }
           }
         }
       }
 
-      // 2. Award Promoter Commission
+      // 2. Award Promoter Commission (atomically)
       if (room.promoter_id) {
         const promRate = Number((room as any).promoter_commission_rate ?? 3);
         if (promRate > 0) {
           const promAmount = Number(((realPot * promRate) / 100).toFixed(2));
           if (promAmount > 0) {
             const isUuidP = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(room.promoter_id);
-            const promQuery = isUuidP
-              ? supabase.from('users').select('id, telegram_id, main_balance, first_name').eq('id', room.promoter_id)
-              : supabase.from('users').select('id, telegram_id, main_balance, first_name').eq('telegram_id', room.promoter_id);
-
-            const { data: promUser } = await promQuery.maybeSingle();
-            if (promUser) {
-              await supabase.from('users').update({
-                main_balance: Number(promUser.main_balance || 0) + promAmount,
-              }).eq('id', promUser.id);
-
-              console.log(`🚀 Promoter Commission: Promoter ${promUser.first_name} credited +${promAmount} ETB (${promRate}% from real pot ${realPot} ETB) for Game #${formatGameId(gameId)} in "${room.room_name}"`);
+            const promOk = await this.creditBingoPayoutWithRetry({
+              gameId,
+              telegramId: isUuidP ? undefined : String(room.promoter_id),
+              userId: isUuidP ? String(room.promoter_id) : undefined,
+              amount: promAmount,
+              winIncrement: 0,
+              payoutType: 'promoter_commission',
+            });
+            if (promOk) {
+              console.log(`🚀 Promoter Commission: Promoter ${room.promoter_id} credited +${promAmount} ETB (${promRate}% from real pot ${realPot} ETB) for Game #${formatGameId(gameId)} in "${room.room_name}"`);
             }
           }
         }
@@ -1238,10 +1454,30 @@ class BingoEngine {
       }
     }
 
-    // 3. Atomically claim the game as finished
-    const prize = Number(game.prize_pool || 0);
-    const stake = Number(game.stake || 5);
+    // Fetch all players to evaluate authoritative prize pot, real vs system counts & room owner risk
+    const { data: allPlayers } = await supabase
+      .from('bingo_players')
+      .select('telegram_id, is_system, is_waiter')
+      .eq('game_id', gameId);
+
+    const realPlayers = (allPlayers || []).filter(p => !p.is_system);
+    const realUniqueCount = new Set(realPlayers.map(p => p.telegram_id)).size;
+    const realCartelasCount = realPlayers.length;
+
+    const systemPlayers = (allPlayers || []).filter(p => p.is_system);
+    const systemPlayersCount = new Set(systemPlayers.map(p => p.telegram_id)).size;
+
+    const waiterPlayers = (allPlayers || []).filter((p: any) => p.is_waiter);
+    const waiterPlayersCount = new Set(waiterPlayers.map((p: any) => p.telegram_id)).size;
+    const autoBustleBotsCount = systemPlayersCount - waiterPlayersCount;
+
+    const totalUniqueCount = realUniqueCount + systemPlayersCount;
+    const totalCartelasCount = (allPlayers || []).length;
     const cfg = await getSettings();
+    const stake = Number(game.stake || 5);
+    const prizePercent = totalUniqueCount >= 3 ? Number(cfg.prize_percent || 80) : 100;
+    const computedDerash = Math.floor((totalCartelasCount * stake * prizePercent) / 100);
+    const prize = Math.max(Number(game.prize_pool || 0), computedDerash);
     let finalPrize = prize;
     let isEarlyCall = false;
 
@@ -1260,23 +1496,6 @@ class BingoEngine {
         isEarlyCall = true;
       }
     }
-
-    // Fetch all players to evaluate real vs system counts & room owner risk
-    const { data: allPlayers } = await supabase
-      .from('bingo_players')
-      .select('telegram_id, is_system, is_waiter')
-      .eq('game_id', gameId);
-
-    const realPlayers = (allPlayers || []).filter(p => !p.is_system);
-    const realUniqueCount = new Set(realPlayers.map(p => p.telegram_id)).size;
-    const realCartelasCount = realPlayers.length;
-
-    const systemPlayers = (allPlayers || []).filter(p => p.is_system);
-    const systemPlayersCount = new Set(systemPlayers.map(p => p.telegram_id)).size;
-
-    const waiterPlayers = (allPlayers || []).filter((p: any) => p.is_waiter);
-    const waiterPlayersCount = new Set(waiterPlayers.map((p: any) => p.telegram_id)).size;
-    const autoBustleBotsCount = systemPlayersCount - waiterPlayersCount;
 
     // Room owner risk logic (default 0%):
     // Applies ONLY if at least one unbacked auto-bustle bot was in this game!
@@ -1334,16 +1553,17 @@ class BingoEngine {
       return { success: false, error: 'Another player already claimed or game ended' };
     }
 
-    // Award prize to winner
-    const { data: u } = await supabase.from('users')
-      .select('main_balance, total_wins')
-      .eq('telegram_id', player.telegram_id)
-      .single();
-    if (u) {
-      await supabase.from('users').update({
-        main_balance: Number(u.main_balance) + finalPrize,
-        total_wins:   Number(u.total_wins) + 1,
-      }).eq('telegram_id', player.telegram_id);
+    // Atomically award prize to winner (with automatic retries + CAS fallback)
+    const manualCredited = await this.creditBingoPayoutWithRetry({
+      gameId,
+      telegramId: String(player.telegram_id),
+      amount: finalPrize,
+      winIncrement: 1,
+      payoutType: 'win',
+      cartelaNumber: player.cartela_number,
+    });
+    if (!manualCredited) {
+      console.error(`🚨 CRITICAL: Manual claim winner ${player.telegram_id} credit queued on Game #${formatGameId(gameId)} (${finalPrize} ETB)`);
     }
 
     const token = process.env.BOT_TOKEN;
@@ -1403,6 +1623,11 @@ class BingoEngine {
     if (!gameId) return;
     setTimeout(async () => {
       try {
+        await this.reconcilePendingPayouts();
+        // Never purge a game that still has an unresolved payout queued
+        for (const qKey of this.pendingPayoutRetries.keys()) {
+          if (qKey.startsWith(`${gameId}:`)) return;
+        }
         // Delete players first so it never fails even if ON DELETE CASCADE is missing
         await supabase.from('bingo_players').delete().eq('game_id', gameId);
         const { error } = await supabase.from('bingo_games').delete().eq('id', gameId);
@@ -1421,6 +1646,7 @@ class BingoEngine {
    */
   public async purgeStaleFinishedGames(maxAgeSeconds: number = 300) {
     try {
+      await this.reconcilePendingPayouts();
       const cutoff = new Date(Date.now() - maxAgeSeconds * 1000).toISOString();
       const { data: finishedGames, error: fetchErr } = await supabase
         .from('bingo_games')
@@ -1430,7 +1656,9 @@ class BingoEngine {
         .limit(200);
 
       if (!fetchErr && finishedGames && finishedGames.length > 0) {
-        const ids = finishedGames.map(g => g.id);
+        const queuedGameIds = new Set(Array.from(this.pendingPayoutRetries.values()).map((p) => p.gameId));
+        const ids = finishedGames.map(g => g.id).filter(id => !queuedGameIds.has(id));
+        if (ids.length === 0) return;
         // Clean up players first to guarantee zero foreign-key constraint violations
         await supabase.from('bingo_players').delete().in('game_id', ids);
         const { data: deleted } = await supabase.from('bingo_games').delete().in('id', ids).select('id');

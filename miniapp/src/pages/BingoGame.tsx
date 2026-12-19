@@ -952,7 +952,7 @@ export default function BingoGame() {
       const cachedCard = finGame.winner_matrix || (finGame.winner_cartela ? cartelaMatricesRef.current[finGame.winner_cartela] : null);
       const winningMatrix = localCard || cachedCard || (finGame.winner_cartela ? getFixedCartelaMatrix(finGame.winner_cartela) : null);
 
-      // 6. NOW show the celebration popup!
+      // 6. NOW show the celebration popup & refresh user wallet balance immediately + after 1.5s!
       const celObj = {
         winner_name: finGame.winner_first_name || 'Player',
         winner_cartela: finGame.winner_cartela || 0,
@@ -963,6 +963,8 @@ export default function BingoGame() {
       };
       setCelebration(celObj);
       celebrationRef.current = celObj;
+      refreshUserRef.current();
+      setTimeout(() => refreshUserRef.current(), 1500);
 
       // If tie (2, 3, or 4 winners), fetch full winners list in background
       if (finGame.winner_first_name && finGame.winner_first_name.includes(' & ')) {
