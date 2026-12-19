@@ -4,6 +4,7 @@ import { systemPlayerService } from './systemPlayerService';
 import { invalidatePoolsCache } from '../routes/bingo';
 import { recordInviterWagersForFinishedGame } from './inviterService';
 import { targetedWinnerService, selectTargetedNextNumber } from './targetedWinnerService';
+import { fetchAllPaginatedRows } from './financialAuditService';
 
 const TICK_MS = 300; // 300ms responsive tick for exact call_interval_ms execution
 export const DEFAULT_ROOM_STAKES = [5, 10, 20, 35];
@@ -594,13 +595,14 @@ class BingoEngine {
     if (startTime > Date.now() + 86400000) return;
     if (Date.now() < startTime) return;
 
-    const { data: pRows } = await supabase
-      .from('bingo_players')
-      .select('id, telegram_id, cartela_number, created_at, bonus_used, main_used, is_system, card_matrix, first_name, is_waiter, waiter_agent_id, system_player_id')
-      .eq('game_id', game.id)
-      .order('created_at', { ascending: true });
-    
-    let players = pRows || [];
+    let players = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+      supabase
+        .from('bingo_players')
+        .select('id, telegram_id, cartela_number, created_at, bonus_used, main_used, is_system, card_matrix, first_name, is_waiter, waiter_agent_id, system_player_id')
+        .eq('game_id', game.id)
+        .order('created_at', { ascending: true })
+        .range(fromIdx, toIdx)
+    );
     let uniquePlayers = new Set(players.map((r: any) => r.telegram_id)).size;
 
     // Enforce minimum system bots before starting when Auto-Bustle is active (never below min unless in end-time ramp-down)
@@ -610,22 +612,26 @@ class BingoEngine {
         let botUniqueCount = new Set(players.filter((r: any) => r.is_system).map((r: any) => r.telegram_id)).size;
         if (botUniqueCount < botEnforce.minBots) {
           await systemPlayerService.tickWaitingGame(game, room, cfg, true);
-          const { data: refreshedRows } = await supabase
-            .from('bingo_players')
-            .select('id, telegram_id, cartela_number, created_at, bonus_used, main_used, is_system, card_matrix, first_name, is_waiter, waiter_agent_id, system_player_id')
-            .eq('game_id', game.id)
-            .order('created_at', { ascending: true });
-          players = refreshedRows || [];
+          const refreshedRows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+            supabase
+              .from('bingo_players')
+              .select('id, telegram_id, cartela_number, created_at, bonus_used, main_used, is_system, card_matrix, first_name, is_waiter, waiter_agent_id, system_player_id')
+              .eq('game_id', game.id)
+              .order('created_at', { ascending: true })
+              .range(fromIdx, toIdx)
+          );
+          players = refreshedRows;
           uniquePlayers = new Set(players.map((r: any) => r.telegram_id)).size;
           botUniqueCount = new Set(players.filter((r: any) => r.is_system).map((r: any) => r.telegram_id)).size;
         }
         if (botUniqueCount < botEnforce.minBots) {
-          // Hold transition by 2s rather than ever starting a game below configured minimum bots
+          // Hold transition rather than ever starting a game below configured minimum bots
+          const holdMs = botEnforce.minBots - botUniqueCount > 25 ? 3000 : 2000;
           await supabase.from('bingo_games').update({
-            start_at: new Date(Date.now() + 2000).toISOString(),
+            start_at: new Date(Date.now() + holdMs).toISOString(),
             updated_at: new Date().toISOString(),
           }).eq('id', game.id);
-          console.log(`🤖 Game #${formatGameId(game.id)} held 2s (${botUniqueCount}/${botEnforce.minBots} bots joined — enforcing min bots)`);
+          console.log(`🤖 Game #${formatGameId(game.id)} held ${holdMs / 1000}s (${botUniqueCount}/${botEnforce.minBots} bots joined — enforcing min bots)`);
           return;
         }
       }
@@ -667,6 +673,17 @@ class BingoEngine {
       return;
     }
 
+    // Final invariant check before transition: NEVER transition to 'calling' below minBots outside ramp-down
+    if (room && systemPlayerService.isRoomProActive(room)) {
+      const finalCheck = systemPlayerService.getMinimumBotEnforcement(game, room);
+      if (finalCheck.active) {
+        const finalBotCount = new Set(players.filter((r: any) => r.is_system).map((r: any) => r.telegram_id)).size;
+        if (finalBotCount < finalCheck.minBots) {
+          return;
+        }
+      }
+    }
+
     // 2+ unique players (real, bot, or real + bot): START GAME!
     const totalCartelas = players.length;
     const rawPot = totalCartelas * Number(game.stake);
@@ -686,7 +703,7 @@ class BingoEngine {
       prize_pool: prizePool,
       total_players: uniquePlayers,
       updated_at: new Date().toISOString(),
-    }).eq('id', game.id);
+    }).eq('id', game.id).eq('status', 'waiting');
 
     if (startErr) {
       console.error(`❌ Error starting Game #${formatGameId(game.id)}:`, startErr);

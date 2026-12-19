@@ -4,6 +4,7 @@ import { supabase } from '../services/supabase';
 import { generateBingoCard, getFixedCartelaMatrix, checkBingo, engine } from '../services/BingoEngine';
 import { systemPlayerService } from '../services/systemPlayerService';
 import { getSettings } from './adminSettings';
+import { fetchAllPaginatedRows } from '../services/financialAuditService';
 
 const router = Router();
 
@@ -88,10 +89,13 @@ router.get('/pools', async (req, res) => {
   const activeGames = Array.from(stakeMap.values());
   const ids = activeGames.map(g => g.id);
 
-  const { data: rows } = await supabase
-    .from('bingo_players')
-    .select('game_id, telegram_id')
-    .in('game_id', ids);
+  const rows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+    supabase
+      .from('bingo_players')
+      .select('game_id, telegram_id')
+      .in('game_id', ids)
+      .range(fromIdx, toIdx)
+  );
 
   // Count unique players & total cartelas per game
   const uniqueMap: Record<string, Set<string>> = {};
@@ -171,10 +175,13 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
 
   if (!game) { res.json({ game: null, taken_cartelas: [], my_card: null, my_cartelas: [], max_players: 300, max_cartelas_per_user: 4 }); return; }
 
-  const { data: rows } = await supabase
-    .from('bingo_players')
-    .select('cartela_number, telegram_id, card_matrix, first_name, is_system, is_waiter')
-    .eq('game_id', game.id);
+  const rows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+    supabase
+      .from('bingo_players')
+      .select('cartela_number, telegram_id, card_matrix, first_name, is_system, is_waiter')
+      .eq('game_id', game.id)
+      .range(fromIdx, toIdx)
+  );
 
   const taken_cartelas = (rows || []).map((p: any) => Number(p.cartela_number));
   const unique_players = new Set((rows || []).map((p: any) => p.telegram_id)).size;

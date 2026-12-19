@@ -4,6 +4,7 @@ import { supabase } from '../services/supabase';
 import { uploadToR2 } from '../services/r2';
 import { engine, DEFAULT_ROOM_STAKES } from '../services/BingoEngine';
 import { getPendingRewardForUser, claimLoyaltyReward } from '../services/loyaltyService';
+import { fetchAllPaginatedRows } from '../services/financialAuditService';
 
 const router = Router();
 
@@ -1230,12 +1231,15 @@ router.get('/promoter-dashboard', validateTelegramAuth, async (req: AuthRequest,
       const activeGameIds = (activeGamesForAll || []).map((g: any) => g.id).filter(Boolean);
       let gameUniquePlayersMap: Record<string, number> = {};
       if (activeGameIds.length > 0) {
-        const { data: playerRows } = await supabase
-          .from('bingo_players')
-          .select('game_id, telegram_id')
-          .in('game_id', activeGameIds);
+        const playerRows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+          supabase
+            .from('bingo_players')
+            .select('game_id, telegram_id')
+            .in('game_id', activeGameIds)
+            .range(fromIdx, toIdx)
+        );
 
-        if (playerRows && playerRows.length > 0) {
+        if (playerRows.length > 0) {
           const setsMap: Record<string, Set<string>> = {};
           playerRows.forEach((row: any) => {
             if (!setsMap[row.game_id]) setsMap[row.game_id] = new Set();

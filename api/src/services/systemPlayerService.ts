@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { generateBingoCard, getFixedCartelaMatrix } from './BingoEngine';
 import { invalidatePoolsCache } from '../routes/bingo';
+import { fetchAllPaginatedRows } from './financialAuditService';
 
 // Default stake target ranges: all 4 stakes ON by default when System Players are activated
 export const DEFAULT_STAKE_CONFIGS = {
@@ -832,15 +833,22 @@ export class SystemPlayerService {
     const startTime = new Date(game.start_at).getTime();
     const now = Date.now();
 
-    // Fetch current players in this game
-    const { data: currentPlayers, error: pErr } = await supabase
-      .from('bingo_players')
-      .select('id, telegram_id, is_system, is_waiter, cartela_number, system_player_id')
-      .eq('game_id', game.id);
+    // Fetch current players in this game (paginated so >1,000 rows never truncate)
+    let players: any[] = [];
+    try {
+      players = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+        supabase
+          .from('bingo_players')
+          .select('id, telegram_id, is_system, is_waiter, cartela_number, system_player_id')
+          .eq('game_id', game.id)
+          .order('created_at', { ascending: true })
+          .range(fromIdx, toIdx)
+      );
+    } catch (pErr) {
+      console.error('Failed loading players in tickWaitingGame:', pErr);
+      return;
+    }
 
-    if (pErr) return;
-
-    const players = currentPlayers || [];
     const initialRealPlayers = players.filter(p => !p.is_system);
     const initialRealUnique = new Set(initialRealPlayers.map(p => p.telegram_id)).size;
 
@@ -871,7 +879,7 @@ export class SystemPlayerService {
     }
 
     const remainingSec = (startTime - now) / 1000;
-    if (remainingSec > 35 && !forceImmediate) return;
+    if (remainingSec > 65 && !forceImmediate) return;
 
     // Determine active mode for this tick:
     let isWaiterMode = false;
@@ -880,8 +888,8 @@ export class SystemPlayerService {
     } else if (isWaiterActiveForStake) {
       // Waiter mode: only joins after at least 1 real player has bought a cartela!
       if (initialRealUnique === 0) return;
-      // Waiter bots join promptly (within 2s, remainingSec <= 28s) so table has 2+ players immediately!
-      if (remainingSec > 28 && !forceImmediate) return;
+      // Waiter bots join promptly so table has 2+ players immediately!
+      if (remainingSec > 60 && !forceImmediate) return;
       isWaiterMode = true;
     } else {
       return;
@@ -922,24 +930,44 @@ export class SystemPlayerService {
     const lastJoin = gameLastBotJoinTime.get(game.id) || 0;
     const timeSinceLastJoin = now - lastJoin;
 
-    // Available seconds to join before game starts
-    const availableSec = Math.max(0.5, remainingSec - 1.0);
-
+    // Progressive pacing so bots join steadily across the exact 30-second waiting countdown
+    // like real players — finishing ~1.5s before calling with zero giant bursts or overruns.
+    const maxProgressiveBatch = Math.max(12, Math.min(35, Math.ceil(targetBots / 7)));
     let countToAdd = 1;
-    if (forceImmediate || remainingSec <= 4.0) {
-      // Final stretch or forced pre-start check: add ALL missing bots immediately so game NEVER starts below min/target!
-      countToAdd = needed;
-    } else if (isWaiterMode && currentBotCount === 0) {
-      // Waiter bot mode: First opponent bot joins IMMEDIATELY with zero delay so 2+ players are ready!
-      countToAdd = 1;
-    } else {
-      // Calculate pacing interval: naturally spread bots within the 30-second window
-      const targetIntervalMs = Math.max(500, Math.min(2200, Math.floor((availableSec * 1000) / Math.max(1, needed * 1.5))));
-      if (timeSinceLastJoin < targetIntervalMs) return;
 
-      const intervalsRemaining = Math.max(1, Math.floor((availableSec * 1000) / targetIntervalMs));
-      const botsPerJoin = Math.max(1, Math.min(10, Math.ceil(needed / intervalsRemaining)));
-      countToAdd = Math.min(needed, botsPerJoin);
+    if (isWaiterMode && currentBotCount === 0) {
+      // Waiter bot mode: First opponent bot joins IMMEDIATELY with zero delay
+      countToAdd = 1;
+    } else if (forceImmediate || remainingSec <= 1.5) {
+      // Final stretch (<1.5s left) or pre-start check:
+      // Cap per-wave batch at maxProgressiveBatch so we NEVER dump 100+ bots in a single sudden spike;
+      // if bots are still short of minBots, BingoEngine holds start_at briefly while they join smoothly.
+      if (needed > maxProgressiveBatch && !isWaiterMode) {
+        if (lastJoin > 0 && timeSinceLastJoin < 450) return;
+        countToAdd = maxProgressiveBatch;
+      } else {
+        countToAdd = needed;
+      }
+    } else {
+      // Adaptive wave interval (~1.5-2.0s for small pools, ~750ms brisk steady waves for 50-220+ bots)
+      const baseIntervalMs =
+        needed <= 12
+          ? 1600
+          : needed <= 40
+            ? 1000
+            : 700;
+      const targetIntervalMs = Math.max(650, Math.min(2000, baseIntervalMs));
+      if (lastJoin > 0 && timeSinceLastJoin < targetIntervalMs) return;
+
+      const availableMs = Math.max(900, (remainingSec - 1.5) * 1000);
+      // Account for ~950-1100ms real engine sweep+DB cycle time so waves naturally finish by 1.5s remaining
+      const effectiveCycleMs = Math.max(1050, targetIntervalMs);
+      const intervalsRemaining = Math.max(1, availableMs / effectiveCycleMs);
+      const idealWave = needed / intervalsRemaining;
+      // Add subtle natural human-like variance (+/- 20%) while staying proportional to remaining need
+      const jitter = 0.82 + Math.random() * 0.36;
+      const paced = Math.max(1, Math.round(idealWave * jitter));
+      countToAdd = Math.min(needed, Math.max(1, Math.min(maxProgressiveBatch, paced)));
     }
 
     // Pick system players from the room pool who haven't joined this game yet (uses 60s in-memory cache)
@@ -958,7 +986,11 @@ export class SystemPlayerService {
 
     if (!poolBots || poolBots.length === 0) return;
 
-    const availableBots = poolBots.filter(b => !existingSystemPlayerIds.has(b.id));
+    const availableBots = poolBots.filter((b) => {
+      if (existingSystemPlayerIds.has(b.id)) return false;
+      const tid = String((b as any).telegram_id || this.getBotTelegramId(b.id, room.id));
+      return !existingBotTelegramIds.has(tid);
+    });
     if (availableBots.length === 0) return;
 
     // Shuffle and pick up to countToAdd distinct bots
@@ -1010,11 +1042,17 @@ export class SystemPlayerService {
     const allBotRows: any[] = [];
     let totalDeductedForBatch = 0;
 
-    for (const bot of chosenBots) {
+    for (let bIdx = 0; bIdx < chosenBots.length; bIdx++) {
+      const bot = chosenBots[bIdx];
       if (availableSeats.length === 0) break;
 
-      const cartelaCount = isWaiterMode ? 1 : this.decideCartelaCount(false);
-      const neededSeats = Math.min(cartelaCount, availableSeats.length);
+      // Protect unique-bot seat capacity so multi-cartelas NEVER starve remaining target bots of a seat
+      const botsRemainingOverall = Math.max(0, targetBots - currentBotCount - bIdx - 1);
+      const rawCartelaCount = isWaiterMode ? 1 : this.decideCartelaCount(false);
+      const allowMultiCartela = availableSeats.length - 1 >= botsRemainingOverall + 15;
+      const cartelaCount = allowMultiCartela ? rawCartelaCount : 1;
+      const maxAllowedNow = Math.max(1, availableSeats.length - botsRemainingOverall);
+      const neededSeats = Math.min(cartelaCount, allowMultiCartela ? maxAllowedNow : 1, availableSeats.length);
       if (neededSeats <= 0) break;
 
       const totalCost = stakeAmt * neededSeats;
@@ -1037,7 +1075,7 @@ export class SystemPlayerService {
         availableSeats.splice(sIdx, 1);
       }
 
-      const botTelegramId = (bot as any).telegram_id || this.getBotTelegramId(bot.id, room.id);
+      const botTelegramId = String((bot as any).telegram_id || this.getBotTelegramId(bot.id, room.id));
 
       for (const seat of botSeats) {
         allBotRows.push({
@@ -1059,26 +1097,61 @@ export class SystemPlayerService {
 
     if (allBotRows.length === 0) return;
 
-    // Deduct agent balance if applicable
-    if (isWaiterMode && !isOfficialHdaseRoom && agentUserId && totalDeductedForBatch > 0) {
-      await supabase.from('users').update({ main_balance: agentCurrentBalance }).eq('id', agentUserId);
+    // Insert in collision-resilient chunks of 25 so a single concurrent human cartela claim
+    // NEVER aborts an entire batch of joining bots.
+    const insertedRows: any[] = [];
+    const failedWaiterCost = { count: 0 };
+    const chunkSize = 50;
+    for (let i = 0; i < allBotRows.length; i += chunkSize) {
+      const chunk = allBotRows.slice(i, i + chunkSize);
+      const { error: chunkErr } = await supabase.from('bingo_players').insert(chunk);
+      if (!chunkErr) {
+        insertedRows.push(...chunk);
+        continue;
+      }
+      // Fallback row-by-row for failed chunk, re-picking an unused seat once if 23505 collision occurred
+      for (const row of chunk) {
+        const { error: singleErr } = await supabase.from('bingo_players').insert(row);
+        if (!singleErr) {
+          insertedRows.push(row);
+          continue;
+        }
+        if (singleErr.code === '23505' && availableSeats.length > 0) {
+          const retryIdx = Math.floor(Math.random() * availableSeats.length);
+          const fallbackSeat = availableSeats.splice(retryIdx, 1)[0];
+          const retryRow = {
+            ...row,
+            cartela_number: fallbackSeat,
+            card_matrix: getFixedCartelaMatrix(fallbackSeat),
+          };
+          const { error: retryErr } = await supabase.from('bingo_players').insert(retryRow);
+          if (!retryErr) {
+            insertedRows.push(retryRow);
+            continue;
+          }
+        }
+        if (isWaiterMode && !isOfficialHdaseRoom) {
+          failedWaiterCost.count += stakeAmt;
+        }
+      }
     }
 
-    const { error: insErr } = await supabase.from('bingo_players').insert(allBotRows);
-    if (insErr) {
-      console.error('Failed to insert bot cartelas:', insErr);
+    if (insertedRows.length === 0) {
+      console.error('Failed to insert any bot cartelas for game', game.id);
       return;
+    }
+
+    // Deduct agent balance ONLY for rows that actually inserted
+    const netWaiterDeduction = Math.max(0, totalDeductedForBatch - failedWaiterCost.count);
+    if (isWaiterMode && !isOfficialHdaseRoom && agentUserId && netWaiterDeduction > 0) {
+      const finalBalance = Math.max(0, agentCurrentBalance + failedWaiterCost.count);
+      await supabase.from('users').update({ main_balance: finalBalance }).eq('id', agentUserId);
     }
 
     gameLastBotJoinTime.set(game.id, now);
 
-    // Recalculate game pot and player counts
-    const { data: updatedPlayers } = await supabase
-      .from('bingo_players')
-      .select('telegram_id, is_system, is_waiter, cartela_number')
-      .eq('game_id', game.id);
-
-    const allP = updatedPlayers || [];
+    // Compute updated game pot and player counts directly from existing + inserted rows (saves 1 DB roundtrip)
+    const allP = [...players, ...insertedRows];
     const totalCartelas = allP.length;
 
     const realPlayers = allP.filter(p => !p.is_system);
