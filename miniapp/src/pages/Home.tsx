@@ -30,7 +30,7 @@ const ROOM_GRADIENTS = [
 ];
 
 export default function Home() {
-  const { user, language, rooms, selectedRoomId: storeSelectedRoomId, selectRoom, activeBonusDrop, fetchActiveBonusDrop, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
+  const { user, language, rooms, activeBonusDrop, fetchActiveBonusDrop, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -178,62 +178,15 @@ export default function Home() {
   };
 
   const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
+  const serverClockOffsetRef = useRef<number>(0);
+  const isPoolsPollInFlightRef = useRef<boolean>(false);
 
-  // Read URL param ?room=... if present
-  const urlRoomId = useMemo(() => {
-    if (typeof window === 'undefined') return null;
-    const sp = new URLSearchParams(window.location.search);
-    return sp.get('room') || sp.get('roomId');
-  }, [location.search]);
-
-  // Read explicitly chosen room from store / localStorage
-  const selectedRoomId = storeSelectedRoomId || (typeof window !== 'undefined' ? localStorage.getItem('hdase_selected_room_id') : null);
-  // Read session room if user entered via a direct invite link this session
-  const sessionRoomId = typeof window !== 'undefined' ? sessionStorage.getItem('hdase_session_room') : null;
-  const userDbRoomId = (user as any)?.room_id || null;
-
+  // Single Official HDASE BINGO mode
   const activeRoom = useMemo(() => {
-    // 1. URL parameter explicitly passed in route
-    if (urlRoomId) {
-      const found = rooms.find(r => r.id === urlRoomId);
-      if (found) return found;
-    }
-    // 2. Explicitly selected room from Profile -> Room Selection or store
-    if (selectedRoomId) {
-      const found = rooms.find(r => r.id === selectedRoomId);
-      if (found) return found;
-    }
-    // 3. Session room from invite link entered during this visit
-    if (sessionRoomId) {
-      const found = rooms.find(r => r.id === sessionRoomId);
-      if (found) return found;
-    }
-    // 4. User's stored room on backend
-    if (userDbRoomId) {
-      const found = rooms.find(r => r.id === userDbRoomId);
-      if (found) return found;
-    }
-    // 5. Default: Official HDASE BINGO room
-    const official = rooms.find(r => r.id === HDASE_OFFICIAL_ROOM_ID || r.room_name?.trim().toUpperCase() === 'HDASE BINGO');
-    if (official) return official;
+    return rooms.find(r => r.id === HDASE_OFFICIAL_ROOM_ID || r.room_name?.trim().toUpperCase() === 'HDASE BINGO') || rooms[0] || null;
+  }, [rooms]);
 
-    const pinned = rooms.find(r => r.is_pinned);
-    if (pinned) return pinned;
-
-    return rooms[0] || null;
-  }, [rooms, urlRoomId, selectedRoomId, sessionRoomId, userDbRoomId]);
-
-  const activeRoomId = activeRoom?.id || HDASE_OFFICIAL_ROOM_ID;
-  const isOfficialHdase = !activeRoom || activeRoom.id === HDASE_OFFICIAL_ROOM_ID || activeRoom.room_name?.trim().toUpperCase().includes('HDASE');
-
-  const handleSwitchToOfficialHdase = async () => {
-    if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('medium');
-    const official = rooms.find(r => r.id === HDASE_OFFICIAL_ROOM_ID || r.room_name?.trim().toUpperCase().includes('HDASE'));
-    await selectRoom(official?.id || HDASE_OFFICIAL_ROOM_ID, true);
-    if (location.search) {
-      navigate('/', { replace: true });
-    }
-  };
+  const activeRoomId = HDASE_OFFICIAL_ROOM_ID;
   const activeStakes = useMemo(() => {
     if (activeRoom && Array.isArray(activeRoom.stakes) && activeRoom.stakes.length === 4) {
       return activeRoom.stakes.map(Number);
@@ -245,10 +198,15 @@ export default function Home() {
   useEffect(() => {
     let isMounted = true;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let rtDebounce: ReturnType<typeof setTimeout> | null = null;
 
     const fetchPools = async () => {
       if (document.visibilityState === 'hidden') return;
+      if (isPoolsPollInFlightRef.current) return;
+      isPoolsPollInFlightRef.current = true;
       let loadedPools: any[] | null = null;
+      const ctrl = new AbortController();
+      const timeoutId = setTimeout(() => ctrl.abort(), 6000);
       try {
         const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
         const token = typeof window !== 'undefined' ? localStorage.getItem('hdase_pwa_token') : null;
@@ -257,22 +215,28 @@ export default function Home() {
         if (token) hdrs['Authorization'] = `Bearer ${token}`;
 
         const url = `${API_URL}/bingo/pools?room=${activeRoomId}&_t=${Date.now()}`;
-        const r = await fetch(url, { headers: hdrs });
+        const r = await fetch(url, { headers: hdrs, signal: ctrl.signal });
         if (r.ok) {
           const d = await r.json();
+          if (d.server_time) {
+            const st = new Date(d.server_time).getTime();
+            if (Number.isFinite(st)) serverClockOffsetRef.current = st - Date.now();
+          }
           if (Array.isArray(d.pools)) loadedPools = d.pools;
         }
-      } catch {}
+      } catch {} finally {
+        clearTimeout(timeoutId);
+        isPoolsPollInFlightRef.current = false;
+      }
 
       if (!loadedPools) {
-        let q = supabase
+        const { data: dbGames } = await supabase
           .from('bingo_games')
           .select('id, stake, prize_pool, total_players, start_at, status, room_id')
           .in('status', ['waiting', 'calling'])
           .eq('room_id', activeRoomId)
           .order('created_at', { ascending: false });
 
-        const { data: dbGames } = await q;
         if (dbGames && dbGames.length > 0) {
           loadedPools = dbGames.map(g => ({
             stake: g.stake,
@@ -295,7 +259,6 @@ export default function Home() {
           if (!p[s]) {
             p[s] = { pool, start_at: g.start_at, status, players };
           } else {
-            // Priority: calling over waiting; higher player count over 0 players
             if (p[s].status !== 'calling' && status === 'calling') {
               p[s] = { pool, start_at: g.start_at, status, players };
             } else if (p[s].status === status && players > p[s].players) {
@@ -310,8 +273,7 @@ export default function Home() {
     fetchPoolsRef.current = fetchPools;
     fetchPools();
 
-    // Fast polling fallback: every 1.2s to guarantee instant sync of derash, players, and countdown
-    pollTimer = setInterval(fetchPools, 1200);
+    pollTimer = setInterval(fetchPools, 1400);
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -320,18 +282,25 @@ export default function Home() {
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
 
+    // Filtered ONLY to Official HDASE BINGO game state changes (zero 800-row bingo_players flood)
     const ch = supabase.channel(`home_pools_${activeRoomId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'bingo_games' }, () => {
-        if (isMounted) fetchPools();
-      })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'bingo_players' }, () => {
-        if (isMounted) fetchPools();
-      })
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'bingo_games', filter: `room_id=eq.${activeRoomId}` },
+        () => {
+          if (!isMounted || rtDebounce) return;
+          rtDebounce = setTimeout(() => {
+            rtDebounce = null;
+            if (isMounted) fetchPools();
+          }, 450);
+        }
+      )
       .subscribe();
 
     return () => {
       isMounted = false;
       if (pollTimer) clearInterval(pollTimer);
+      if (rtDebounce) clearTimeout(rtDebounce);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       supabase.removeChannel(ch);
     };
@@ -340,18 +309,18 @@ export default function Home() {
   useEffect(() => {
     const update = () => {
       if (document.visibilityState === 'hidden') return;
+      const serverNow = Date.now() + serverClockOffsetRef.current;
       let shouldRefresh = false;
       setHomeTimeLeft(prev => {
         const next: Record<number, number> = {};
         for (const [stake, g] of Object.entries(homeGames)) {
           const pCount = Number(g.players || 0);
           if (g.status === 'waiting' && g.start_at && pCount >= 2) {
-            const diff = Math.ceil((new Date(g.start_at).getTime() - Date.now()) / 1000);
+            const diff = Math.ceil((new Date(g.start_at).getTime() - serverNow) / 1000);
             if (diff > 0 && diff <= 120) {
               next[Number(stake)] = diff;
             } else {
               next[Number(stake)] = 0;
-              // Transition from counting down to 0: immediately refresh to flip to calling!
               if (prev[Number(stake)] && prev[Number(stake)] > 0) {
                 shouldRefresh = true;
               }
@@ -748,33 +717,6 @@ export default function Home() {
           </button>
         )}
 
-        {!isOfficialHdase && (
-          <button
-            type="button"
-            onClick={handleSwitchToOfficialHdase}
-            className="w-full flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-gradient-to-r from-orange-500 via-amber-500 to-orange-500 text-white shadow-[0_4px_14px_rgba(249,115,22,0.35)] border border-amber-300/60 active:scale-[0.98] transition-all cursor-pointer"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-6 h-6 rounded-xl bg-white/20 flex items-center justify-center shrink-0">
-                <Flame size={14} className="text-white fill-white/80 animate-pulse" />
-              </span>
-              <div className="text-left min-w-0">
-                <p className="text-[11px] font-black leading-tight truncate">
-                  {language === 'am' ? 'ወደ ኦፊሴላዊው HDASE BINGO ይግቡ' : 'Tap to HDASE Official Room'}
-                </p>
-                <p className="text-[9.5px] font-bold text-amber-100 leading-tight truncate">
-                  {language === 'am'
-                    ? `አሁን ያሉበት: ${activeRoom?.room_name || 'Room'} • ለመቀየር ይጫኑ`
-                    : `In ${activeRoom?.room_name || 'Room'} • Switch in 1 tap`}
-                </p>
-              </div>
-            </div>
-            <span className="px-2.5 py-1 rounded-xl bg-white text-orange-600 text-[10px] font-black uppercase tracking-wide shrink-0 shadow-xs">
-              {language === 'am' ? 'HDASE ክፈት →' : 'Tap to HDASE →'}
-            </span>
-          </button>
-        )}
-
         <Link
           to={`/bingo/live?room=${activeRoomId}`}
           onClick={() => {
@@ -821,19 +763,11 @@ export default function Home() {
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
               LIVE BINGO
             </span>
-            {/* Split color title: HDASE dark, BINGO orange or Active Room Name */}
-            {isOfficialHdase ? (
-              <div className="mb-4 flex items-baseline gap-2">
-                <span className="text-slate-900 dark:text-white font-black text-4xl tracking-wide leading-none drop-shadow-xs dark:drop-shadow-[0_2px_12px_rgba(255,255,255,0.2)]">HDASE</span>
-                <span className="text-orange-500 font-black text-4xl tracking-wide leading-none drop-shadow-xs dark:drop-shadow-[0_2px_14px_rgba(249,115,22,0.5)]">BINGO</span>
-              </div>
-            ) : (
-              <div className="mb-4 flex flex-col items-center">
-                <div className="text-slate-900 dark:text-white font-black text-3xl sm:text-4xl tracking-wide leading-tight drop-shadow-xs uppercase">
-                  {activeRoom?.room_name || 'BINGO ROOM'}
-                </div>
-              </div>
-            )}
+            {/* Split color title: HDASE dark, BINGO orange */}
+            <div className="mb-4 flex items-baseline gap-2">
+              <span className="text-slate-900 dark:text-white font-black text-4xl tracking-wide leading-none drop-shadow-xs dark:drop-shadow-[0_2px_12px_rgba(255,255,255,0.2)]">HDASE</span>
+              <span className="text-orange-500 font-black text-4xl tracking-wide leading-none drop-shadow-xs dark:drop-shadow-[0_2px_14px_rgba(249,115,22,0.5)]">BINGO</span>
+            </div>
             <div className="bg-gradient-to-r from-orange-500 via-amber-500 to-orange-500 hover:from-orange-600 hover:to-amber-600 text-white px-9 py-2.5 rounded-full font-black text-sm shadow-[0_4px_18px_rgba(249,115,22,0.45)] border border-amber-300/30 active:scale-95 transition-all">
               PLAY NOW →
             </div>

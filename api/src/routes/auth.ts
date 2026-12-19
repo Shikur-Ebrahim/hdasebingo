@@ -102,23 +102,8 @@ router.post('/register', async (req, res) => {
       }
     }
 
-    // Determine effective room_id:
-    // If invited by friend/promoter, inherit that friend's room!
-    // Else use selected room_id, or fall back to default HDASE BINGO room!
-    let effectiveRoomId = inviterRoomId || room_id || null;
-    if (!effectiveRoomId) {
-      try {
-        const { data: defRoom } = await supabase
-          .from('rooms')
-          .select('id')
-          .or('id.eq.d7c9114a-e112-426f-8f9b-13c00050279c,room_name.ilike.%hdase%')
-          .limit(1)
-          .maybeSingle();
-        effectiveRoomId = defRoom?.id || 'd7c9114a-e112-426f-8f9b-13c00050279c';
-      } catch {
-        effectiveRoomId = 'd7c9114a-e112-426f-8f9b-13c00050279c';
-      }
-    }
+    // Official HDASE BINGO single-room mode: always bind new/unassigned users cleanly to HDASE BINGO
+    const effectiveRoomId = 'd7c9114a-e112-426f-8f9b-13c00050279c';
 
     // 5. Check if user already exists
     const { data: existingUser } = await supabase
@@ -141,12 +126,8 @@ router.post('/register', async (req, res) => {
       const updateData: any = {
         password_hash: hashPassword(safePassword),
         first_name: safeName || existingUser.first_name,
+        room_id: effectiveRoomId,
       };
-      if (effectiveRoomId && effectiveRoomId !== 'd7c9114a-e112-426f-8f9b-13c00050279c') {
-        updateData.room_id = effectiveRoomId;
-      } else if (!existingUser.room_id) {
-        updateData.room_id = effectiveRoomId;
-      }
       if (!existingUser.inviter_id && resolvedInviterUuid) updateData.inviter_id = resolvedInviterUuid;
 
       const { data: updated, error: updateErr } = await supabase
@@ -505,19 +486,7 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
     }
   }
 
-  const effectiveInvitedRoomId = explicitRoomId || inviterRoomId || null;
-
-  // Fallback default room ID if user has no room
-  let defaultRoomId = 'd7c9114a-e112-426f-8f9b-13c00050279c';
-  try {
-    const { data: defRoom } = await supabase
-      .from('rooms')
-      .select('id')
-      .or('id.eq.d7c9114a-e112-426f-8f9b-13c00050279c,room_name.ilike.%hdase%')
-      .limit(1)
-      .maybeSingle();
-    if (defRoom?.id) defaultRoomId = defRoom.id;
-  } catch {}
+  const defaultRoomId = 'd7c9114a-e112-426f-8f9b-13c00050279c';
   
   // Check if user already exists
   const { data: existing } = await supabase.from('users').select('*').eq('telegram_id', user.id.toString()).maybeSingle();
@@ -527,16 +496,11 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
   }
 
   if (existing) {
-    const updatePayload: any = { username: user.username || user.first_name, first_name: user.first_name };
-    const isOfficialHdase = effectiveInvitedRoomId === defaultRoomId || effectiveInvitedRoomId === 'd7c9114a-e112-426f-8f9b-13c00050279c';
-    const preserveManualRoom = Boolean(req.body?.preserve_manual_room);
-    if (!preserveManualRoom && effectiveInvitedRoomId && !isOfficialHdase) {
-      // User explicitly joined or scanned a SPECIFIC agent room (different from default)
-      updatePayload.room_id = effectiveInvitedRoomId;
-    } else if (!existing.room_id) {
-      // Only set default room if user has NO room assigned at all (first-time user without room)
-      updatePayload.room_id = effectiveInvitedRoomId || defaultRoomId;
-    }
+    const updatePayload: any = {
+      username: user.username || user.first_name,
+      first_name: user.first_name,
+      room_id: defaultRoomId,
+    };
     // Only set inviter_id if not already set (first-time promoter attribution)
     if (!existing.inviter_id && resolvedInviterUuid) {
       updatePayload.inviter_id = resolvedInviterUuid;
@@ -572,7 +536,7 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
       first_name: user.first_name,
       main_balance: 0,
       bonus_balance: welcomeBonus,
-      room_id: effectiveInvitedRoomId || defaultRoomId,
+      room_id: defaultRoomId,
     };
     if (resolvedInviterUuid) {
       insertPayload.inviter_id = resolvedInviterUuid; // Store promoter UUID!

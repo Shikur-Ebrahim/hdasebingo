@@ -26,8 +26,7 @@ export function PWAAuthModal() {
   const [loginIdentifier, setLoginIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [selectedRoomId, setSelectedRoomId] = useState('');
-  const [publicRooms, setPublicRooms] = useState<Room[]>([]);
+  const [selectedRoomId] = useState('d7c9114a-e112-426f-8f9b-13c00050279c');
   const [videoData, setVideoData] = useState<VideoInfo | null>(null);
 
   // Custom mobile-first room picker state
@@ -43,36 +42,7 @@ export function PWAAuthModal() {
   // Check if inside Telegram WebApp with native initData
   const isInsideTelegram = typeof WebApp !== 'undefined' && Boolean(WebApp.initData && WebApp.initData.trim() !== '');
 
-  // 1. Fetch public rooms for room dropdown
-  useEffect(() => {
-    let isMounted = true;
-    fetch(`${API_URL}/player/rooms`)
-      .then(res => res.json())
-      .then(data => {
-        if (!isMounted) return;
-        if (Array.isArray(data?.rooms)) {
-          // Strictly public rooms only (not private)
-          const available = data.rooms.filter((r: any) => !r.is_private);
-          // Sort: pinned first, then newest
-          available.sort((a: any, b: any) => {
-            if (Boolean(b.is_pinned) !== Boolean(a.is_pinned)) return b.is_pinned ? 1 : -1;
-            return 0;
-          });
-          setPublicRooms(available);
-
-          // Pre-select invited room if present
-          const invitedRoom = typeof window !== 'undefined' ? localStorage.getItem('hdase_invited_room_id') : null;
-          if (invitedRoom && available.some((r: any) => r.id === invitedRoom)) {
-            setSelectedRoomId(invitedRoom);
-          } else if (available.length > 0 && !selectedRoomId) {
-            setSelectedRoomId(available[0].id);
-          }
-        }
-      })
-      .catch(() => {});
-
-    return () => { isMounted = false; };
-  }, []);
+  // Official HDASE BINGO single-room mode (multi-room lookup removed)
 
   // 2. Fetch Welcome Video for the top of the modal (NOT how_to_use)
   useEffect(() => {
@@ -222,14 +192,6 @@ export function PWAAuthModal() {
       setLoading(false);
     }
   };
-
-  // Find currently selected room
-  const selectedRoom = publicRooms.find(r => r.id === selectedRoomId);
-
-  // Filter rooms for custom room picker
-  const filteredRooms = publicRooms.filter(r => 
-    r.room_name.toLowerCase().includes(roomSearch.toLowerCase())
-  );
 
   // Do NOT render if:
   // 1. Inside native Telegram Mini App (auto-authenticated by Telegram)

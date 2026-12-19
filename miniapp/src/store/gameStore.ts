@@ -197,192 +197,87 @@ export const useGameStore = create<GameStore>()(
         return { isDarkMode: newMode };
       }),
 
-      selectRoom: async (roomId: string, persistManual = true) => {
-        if (!roomId) return;
-        try {
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('hdase_selected_room_id', roomId);
-            localStorage.setItem('hdase_invited_room_id', roomId);
-            sessionStorage.setItem('hdase_session_room', roomId);
-            if (persistManual) {
-              localStorage.setItem('hdase_manual_room_choice', '1');
-              const currentSp = (typeof WebApp !== 'undefined' && (WebApp.initDataUnsafe as any)?.start_param)
-                ? String((WebApp.initDataUnsafe as any).start_param)
-                : '';
-              const params = new URLSearchParams(window.location.search);
-              const urlSp = params.get('room') || params.get('startapp') || params.get('ref') || '';
-              localStorage.setItem('hdase_last_start_param', currentSp || urlSp);
-            }
-          }
-        } catch {}
-
+      selectRoom: async (_roomId: string, _persistManual = true) => {
+        const officialId = 'd7c9114a-e112-426f-8f9b-13c00050279c';
         set((state) => ({
-          selectedRoomId: roomId,
-          user: state.user ? { ...state.user, room_id: roomId } : state.user,
+          selectedRoomId: officialId,
+          user: state.user ? { ...state.user, room_id: officialId } : state.user,
         }));
-
-        try {
-          const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-          const pwaToken = typeof window !== 'undefined'
-            ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
-            : null;
-          if (initData || pwaToken) {
-            const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-            if (initData) headers['x-telegram-init-data'] = initData;
-            if (pwaToken) {
-              headers['x-pwa-token'] = pwaToken;
-              headers['x-pwa-auth'] = pwaToken;
-              headers['Authorization'] = `Bearer ${pwaToken}`;
-            }
-            await fetch(`${API_URL}/player/room/select`, {
-              method: 'POST',
-              headers,
-              body: JSON.stringify({ room_id: roomId }),
-            });
-          }
-        } catch {}
-
-        get().fetchRooms();
       },
 
       fetchRooms: async () => {
         try {
+          const officialId = 'd7c9114a-e112-426f-8f9b-13c00050279c';
           let loadedRooms: Room[] | null = null;
-          // 1. Try backend API first
           try {
-            let initData = '';
-            if (typeof WebApp !== 'undefined' && WebApp.initData) {
-              initData = WebApp.initData;
-            }
-            const pwaToken = typeof window !== 'undefined'
-              ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
-              : null;
-            const userSelectedRoom = get().selectedRoomId || (typeof window !== 'undefined' ? localStorage.getItem('hdase_selected_room_id') : null);
-            const userDbRoom = (get().user as any)?.room_id;
-            const storedRoom = typeof window !== 'undefined' && window.localStorage ? localStorage.getItem('hdase_invited_room_id') : null;
-            let userInvitedRoomId = userSelectedRoom || '';
-            if (!userInvitedRoomId) {
-              if (userDbRoom && userDbRoom !== 'd7c9114a-e112-426f-8f9b-13c00050279c') {
-                userInvitedRoomId = userDbRoom;
-              } else if (storedRoom && storedRoom !== 'd7c9114a-e112-426f-8f9b-13c00050279c') {
-                userInvitedRoomId = storedRoom;
-              } else {
-                userInvitedRoomId = userDbRoom || storedRoom || '';
-              }
-            }
-            const queryParam = userInvitedRoomId ? `?invited_room_id=${encodeURIComponent(userInvitedRoomId)}` : '';
-            const roomHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-            if (initData) roomHeaders['x-telegram-init-data'] = initData;
-            if (pwaToken) {
-              roomHeaders['x-pwa-token'] = pwaToken;
-              roomHeaders['x-pwa-auth'] = pwaToken;
-            }
-            const res = await fetch(`${API_URL}/player/rooms${queryParam}`, {
-              headers: roomHeaders,
-            });
+            const ctrl = new AbortController();
+            const t = setTimeout(() => ctrl.abort(), 5000);
+            const res = await fetch(`${API_URL}/player/rooms`, { signal: ctrl.signal });
+            clearTimeout(t);
             if (res.ok) {
               const data = await res.json();
               if (Array.isArray(data.rooms) && data.rooms.length > 0) {
-                loadedRooms = data.rooms.filter((r: any) => !String(r.id).startsWith('preset-'));
+                loadedRooms = data.rooms;
               }
             }
-          } catch {
-            // fallback to direct Supabase query
-          }
+          } catch {}
 
-          // 2. If API didn't return rooms or errored, fetch directly from Supabase (100% resilient fallback)
           if (!loadedRooms || loadedRooms.length === 0) {
-            const { data: dbRooms, error } = await supabase
+            const { data: officialRow } = await supabase
               .from('rooms')
-              .select('*')
-              .eq('status', 'active');
+              .select('id, room_name, room_number, agent_id, stakes, total_games, status, is_pinned, is_private, commission_rate, created_at')
+              .eq('id', officialId)
+              .maybeSingle();
 
-            if (!error && Array.isArray(dbRooms) && dbRooms.length > 0) {
-              const { data: activeGames } = await supabase
-                .from('bingo_games')
-                .select('room_id, total_players')
-                .in('status', ['waiting', 'calling']);
-
-              const roomPlayersMap: Record<string, number> = {};
-              (activeGames || []).forEach((g: any) => {
-                if (g.room_id) {
-                  roomPlayersMap[g.room_id] = (roomPlayersMap[g.room_id] || 0) + Number(g.total_players || 0);
-                }
-              });
-
-              loadedRooms = dbRooms.map((r: any) => ({
-                id: r.id,
-                room_name: r.room_name,
-                room_number: r.room_number !== undefined && r.room_number !== null ? Number(r.room_number) : undefined,
-                agent_id: r.agent_id,
-                agent_name: r.agent_name,
-                total_games: Number(r.total_games || 0),
-                total_players: roomPlayersMap[r.id] || 0,
-                status: r.status,
-                is_pinned: Boolean(r.is_pinned),
-                is_private: Boolean(r.is_private),
-                commission_rate: r.commission_rate ?? 8,
-                created_at: r.created_at,
-              }));
-
-              // Pinned rooms ALWAYS come first, then room_number ascending
-              loadedRooms.sort((a, b) => {
-                if (Boolean(b.is_pinned) !== Boolean(a.is_pinned)) {
-                  return b.is_pinned ? 1 : -1;
-                }
-                if (a.room_number !== undefined && b.room_number !== undefined && a.room_number !== b.room_number) {
-                  return Number(a.room_number) - Number(b.room_number);
-                }
-                return new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime();
-              });
+            if (officialRow) {
+              loadedRooms = [{
+                id: officialRow.id,
+                room_name: officialRow.room_name || 'HDASE BINGO',
+                room_number: officialRow.room_number !== undefined && officialRow.room_number !== null ? Number(officialRow.room_number) : undefined,
+                agent_id: officialRow.agent_id,
+                total_games: Number(officialRow.total_games || 0),
+                total_players: 0,
+                status: officialRow.status || 'active',
+                is_pinned: true,
+                is_private: false,
+                commission_rate: officialRow.commission_rate ?? 20,
+                stakes: Array.isArray(officialRow.stakes) && officialRow.stakes.length === 4 ? officialRow.stakes.map(Number) : [5, 10, 20, 35],
+                created_at: officialRow.created_at,
+              }];
             }
           }
 
           if (loadedRooms && loadedRooms.length > 0) {
-            const userDbRoom = (get().user as any)?.room_id;
-            const storedRoom = typeof window !== 'undefined' ? localStorage.getItem('hdase_invited_room_id') : null;
-            const invitedRoomId = (userDbRoom && userDbRoom !== 'd7c9114a-e112-426f-8f9b-13c00050279c')
-              ? userDbRoom
-              : (storedRoom || userDbRoom || null);
-            loadedRooms.sort((a, b) => {
-              // 1. PINNED rooms ALWAYS have top priority
-              if (Boolean(b.is_pinned) !== Boolean(a.is_pinned)) {
-                return b.is_pinned ? 1 : -1;
-              }
-              // 2. User's invited/assigned room next
-              const aInv = Boolean(invitedRoomId && a.id === invitedRoomId);
-              const bInv = Boolean(invitedRoomId && b.id === invitedRoomId);
-              if (aInv !== bInv) return aInv ? -1 : 1;
-
-              return new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime();
-            });
-            set({ rooms: loadedRooms });
+            set({ rooms: loadedRooms, selectedRoomId: officialId });
           }
         } catch (err) {
-          console.error('Error fetching rooms:', err);
+          console.error('Error fetching official room:', err);
         }
       },
 
       subscribeToRooms: () => {
+        // Lightweight subscription ONLY to the Official HDASE BINGO room settings row (no bingo_games flood!)
+        const officialId = 'd7c9114a-e112-426f-8f9b-13c00050279c';
+        let debounceTimer: ReturnType<typeof setTimeout> | null = null;
         const channel = supabase
-          .channel(`public-rooms-sync-${Date.now()}`)
+          .channel(`official-room-sync-${Date.now()}`)
           .on(
             'postgres_changes',
-            { event: '*', schema: 'public', table: 'rooms' },
+            { event: 'UPDATE', schema: 'public', table: 'rooms', filter: `id=eq.${officialId}` },
             () => {
-              get().fetchRooms();
-            }
-          )
-          .on(
-            'postgres_changes',
-            { event: '*', schema: 'public', table: 'bingo_games' },
-            () => {
-              get().fetchRooms();
+              if (debounceTimer) return;
+              debounceTimer = setTimeout(() => {
+                debounceTimer = null;
+                get().fetchRooms();
+              }, 800);
             }
           )
           .subscribe();
 
-        return () => { supabase.removeChannel(channel); };
+        return () => {
+          if (debounceTimer) clearTimeout(debounceTimer);
+          supabase.removeChannel(channel);
+        };
       },
 
       fetchUser: async () => {

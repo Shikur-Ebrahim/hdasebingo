@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { AuthRequest, validateTelegramAuth, optionalTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
-import { generateBingoCard, getFixedCartelaMatrix, checkBingo, engine } from '../services/BingoEngine';
+import { generateBingoCard, getFixedCartelaMatrix, checkBingo, engine, HDASE_OFFICIAL_ROOM_ID } from '../services/BingoEngine';
 import { systemPlayerService } from '../services/systemPlayerService';
 import { getSettings } from './adminSettings';
 import { fetchAllPaginatedRows } from '../services/financialAuditService';
@@ -37,33 +37,28 @@ async function runWithUserLock<T>(userId: string, task: () => Promise<T>): Promi
   }
 }
 
-// ── GET /api/bingo/pools ── server-side unique player count (public, bypasses RLS) ──
-router.get('/pools', async (req, res) => {
-  const roomId = (req.query.room || req.query.roomId) as string | undefined;
-  const cacheKey = roomId || '__all__';
+// ── GET /api/bingo/pools ── server-side unique player count (Official HDASE BINGO only) ──
+router.get('/pools', async (_req, res) => {
+  const roomId = HDASE_OFFICIAL_ROOM_ID;
+  const cacheKey = roomId;
   const now = Date.now();
 
-  // Return cached result if under 400ms old to handle high-frequency polling with ultra-low latency
-  if (poolsCache[cacheKey] && (now - poolsCache[cacheKey].time) < 400) {
-    res.json({ pools: poolsCache[cacheKey].pools });
+  // Return cached result if under 700ms old to protect DB & give weak connections instant responses
+  if (poolsCache[cacheKey] && (now - poolsCache[cacheKey].time) < 700) {
+    res.json({ pools: poolsCache[cacheKey].pools, server_time: new Date().toISOString() });
     return;
   }
 
-  let query = supabase
+  const { data: games } = await supabase
     .from('bingo_games')
     .select('id, stake, prize_pool, total_players, start_at, status, room_id, created_at')
+    .eq('room_id', roomId)
     .in('status', ['waiting', 'calling'])
     .order('created_at', { ascending: false });
 
-  if (roomId) {
-    query = query.eq('room_id', roomId);
-  }
-
-  const { data: games } = await query;
-
   if (!games || games.length === 0) {
     poolsCache[cacheKey] = { time: now, pools: [] };
-    res.json({ pools: [] });
+    res.json({ pools: [], server_time: new Date().toISOString() });
     return;
   }
 
@@ -134,20 +129,17 @@ router.get('/pools', async (req, res) => {
 router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
   const telegramId = req.telegramUser?.id ? req.telegramUser.id.toString() : null;
   const stake = Number(req.query.stake) || 5;
-  const roomId = (req.query.room || req.query.roomId) as string | undefined;
+  const roomId = HDASE_OFFICIAL_ROOM_ID;
   const watchingGameId = (req.query.watching_game_id as string | undefined)?.trim();
+  const includeMatrices = req.query.include_matrices === '1';
 
-  let baseQuery = supabase
+  const baseQuery = supabase
     .from('bingo_games')
     .select('*')
-    .eq('stake', stake);
+    .eq('stake', stake)
+    .eq('room_id', roomId);
 
-  if (roomId) {
-    baseQuery = baseQuery.eq('room_id', roomId);
-  }
-
-  // Find the active waiting or calling game for this room & stake
-  // NOTE: Celebration is triggered by realtime UPDATE on the frontend — no need to serve finished games here.
+  // Find the active waiting or calling game for Official HDASE BINGO & stake
   let { data: activeGame } = await baseQuery
     .in('status', ['waiting', 'calling'])
     .order('created_at', { ascending: false })
@@ -157,52 +149,58 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
 
   // If no active game exists yet, auto-create the next waiting game immediately
   if (!game) {
-    if (roomId) {
-      game = await engine.createGame(roomId, stake);
-    } else {
-      const start_at = new Date(Date.now() + 86400000 * 365).toISOString();
-      const { data: newGame } = await supabase.from('bingo_games').insert({
-        room_id: null,
-        stake,
-        prize_pool: 0,
-        total_players: 0,
-        status: 'waiting',
-        called_numbers: [],
-        start_at,
-      }).select('*').single();
-      game = newGame;
-    }
+    game = await engine.createGame(roomId, stake);
   }
 
-  if (!game) { res.json({ game: null, taken_cartelas: [], my_card: null, my_cartelas: [], max_players: 300, max_cartelas_per_user: 4 }); return; }
+  if (!game) {
+    res.json({
+      game: null,
+      server_time: new Date().toISOString(),
+      taken_cartelas: [],
+      my_card: null,
+      my_cartelas: [],
+      max_players: 300,
+      max_cartelas_per_user: 4,
+    });
+    return;
+  }
+
+  const selectCols = includeMatrices
+    ? 'cartela_number, telegram_id, card_matrix, first_name, is_system, is_waiter'
+    : 'cartela_number, telegram_id';
 
   const rows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
     supabase
       .from('bingo_players')
-      .select('cartela_number, telegram_id, card_matrix, first_name, is_system, is_waiter')
+      .select(selectCols)
       .eq('game_id', game.id)
       .range(fromIdx, toIdx)
   );
 
   const taken_cartelas = (rows || []).map((p: any) => Number(p.cartela_number));
   const unique_players = new Set((rows || []).map((p: any) => p.telegram_id)).size;
-  
+
   const myRows = telegramId ? (rows || []).filter((p: any) => p.telegram_id === telegramId) : [];
-  const my_cartelas = myRows.map((p: any) => ({ cartela_number: p.cartela_number, card_matrix: p.card_matrix }));
+  const my_cartelas = myRows.map((p: any) => ({
+    cartela_number: Number(p.cartela_number),
+    card_matrix: p.card_matrix || getFixedCartelaMatrix(Number(p.cartela_number)),
+  }));
   // Backward compat: my_card = first cartela
   const my_card = my_cartelas.length > 0 ? my_cartelas[0] : null;
 
-  // Build full map of cartela matrices and player details for spectator and celebration rendering
-  const cartela_matrices: Record<number, number[][]> = {};
-  const cartela_players: Record<number, { first_name?: string; is_system?: boolean; is_waiter?: boolean }> = {};
-  for (const r of rows || []) {
-    if (r.cartela_number) {
-      if (r.card_matrix) cartela_matrices[r.cartela_number] = r.card_matrix;
-      cartela_players[r.cartela_number] = {
-        first_name: r.first_name || undefined,
-        is_system: Boolean(r.is_system),
-        is_waiter: Boolean(r.is_waiter),
-      };
+  // Only include heavy 300-card matrix maps when explicitly requested (saves ~45KB/poll on weak connections!)
+  const cartela_matrices: Record<number, number[][]> | undefined = includeMatrices ? {} : undefined;
+  const cartela_players: Record<number, { first_name?: string; is_system?: boolean; is_waiter?: boolean }> | undefined = includeMatrices ? {} : undefined;
+  if (includeMatrices && cartela_matrices && cartela_players) {
+    for (const r of rows || []) {
+      if (r.cartela_number) {
+        cartela_matrices[r.cartela_number] = r.card_matrix || getFixedCartelaMatrix(Number(r.cartela_number));
+        cartela_players[r.cartela_number] = {
+          first_name: r.first_name || undefined,
+          is_system: Boolean(r.is_system),
+          is_waiter: Boolean(r.is_waiter),
+        };
+      }
     }
   }
 
@@ -337,8 +335,8 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
 router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
   const telegramId = req.telegramUser!.id.toString();
   return runWithUserLock(telegramId, async () => {
-    const { cartela_number, room_id, roomId, room } = req.body;
-    const selectedRoomId = room_id || roomId || room;
+    const { cartela_number } = req.body;
+    const selectedRoomId = HDASE_OFFICIAL_ROOM_ID;
     const seat = Number(cartela_number);
     const cfg = await getSettings();
 

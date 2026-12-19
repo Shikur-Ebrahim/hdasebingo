@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { AuthRequest, validateTelegramAuth, verifyPwaToken } from '../middleware/auth';
 import { supabase } from '../services/supabase';
 import { uploadToR2 } from '../services/r2';
-import { engine, DEFAULT_ROOM_STAKES } from '../services/BingoEngine';
+import { engine, DEFAULT_ROOM_STAKES, HDASE_OFFICIAL_ROOM_ID } from '../services/BingoEngine';
 import { getPendingRewardForUser, claimLoyaltyReward } from '../services/loyaltyService';
 import { fetchAllPaginatedRows } from '../services/financialAuditService';
 
@@ -39,46 +39,22 @@ router.get('/balance', validateTelegramAuth, async (req: AuthRequest, res) => {
   }
 });
 
-// GET /player/resolve-invite — resolve inviter telegram_id or UUID to get their room_id
+// GET /player/resolve-invite — resolve inviter telegram_id or UUID (always Official HDASE BINGO)
 router.get('/resolve-invite', async (req, res) => {
   try {
     const rawRef = (req.query.ref as string || '').replace('ref_', '').trim();
     if (!rawRef) {
-      return res.json({ room_id: null, inviter_id: null });
+      return res.json({ room_id: HDASE_OFFICIAL_ROOM_ID, inviter_id: null });
     }
 
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawRef);
     const { data: inviterUser } = await (isUuid
-      ? supabase.from('users').select('id, telegram_id, room_id, first_name, role').eq('id', rawRef).maybeSingle()
-      : supabase.from('users').select('id, telegram_id, room_id, first_name, role').eq('telegram_id', rawRef).maybeSingle()
+      ? supabase.from('users').select('id, telegram_id, first_name').eq('id', rawRef).maybeSingle()
+      : supabase.from('users').select('id, telegram_id, first_name').eq('telegram_id', rawRef).maybeSingle()
     );
 
-    if (inviterUser?.role === 'inviter') {
-      return res.json({
-        room_id: 'd7c9114a-e112-426f-8f9b-13c00050279c',
-        inviter_id: inviterUser.id,
-        inviter_name: inviterUser.first_name,
-      });
-    }
-
-    if (inviterUser?.role !== 'inviter' && inviterUser?.room_id) {
-      return res.json({
-        room_id: inviterUser.room_id,
-        inviter_id: inviterUser.id,
-        inviter_name: inviterUser.first_name,
-      });
-    }
-
-    // Fallback to default HDASE room if inviter has no room_id
-    const { data: defRoom } = await supabase
-      .from('rooms')
-      .select('id, room_name')
-      .ilike('room_name', '%hdase%')
-      .limit(1)
-      .maybeSingle();
-
     res.json({
-      room_id: defRoom?.id || null,
+      room_id: HDASE_OFFICIAL_ROOM_ID,
       inviter_id: inviterUser?.id || null,
       inviter_name: inviterUser?.first_name || null,
     });
@@ -599,135 +575,51 @@ function extractTelegramUser(req: any) {
   return null;
 }
 
-// GET /player/rooms — list active rooms (private rooms only visible to their assigned home room users or admins)
-router.get('/rooms', async (req, res) => {
+let officialRoomCache: { time: number; payload: any[] } | null = null;
+
+// GET /player/rooms — Official HDASE BINGO only (lightweight 3s cache, zero heavy multi-room scans)
+router.get('/rooms', async (_req, res) => {
   try {
-    let requestingUserRoomId: string | null = (req.query.invited_room_id as string) || (req.query.room_id as string) || null;
-    let isElevatedUser = false;
-
-    const tgUser = extractTelegramUser(req);
-    if (tgUser?.id) {
-      const { data: dbUser } = await supabase
-        .from('users')
-        .select('id, telegram_id, role, room_id')
-        .eq('telegram_id', tgUser.id.toString())
-        .maybeSingle();
-
-      if (dbUser) {
-        if (dbUser.room_id) requestingUserRoomId = dbUser.room_id;
-        if (['admin', 'worker'].includes(dbUser.role)) {
-          isElevatedUser = true;
-        }
-      }
+    const now = Date.now();
+    if (officialRoomCache && now - officialRoomCache.time < 3000) {
+      return res.json({ rooms: officialRoomCache.payload });
     }
 
-    const { data: rooms, error } = await supabase
+    const { data: officialRoom, error } = await supabase
       .from('rooms')
-      .select('*')
-      .eq('status', 'active');
+      .select('id, room_name, room_number, stakes, status, total_games, system_players_enabled, system_players_pro_level, commission_rate, is_pinned, is_private, created_at')
+      .eq('id', HDASE_OFFICIAL_ROOM_ID)
+      .maybeSingle();
 
     if (error) throw error;
+    if (!officialRoom) {
+      return res.json({ rooms: [] });
+    }
 
-    // Filter private rooms:
-    // If a room is private, it is ONLY displayed for users who have that room as their home room or invited room!
-    const visibleRooms = (rooms || []).filter((room: any) => {
-      if (!room.is_private) return true; // public room visible to everyone
-      if (isElevatedUser) return true;   // admins can see all rooms
-      if (requestingUserRoomId && String(room.id) === String(requestingUserRoomId)) return true;
-      return false;
-    });
-
-    // Sum active players across all games in each room
     const { data: activeGames } = await supabase
       .from('bingo_games')
-      .select('room_id, total_players')
+      .select('total_players')
+      .eq('room_id', HDASE_OFFICIAL_ROOM_ID)
       .in('status', ['waiting', 'calling']);
 
-    const roomPlayersMap: Record<string, number> = {};
-    (activeGames || []).forEach((g: any) => {
-      if (g.room_id) {
-        roomPlayersMap[g.room_id] = (roomPlayersMap[g.room_id] || 0) + Number(g.total_players || 0);
-      }
-    });
+    const totalPlayers = (activeGames || []).reduce((acc: number, g: any) => acc + Number(g.total_players || 0), 0);
 
-    // ── Compute room commission earned in the last 24 hours ─────────────────
-    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const { data: recentGames } = await supabase
-      .from('bingo_games')
-      .select('room_id, stake, total_players, real_players_count, winner_prize')
-      .eq('status', 'finished')
-      .gte('created_at', since24h);
-
-    // Build a map from room_id → { commissionEarned, gamesCount }
-    const roomCommMap: Record<string, { commission: number; games: number }> = {};
-    // Also fetch rooms' commission_rate for this calculation
-    const roomCommRateMap: Record<string, number> = {};
-    visibleRooms.forEach((r: any) => {
-      roomCommRateMap[r.id] = Number(r.commission_rate ?? 10);
-    });
-
-    (recentGames || []).forEach((g: any) => {
-      if (!g.room_id) return;
-      const realPlayers = Number(g.real_players_count !== undefined && g.real_players_count !== null ? g.real_players_count : g.total_players || 0);
-      if (realPlayers < 3) return; // Commission ONLY when real players >= 3!
-      const stake = Number(g.stake || 0);
-      const pot = realPlayers * stake;
-      const commRate = roomCommRateMap[g.room_id] ?? 10;
-      const roomComm = (pot * commRate) / 100;
-      if (!roomCommMap[g.room_id]) {
-        roomCommMap[g.room_id] = { commission: 0, games: 0 };
-      }
-      roomCommMap[g.room_id].commission += roomComm;
-      roomCommMap[g.room_id].games += 1;
-    });
-
-    const enrichedRooms = visibleRooms.map((room: any) => ({
-      ...room,
-      stakes: (Array.isArray(room.stakes) && room.stakes.length === 4)
-        ? room.stakes.map(Number)
+    const payload = [{
+      ...officialRoom,
+      stakes: (Array.isArray(officialRoom.stakes) && officialRoom.stakes.length === 4)
+        ? officialRoom.stakes.map(Number)
         : DEFAULT_ROOM_STAKES,
-      is_pinned: Boolean(room.is_pinned),
-      is_private: Boolean(room.is_private),
-      system_players_pro_level: Number(room.system_players_pro_level || 0),
-      system_players_enabled: Boolean(room.system_players_enabled),
-      commission_rate: room.commission_rate ?? 7,
-      total_players: roomPlayersMap[room.id] || 0,
-      total_games: Number(room.total_games || 0),
-      commission_24h: Math.round((roomCommMap[room.id]?.commission || 0) * 100) / 100,
-      games_24h: roomCommMap[room.id]?.games || 0,
-    }));
+      is_pinned: true,
+      is_private: false,
+      system_players_pro_level: Number(officialRoom.system_players_pro_level || 1),
+      system_players_enabled: Boolean(officialRoom.system_players_enabled),
+      commission_rate: officialRoom.commission_rate ?? 20,
+      total_players: totalPlayers,
+      total_games: Number(officialRoom.total_games || 0),
+    }];
 
-    // ── Smart Sort Priority (server-side) ───────────────────────────────────
-    // 1. HDASE BINGO (Official platform room) is ALWAYS #1 at the absolute top!
-    // 2. PRO rooms next
-    // 3. Rooms with active players (higher player count first)
-    // 4. Higher 24h commission
-    // 5. Total games
-    const HDASE_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
-    enrichedRooms.sort((a, b) => {
-      const aIsHdase = a.id === HDASE_ROOM_ID || (a.room_name && a.room_name.toUpperCase().includes('HDASE'));
-      const bIsHdase = b.id === HDASE_ROOM_ID || (b.room_name && b.room_name.toUpperCase().includes('HDASE'));
-      if (aIsHdase && !bIsHdase) return -1;
-      if (!aIsHdase && bIsHdase) return 1;
-
-      // PRO rooms next
-      const aPro = Number(a.system_players_pro_level || 0);
-      const bPro = Number(b.system_players_pro_level || 0);
-      if (aPro !== bPro) return bPro - aPro;
-
-      // Higher active players
-      const playerDiff = (b.total_players || 0) - (a.total_players || 0);
-      if (playerDiff !== 0) return playerDiff;
-
-      // Higher 24h commission
-      const commDiff = (b.commission_24h || 0) - (a.commission_24h || 0);
-      if (Math.abs(commDiff) > 0.001) return commDiff;
-
-      // Total games
-      return (b.total_games || 0) - (a.total_games || 0);
-    });
-
-    res.json({ rooms: enrichedRooms });
+    officialRoomCache = { time: now, payload };
+    res.json({ rooms: payload });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -758,22 +650,12 @@ router.post('/rooms/:id/enter', async (_req, res) => {
   res.json({ success: true });
 });
 
-// POST /player/room/select — update player's assigned room
+// POST /player/room/select — always assigns Official HDASE BINGO
 router.post('/room/select', validateTelegramAuth, async (req: AuthRequest, res) => {
   try {
     const telegramId = req.telegramUser!.id.toString();
-    const { room_id } = req.body || {};
-    if (!room_id) {
-      res.status(400).json({ error: 'room_id is required' });
-      return;
-    }
-    const { data: room, error: roomErr } = await supabase.from('rooms').select('id, room_name').eq('id', room_id).maybeSingle();
-    if (roomErr || !room) {
-      res.status(404).json({ error: 'Room not found' });
-      return;
-    }
-    await supabase.from('users').update({ room_id: room.id }).eq('telegram_id', telegramId);
-    res.json({ success: true, room });
+    await supabase.from('users').update({ room_id: HDASE_OFFICIAL_ROOM_ID }).eq('telegram_id', telegramId);
+    res.json({ success: true, room: { id: HDASE_OFFICIAL_ROOM_ID, room_name: 'HDASE BINGO' } });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

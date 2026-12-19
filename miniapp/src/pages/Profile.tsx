@@ -311,15 +311,7 @@ export default function Profile() {
               <ChevronRight size={11} className="text-slate-300" />
             </button>
 
-            {/* Room Selection */}
-            <button onClick={() => { fetchRooms(); setShowRoomModal(true); }} className={row}>
-              <div className={icon('bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400')}><DoorOpen size={12} /></div>
-              <span className="flex-1 font-bold text-slate-700 dark:text-slate-200 text-[10px]">{language === 'am' ? 'ክፍል ምረጥ' : 'Room Selection'}</span>
-              <span className="text-[8.5px] font-black text-amber-700 dark:text-amber-400 bg-amber-100/80 dark:bg-amber-900/40 px-2 py-0.5 rounded-full mr-1 truncate max-w-[100px]">
-                {currentRoomName}
-              </span>
-              <ChevronRight size={11} className="text-slate-300" />
-            </button>
+            {/* Invite Friends */}
 
             <button onClick={() => navigateTo('/invited')} className={row}>
               <div className={icon('bg-emerald-50 text-emerald-500')}><Users size={12} /></div>

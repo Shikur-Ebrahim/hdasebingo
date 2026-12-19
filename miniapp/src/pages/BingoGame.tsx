@@ -167,36 +167,12 @@ export default function BingoGame() {
   const { user, fetchUser: refreshUser, subscribeToBalance, language, rooms, selectedRoomId: storeSelectedRoomId, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
 
   const urlStake = searchParams.get("stake");
-  const urlRoom = searchParams.get("room");
+  // Official HDASE BINGO single-room mode (multi-room switching removed)
   const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
-
-  // Determine user's effective room:
-  const userRoomId = useMemo(() => {
-    // 1. If room is in URL, ALWAYS respect it directly!
-    if (urlRoom) return urlRoom;
-    // 2. Explicit user selection (store / localStorage)
-    const selected = storeSelectedRoomId || (typeof window !== 'undefined' ? localStorage.getItem('hdase_selected_room_id') : null);
-    if (selected) return selected;
-    // 3. Direct invite session room
-    const sessionRoom = typeof window !== 'undefined' ? sessionStorage.getItem('hdase_session_room') : null;
-    if (sessionRoom) return sessionRoom;
-    // 4. User DB room
-    if ((user as any)?.room_id) return (user as any).room_id;
-    // 5. Default: official HDASE room
-    return HDASE_OFFICIAL_ROOM_ID;
-  }, [urlRoom, storeSelectedRoomId, (user as any)?.room_id]);
-
-  const defaultHdaseRoom = rooms.find(r => r.id === HDASE_OFFICIAL_ROOM_ID) || rooms.find(r => r.room_name?.toUpperCase().includes('HDASE')) || rooms.find(r => r.is_pinned) || rooms[0];
-  const effectiveRoomId = userRoomId || defaultHdaseRoom?.id || HDASE_OFFICIAL_ROOM_ID;
-  const [selectedRoomId, setSelectedRoomId] = useState<string | null>(effectiveRoomId);
+  const selectedRoomId = HDASE_OFFICIAL_ROOM_ID;
+  const setSelectedRoomId = (_id: string | null) => {};
   const [selectedStake, setSelectedStake] = useState<number | null>(urlStake ? Number(urlStake) : null);
-  const [roomsRefreshing, setRoomsRefreshing] = useState(false);
-  const [showFilterDropdown, setShowFilterDropdown] = useState(false);
-  const [roomSortFilter, setRoomSortFilter] = useState<'all' | 'most_players' | 'most_games' | 'newest'>('all');
-  const [roomSearch, setRoomSearch] = useState('');
-  const [showSearchBar, setShowSearchBar] = useState(false);
   const [showStakeDropdown, setShowStakeDropdown] = useState(false);
-  const [showRoomDropdown, setShowRoomDropdown] = useState(false);
   const [maxPlayers, setMaxPlayers] = useState<number>(300);
   const [maxCartelasPerUser, setMaxCartelasPerUser] = useState<number>(4);
   const pendingPurchasesRef = useRef<Set<number>>(new Set());
@@ -274,7 +250,7 @@ export default function BingoGame() {
     return () => { unsub(); };
   }, [fetchRooms, subscribeToRooms, rooms.length]);
 
-  // Keep selectedStake and selectedRoomId in sync if URL query changes or when rooms load
+  // Keep selectedStake in sync if URL query changes
   useEffect(() => {
     const s = searchParams.get("stake");
     if (s && !isNaN(Number(s))) {
@@ -289,24 +265,9 @@ export default function BingoGame() {
       setActiveCartelaIdx(0);
       setTaken([]);
     }
-    const r = searchParams.get("room");
-    if (r) {
-      setSelectedRoomId(r);
-    } else if (effectiveRoomId && (!selectedRoomId || selectedRoomId === 'null')) {
-      setSelectedRoomId(effectiveRoomId);
-    }
-  }, [searchParams, effectiveRoomId, selectedRoomId]);
+  }, [searchParams]);
 
-  const handleRefreshRooms = async () => {
-    setRoomsRefreshing(true);
-    try {
-      await fetchRooms();
-    } finally {
-      setTimeout(() => setRoomsRefreshing(false), 400);
-    }
-  };
-
-  const selectedRoom = rooms.find(r => r.id === selectedRoomId) || (selectedRoomId ? { id: selectedRoomId, room_name: 'Live Room', total_players: 0, total_games: 0, status: 'active' } : null);
+  const selectedRoom = rooms.find(r => r.id === selectedRoomId) || { id: selectedRoomId, room_name: 'HDASE BINGO', total_players: 0, total_games: 0, status: 'active' };
 
   const roomStakes: number[] = useMemo(() => {
     if (selectedRoom && Array.isArray(selectedRoom.stakes) && selectedRoom.stakes.length === 4) {
@@ -328,58 +289,6 @@ export default function BingoGame() {
       color: STAKE_COLORS[idx % STAKE_COLORS.length],
     }));
   }, [roomStakes]);
-
-  const handleSelectRoom = (room: Room) => {
-    initWebAudio();
-    fetch(`${API}/player/rooms/${room.id}/enter`, { method: 'POST', headers: hdrs() }).catch(() => {});
-    setSelectedRoomId(room.id);
-    setSearchParams(params => {
-      params.set('room', room.id);
-      return params;
-    });
-  };
-
-  // User's invited/assigned room: uses userRoomId which preserves previous agent room
-  const userInvitedRoomId = userRoomId;
-
-  // Filter/sort rooms in BingoGame rooms page
-  const filteredRooms = [...rooms]
-    .filter(r => !r.is_private || (userInvitedRoomId && r.id === userInvitedRoomId))
-    .filter(r => !roomSearch.trim() || r.room_name.toLowerCase().includes(roomSearch.trim().toLowerCase()))
-    .sort((a, b) => {
-      // 1. User's invited/assigned room ALWAYS first
-      const aInv = Boolean(userInvitedRoomId && a.id === userInvitedRoomId);
-      const bInv = Boolean(userInvitedRoomId && b.id === userInvitedRoomId);
-      if (aInv !== bInv) return aInv ? -1 : 1;
-
-      // 2. Pinned rooms next
-      const aPinned = Boolean(a.is_pinned);
-      const bPinned = Boolean(b.is_pinned);
-      if (aPinned !== bPinned) return aPinned ? -1 : 1;
-
-      // 3. Manual filter if user picked one
-      if (roomSortFilter === 'most_players') return (b.total_players || 0) - (a.total_players || 0);
-      if (roomSortFilter === 'most_games') return (b.total_games || 0) - (a.total_games || 0);
-      if (roomSortFilter === 'newest') return new Date((b as any).created_at || 0).getTime() - new Date((a as any).created_at || 0).getTime();
-
-      // 4. Smart auto-sort: highest 24h commission first
-      const commDiff = ((b as any).commission_24h || 0) - ((a as any).commission_24h || 0);
-      if (Math.abs(commDiff) > 0.001) return commDiff;
-
-      // 5. Then most active players
-      const playerDiff = (b.total_players || 0) - (a.total_players || 0);
-      if (playerDiff !== 0) return playerDiff;
-
-      // 6. Then most total games
-      return (b.total_games || 0) - (a.total_games || 0);
-    });
-
-  const BINGO_FILTER_OPTIONS = [
-    { key: 'all', label: language === 'am' ? '\u1201\u1209\u121d \u12ad\u134d\u120e\u127d' : 'All Rooms', icon: '\ud83c\udfe0' },
-    { key: 'most_players', label: language === 'am' ? '\u1270\u132b\u12cb\u127e\u127d (\u12a8\u134d\u1270\u129b)' : 'Most Players', icon: '\ud83d\udc65' },
-    { key: 'most_games', label: language === 'am' ? '\u1328\u12cb\u1273\u12c8\u127d (\u12a8\u134d\u1270\u129b)' : 'Most Games', icon: '\ud83c\udfae' },
-    { key: 'newest', label: language === 'am' ? '\u12a0\u12f2\u1235 \u12ad\u134d\u120e\u127d' : 'Newest Rooms', icon: '\u2728' },
-  ] as const;
 
   // Fetch and listen for active derash & status on stake selection screen
   useEffect(() => {
@@ -2426,82 +2335,10 @@ export default function BingoGame() {
                 <ArrowLeft size={16} className="text-slate-700 dark:text-slate-200" />
               </button>
 
-              {/* Room Name Dropdown */}
-              <div className="relative shrink-0">
-                <button
-                  onClick={() => {
-                    if (myCartelas.length === 0) {
-                      setShowRoomDropdown(prev => !prev);
-                      setShowStakeDropdown(false);
-                    }
-                  }}
-                  className={`flex items-center gap-1 bg-amber-100/90 dark:bg-[#131b2e] border border-amber-300/80 dark:border-amber-500/30 rounded-xl px-2 h-9 text-amber-900 dark:text-amber-300 font-black text-xs shrink-0 max-w-[125px] shadow-xs ${myCartelas.length > 0 ? 'opacity-70 cursor-not-allowed' : 'active:scale-95 cursor-pointer'}`}
-                  title={selectedRoom?.room_name || 'Room'}
-                >
-                  <DoorOpen size={13} className="text-amber-700 dark:text-amber-400 shrink-0" />
-                  <span className="truncate">{selectedRoom?.room_name || 'Room'}</span>
-                  <ChevronDown size={11} className={`text-amber-700 dark:text-amber-400 shrink-0 transition-transform ${showRoomDropdown ? 'rotate-180' : ''}`} />
-                </button>
-
-                {/* Room Dropdown Menu */}
-                {showRoomDropdown && (
-                  <>
-                    <div className="fixed inset-0 z-40" onClick={() => setShowRoomDropdown(false)} />
-                    <div className="absolute top-[calc(100%+8px)] left-0 w-48 max-h-60 overflow-y-auto bg-white dark:bg-[#0c1222] border border-amber-200 dark:border-slate-700 rounded-xl shadow-xl z-50 py-1" style={{ scrollbarWidth: 'none' }}>
-                      <div className="px-3 py-1.5 border-b border-slate-100 dark:border-slate-800">
-                        <p className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-wider">
-                          {language === 'am' ? 'ክፍል ምረጥ' : 'Select Room'}
-                        </p>
-                      </div>
-                      {((rooms.filter(r => (!r.status || r.status === 'active') && !Boolean(r.is_private)).length > 0
-                        ? rooms.filter(r => (!r.status || r.status === 'active') && !Boolean(r.is_private))
-                        : rooms.filter(r => !Boolean(r.is_private))).slice().sort((a, b) => {
-                        if (Boolean(b.is_pinned) !== Boolean(a.is_pinned)) return b.is_pinned ? 1 : -1;
-                        return 0;
-                      })).map(r => {
-                        const isCurrent = r.id === selectedRoomId;
-                        return (
-                          <button
-                            key={r.id}
-                            onClick={() => {
-                              if (r.id !== selectedRoomId) {
-                                setSelectedRoomId(r.id);
-                                setSearchParams(params => {
-                                  params.set('room', r.id);
-                                  if (selectedStake) params.set('stake', String(selectedStake));
-                                  return params;
-                                });
-                                setGame(null);
-                                setMyCard(null);
-                                setMyCartelas([]);
-                                pendingPurchasesRef.current.clear();
-      pendingCancelsRef.current.clear();
-                                setActiveCartelaIdx(0);
-                                setTaken([]);
-                              }
-                              setShowRoomDropdown(false);
-                            }}
-                            className={`w-full text-left px-3 py-2 flex items-center justify-between border-b border-slate-50 dark:border-slate-800/60 last:border-0 hover:bg-amber-50 dark:hover:bg-[#151f38] active:bg-amber-100 dark:active:bg-[#1a2645] transition-colors ${
-                              isCurrent ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 font-black' : 'text-slate-700 dark:text-slate-200'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 truncate">
-                              <DoorOpen size={13} className={isCurrent ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400 dark:text-slate-500'} />
-                              <div className="truncate">
-                                <div className="flex items-center space-x-1">
-                                  {r.is_pinned && <span className="text-[10px]">📌</span>}
-                                  <p className="font-black text-xs truncate leading-tight">{r.room_name}</p>
-                                </div>
-                                <p className="text-[9px] text-slate-400 dark:text-slate-500 font-semibold leading-none mt-0.5 flex items-center gap-1"><Users size={10} className="inline text-slate-400 dark:text-slate-500" /> {r.total_players || 0}</p>
-                              </div>
-                            </div>
-                            {isCurrent && <div className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0 ml-1.5" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </>
-                )}
+              {/* Official HDASE BINGO Badge */}
+              <div className="flex items-center gap-1 bg-amber-100/90 dark:bg-[#131b2e] border border-amber-300/80 dark:border-amber-500/30 rounded-xl px-2.5 h-9 text-amber-900 dark:text-amber-300 font-black text-xs shrink-0 shadow-xs">
+                <Sparkles size={13} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="truncate">HDASE</span>
               </div>
 
               {/* Stake Dropdown */}
@@ -2510,7 +2347,6 @@ export default function BingoGame() {
                   onClick={() => {
                     if (myCartelas.length === 0) {
                       setShowStakeDropdown(prev => !prev);
-                      setShowRoomDropdown(false);
                     }
                   }}
                   className={`flex items-center gap-1.5 bg-white dark:bg-[#12192c] border border-amber-200/80 dark:border-slate-700/80 rounded-xl px-2.5 h-9 text-slate-800 dark:text-slate-100 font-black text-xs transition-colors shadow-xs ${myCartelas.length > 0 ? 'opacity-50 cursor-not-allowed' : 'active:bg-amber-50 dark:active:bg-[#1a233d] cursor-pointer'}`}

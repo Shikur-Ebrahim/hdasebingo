@@ -8,6 +8,7 @@ import { fetchAllPaginatedRows } from './financialAuditService';
 
 const TICK_MS = 300; // 300ms responsive tick for exact call_interval_ms execution
 export const DEFAULT_ROOM_STAKES = [5, 10, 20, 35];
+export const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
 
 // Deterministic 32-bit PRNG (Mulberry32)
 function mulberry32(a: number) {
@@ -144,8 +145,18 @@ class BingoEngine {
     this.timer = setInterval(() => this.tick(), TICK_MS);
     console.log('🎰 BingoEngine running — auto-game loop active');
 
-    // Run initial startup sweep of old finished games (5 minutes retention)
+    // Run initial startup cleanup: purge old finished games and clear idle 0-player games from legacy non-official rooms
     this.purgeStaleFinishedGames(300);
+    void (async () => {
+      try {
+        await supabase
+          .from('bingo_games')
+          .delete()
+          .neq('room_id', HDASE_OFFICIAL_ROOM_ID)
+          .eq('status', 'waiting')
+          .eq('total_players', 0);
+      } catch {}
+    })();
 
     // Continuous background sweep: purge finished games older than 5 minutes (300s)
     setInterval(() => {
@@ -162,17 +173,18 @@ class BingoEngine {
   }
 
   private async step() {
-    // 1. Fetch all active rooms with their custom stakes & system player settings
+    // Single Official Room Mode: run ONLY Official HDASE BINGO so extra rooms never make the engine busy!
     const { data: activeRooms } = await supabase
       .from('rooms')
       .select('id, stakes, room_name, agent_id, commission_rate, promoter_id, promoter_commission_rate, system_players_enabled, system_players_pro_level, system_players_pro_expires_at, system_players_schedule_start, system_players_schedule_end, system_players_stake_configs, system_players_risk_percent, waiter_players_enabled, waiter_players_stake_configs, system_players_night_unlocked')
+      .eq('id', HDASE_OFFICIAL_ROOM_ID)
       .eq('status', 'active');
 
     const rooms = activeRooms || [];
     if (rooms.length === 0) return;
     const roomIds = rooms.map(r => r.id);
 
-    // 2. Fetch all active non-finished games across all rooms in ONE batch query
+    // 2. Fetch active non-finished games for the Official HDASE BINGO room
     const { data: activeGames } = await supabase
       .from('bingo_games')
       .select('*')

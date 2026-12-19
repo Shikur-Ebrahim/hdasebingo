@@ -459,7 +459,7 @@ export default function AgentLiveGameViewer({
     async (isInitial = false) => {
       try {
         if (isInitial) setLoading(true);
-        const res = await fetch(`${API}/bingo/current?stake=${selectedStake}&room=${roomId}`, {
+        const res = await fetch(`${API}/bingo/current?stake=${selectedStake}&room=${roomId}&include_matrices=1`, {
           headers: getHeaders(),
         });
         if (res.ok) {
