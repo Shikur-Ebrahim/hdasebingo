@@ -127,7 +127,7 @@ router.get('/pools', async (req, res) => {
   });
 
   poolsCache[cacheKey] = { time: now, pools };
-  res.json({ pools });
+  res.json({ pools, server_time: new Date().toISOString() });
 });
 
 // ── GET /api/bingo/current ── optional auth so visitors/unregistered users can view the table
@@ -135,6 +135,7 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
   const telegramId = req.telegramUser?.id ? req.telegramUser.id.toString() : null;
   const stake = Number(req.query.stake) || 5;
   const roomId = (req.query.room || req.query.roomId) as string | undefined;
+  const watchingGameId = (req.query.watching_game_id as string | undefined)?.trim();
 
   let baseQuery = supabase
     .from('bingo_games')
@@ -216,47 +217,65 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
   game.prize_pool = finalDerash;
   game.total_players = Math.max(Number(game.total_players || 0), unique_players);
 
-  // Find if a game recently finished (< 15s ago) so celebration is guaranteed to display
+  // Find if the watched game or a recent game finished (up to 45s for participants / watched game, 25s general)
+  // so celebration is guaranteed to display even on weak/delayed connections!
   let last_finished_game: any = null;
   let last_finished_game_participated = false;
-  let finishedQuery = supabase
-    .from('bingo_games')
-    .select('*')
-    .eq('stake', stake)
-    .eq('status', 'finished');
-  if (roomId) finishedQuery = finishedQuery.eq('room_id', roomId);
 
-  const { data: recentFinished } = await finishedQuery
-    .order('finished_at', { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  let recentFinished: any = null;
+  if (watchingGameId && watchingGameId !== game.id) {
+    const { data: watchedFin } = await supabase
+      .from('bingo_games')
+      .select('*')
+      .eq('id', watchingGameId)
+      .eq('status', 'finished')
+      .maybeSingle();
+    if (watchedFin) recentFinished = watchedFin;
+  }
+
+  if (!recentFinished) {
+    let finishedQuery = supabase
+      .from('bingo_games')
+      .select('*')
+      .eq('stake', stake)
+      .eq('status', 'finished');
+    if (roomId) finishedQuery = finishedQuery.eq('room_id', roomId);
+
+    const { data: latestFin } = await finishedQuery
+      .order('finished_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    recentFinished = latestFin;
+  }
 
   if (recentFinished && recentFinished.finished_at) {
     const msSince = Date.now() - new Date(recentFinished.finished_at).getTime();
-    if (msSince < 15000) {
-      last_finished_game = recentFinished;
-      if (telegramId) {
-        if (recentFinished.winner_telegram_id === telegramId) {
-          last_finished_game_participated = true;
-        } else {
-          const { data: pCheck } = await supabase.from('bingo_players')
-            .select('id')
-            .eq('game_id', recentFinished.id)
-            .eq('telegram_id', telegramId)
-            .limit(1)
-            .maybeSingle();
-          last_finished_game_participated = Boolean(pCheck && pCheck.id);
-        }
+    const isWatchedMatch = Boolean(watchingGameId && recentFinished.id === watchingGameId);
+
+    if (telegramId) {
+      if (recentFinished.winner_telegram_id && String(recentFinished.winner_telegram_id).split(',').includes(telegramId)) {
+        last_finished_game_participated = true;
+      } else if (msSince < 60000) {
+        const { data: pCheck } = await supabase.from('bingo_players')
+          .select('id')
+          .eq('game_id', recentFinished.id)
+          .eq('telegram_id', telegramId)
+          .limit(1)
+          .maybeSingle();
+        last_finished_game_participated = Boolean(pCheck && pCheck.id);
       }
+    }
+
+    const maxWindowMs = (isWatchedMatch || last_finished_game_participated) ? 45000 : 25000;
+    if (msSince < maxWindowMs) {
+      last_finished_game = recentFinished;
       if (recentFinished.winner_cartela) {
         const { data: wp } = await supabase.from('bingo_players')
           .select('card_matrix')
           .eq('game_id', recentFinished.id)
           .eq('cartela_number', recentFinished.winner_cartela)
           .maybeSingle();
-        if (wp?.card_matrix) {
-          last_finished_game.winner_matrix = wp.card_matrix;
-        }
+        last_finished_game.winner_matrix = wp?.card_matrix || getFixedCartelaMatrix(Number(recentFinished.winner_cartela));
       }
     }
   }
@@ -299,6 +318,7 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
 
   res.json({
     game,
+    server_time: new Date().toISOString(),
     last_finished_game,
     last_finished_game_participated,
     cartela_matrices,
@@ -443,8 +463,13 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: `Insert error: ${insertErr.message}` }); return;
     }
 
-    const { data: pRows } = await supabase.from('bingo_players').select('telegram_id, is_system').eq('game_id', game.id);
-    const allRows = pRows || [];
+    const allRows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+      supabase
+        .from('bingo_players')
+        .select('telegram_id, is_system')
+        .eq('game_id', game.id)
+        .range(fromIdx, toIdx)
+    );
     const realRows = allRows.filter((r: any) => !r.is_system);
     const sysRows = allRows.filter((r: any) => r.is_system);
 
@@ -461,11 +486,11 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
     let newStartAt = game.start_at;
     const currentStartMs = new Date(game.start_at || 0).getTime();
 
-    // Trigger fresh 30s countdown:
-    // 1) If game was waiting with far-future start_at
-    // 2) If start_at had already expired or reached <= now
-    // 3) If this is the only player (unique_players <= 1)
-    if (currentStartMs > Date.now() + 86400000 || currentStartMs <= Date.now() || unique_players <= 1) {
+    // Trigger fresh 30s countdown ONLY when:
+    // 1) Game was idle with far-future start_at (>24h)
+    // 2) Only 1 player is in the game (waiting for a 2nd player to join)
+    // NEVER reset an already-ready 2+ player table back to 30s if a late real player joins near T=0!
+    if (currentStartMs > Date.now() + 86400000 || (unique_players <= 1 && currentStartMs <= Date.now())) {
       newStartAt = new Date(Date.now() + 30000).toISOString();
       systemPlayerService.clearFinishGrace(game.room_id, Number(game.stake));
     }
@@ -477,12 +502,13 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
       system_players_count: unique_sys,
       start_at: newStartAt,
       updated_at: new Date().toISOString()
-    }).eq('id', game.id);
+    }).eq('id', game.id).eq('status', 'waiting');
 
     invalidatePoolsCache();
 
     res.json({
       success: true,
+      server_time: new Date().toISOString(),
       cartela_number: seat,
       card_matrix,
       unique_players,
@@ -588,7 +614,7 @@ router.post('/leave', validateTelegramAuth, async (req: AuthRequest, res) => {
       system_players_count: unique_sys,
       start_at: newStartAt,
       updated_at: new Date().toISOString()
-    }).eq('id', game.id);
+    }).eq('id', game.id).eq('status', 'waiting');
 
     invalidatePoolsCache();
 

@@ -389,15 +389,29 @@ export default function BingoGame() {
 
     const fetchPools = async () => {
       if (document.visibilityState === 'hidden') return;
+      if (isPoolsPollInFlightRef.current) return;
+      isPoolsPollInFlightRef.current = true;
       let loadedPools: any[] | null = null;
+      const ctrl = new AbortController();
+      const timeoutId = setTimeout(() => ctrl.abort(), 6000);
       try {
-        const url = `${API}/bingo/pools${selectedRoomId ? `?room=${selectedRoomId}` : ''}&_t=${Date.now()}`;
-        const r = await fetch(url, { headers: hdrs() });
+        const qs = new URLSearchParams();
+        if (selectedRoomId) qs.set('room', selectedRoomId);
+        qs.set('_t', String(Date.now()));
+        const url = `${API}/bingo/pools?${qs.toString()}`;
+        const r = await fetch(url, { headers: hdrs(), signal: ctrl.signal });
         if (r.ok) {
           const d = await r.json();
+          if (d.server_time) {
+            const st = new Date(d.server_time).getTime();
+            if (Number.isFinite(st)) serverClockOffsetRef.current = st - Date.now();
+          }
           if (Array.isArray(d.pools)) loadedPools = d.pools;
         }
-      } catch {}
+      } catch {} finally {
+        clearTimeout(timeoutId);
+        isPoolsPollInFlightRef.current = false;
+      }
 
       // Resilient fallback direct to Supabase
       if (!loadedPools) {
@@ -444,8 +458,8 @@ export default function BingoGame() {
     fetchPoolsRef.current = fetchPools;
     fetchPools();
 
-    // Fast polling fallback: every 1.2s to guarantee instant sync of derash, players, and countdown
-    pollTimer = setInterval(fetchPools, 1200);
+    // Fast polling fallback: every 1.4s to guarantee instant sync of derash, players, and countdown
+    pollTimer = setInterval(fetchPools, 1400);
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -454,36 +468,46 @@ export default function BingoGame() {
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
 
-    // Listen to table changes so home page updates in real-time
-    const ch = supabase.channel('home_pools')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'bingo_games' }, () => {
-        if (isMounted) fetchPools();
-      })
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'bingo_players' }, () => {
-        if (isMounted) fetchPools();
-      })
+    // Listen ONLY to bingo_games changes filtered to this room (avoids 800-row bot insert flood on weak networks)
+    let rtRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const ch = supabase.channel(`home_pools_${selectedRoomId || 'all'}`)
+      .on(
+        'postgres_changes',
+        selectedRoomId
+          ? { event: '*', schema: 'public', table: 'bingo_games', filter: `room_id=eq.${selectedRoomId}` }
+          : { event: '*', schema: 'public', table: 'bingo_games' },
+        () => {
+          if (!isMounted || rtRefreshTimer) return;
+          rtRefreshTimer = setTimeout(() => {
+            rtRefreshTimer = null;
+            if (isMounted) fetchPools();
+          }, 450);
+        }
+      )
       .subscribe();
 
     return () => {
       isMounted = false;
       if (pollTimer) clearInterval(pollTimer);
+      if (rtRefreshTimer) clearTimeout(rtRefreshTimer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       supabase.removeChannel(ch);
     };
   }, [selectedStake, selectedRoomId]);
 
-  // Tick timer for stake screen
+  // Tick timer for stake screen (using server-synced time so client clock skew never corrupts countdown)
   useEffect(() => {
     if (selectedStake) return;
     const update = () => {
       if (document.visibilityState === 'hidden') return;
+      const serverNow = Date.now() + serverClockOffsetRef.current;
       let shouldRefresh = false;
       setHomeTimeLeft(prev => {
         const next: Record<number, number> = {};
         for (const [stake, g] of Object.entries(homeGames)) {
           const pCount = Number(g.players || 0);
           if (g.status === 'waiting' && g.start_at && pCount >= 1) {
-            const diff = Math.ceil((new Date(g.start_at).getTime() - Date.now()) / 1000);
+            const diff = Math.ceil((new Date(g.start_at).getTime() - serverNow) / 1000);
             if (diff > 0 && diff <= 120) {
               next[Number(stake)] = diff;
             } else {
@@ -568,10 +592,17 @@ export default function BingoGame() {
         '/audio/bingo/bingo_win.mp3',
         '/audio/bingo/game_start.mp3',
       ];
-      for (let i = 0; i < allSrcs.length; i += 4) {
+      for (let i = 0; i < allSrcs.length; i += 2) {
         if (cancel) break;
+        // Pause bulk MP3 preloading while actively in a live calling game so weak 3G connections
+        // dedicate 100% of bandwidth to ball calls & game-finish sync!
+        if (isCallingRef.current) {
+          await new Promise(r => setTimeout(r, 800));
+          i -= 2;
+          continue;
+        }
         await Promise.all(
-          allSrcs.slice(i, i + 4).map(async (src) => {
+          allSrcs.slice(i, i + 2).map(async (src) => {
             if (rawBufferCache.current.has(src)) return;
             try {
               const res = await fetch(src);
@@ -579,7 +610,7 @@ export default function BingoGame() {
             } catch {}
           })
         );
-        await new Promise(r => setTimeout(r, 40));
+        await new Promise(r => setTimeout(r, 100));
       }
     };
     preload();
@@ -797,8 +828,16 @@ export default function BingoGame() {
   const myCartelasRef = useRef(myCartelas);
   myCartelasRef.current = myCartelas;
   const triggerCelebrationRef = useRef<(g: any) => void>(() => {});
-  const fetchStateRef = useRef<() => void>(() => {});
+  const fetchStateRef = useRef<(force?: boolean) => void>(() => {});
   const refreshUserRef = useRef<() => void>(() => {});
+  const serverClockOffsetRef = useRef<number>(0);
+  const isPoolsPollInFlightRef = useRef<boolean>(false);
+  const isStatePollInFlightRef = useRef<boolean>(false);
+  const stateFetchSeqRef = useRef<number>(0);
+  const isCallingRef = useRef<boolean>(false);
+  isCallingRef.current = game?.status === 'calling';
+  const celebrationOpenedAtRef = useRef<number>(0);
+  const watchedGamesRef = useRef<Set<string>>(new Set());
 
   // Sync manual/auto mode to backend when calling begins
   useEffect(() => {
@@ -852,7 +891,7 @@ export default function BingoGame() {
       prize_pool: 0,
       start_at: new Date(Date.now() + 30000).toISOString()
     } : null);
-    fetchStateRef.current();
+    fetchStateRef.current(true);
     refreshUserRef.current();
   }, []);
 
@@ -862,8 +901,9 @@ export default function BingoGame() {
     if (celebratedGamesRef.current.has(finGame.id)) return;
     if (!finGame.winner_cartela && finGame.winner_first_name !== 'REMATCH') return;
 
-    // Guard: ignore stale games > 20s old
-    if (finGame.finished_at && (Date.now() - new Date(finGame.finished_at).getTime()) > 20000) {
+    // Guard: ignore stale games > 45s old (using server-synced clock so device clock skew never hides celebrations)
+    const serverNow = Date.now() + serverClockOffsetRef.current;
+    if (finGame.finished_at && (serverNow - new Date(finGame.finished_at).getTime()) > 45000) {
       celebratedGamesRef.current.add(finGame.id);
       return;
     }
@@ -939,8 +979,10 @@ export default function BingoGame() {
           iWon: false,
           called: [...finalCalled],
         };
+        celebrationOpenedAtRef.current = Date.now();
         setCelebration(celObj);
         celebrationRef.current = celObj;
+        refreshUserRef.current();
         return;
       }
 
@@ -961,6 +1003,7 @@ export default function BingoGame() {
         iWon,
         called: [...finalCalled],
       };
+      celebrationOpenedAtRef.current = Date.now();
       setCelebration(celObj);
       celebrationRef.current = celObj;
       refreshUserRef.current();
@@ -1007,17 +1050,33 @@ export default function BingoGame() {
   triggerCelebrationRef.current = triggerCelebration;
 
 
-  const fetchState = useCallback(async () => {
+  const fetchState = useCallback(async (force: boolean = false) => {
     if (!selectedStake) return;
     // CRITICAL: Never wipe out the active calling board or cartelas while finishing or celebrating!
     if (isFinishingRef.current || celebrationRef.current) return;
+    if (!force && isStatePollInFlightRef.current) return;
+    isStatePollInFlightRef.current = true;
+    const reqSeq = ++stateFetchSeqRef.current;
     if (!gameIdRef.current) setLoading(true);
+    const ctrl = new AbortController();
+    const timeoutId = setTimeout(() => ctrl.abort(), 7000);
     try {
-      const url = `${API}/bingo/current?stake=${selectedStake}${selectedRoomId ? `&room=${selectedRoomId}` : ''}&_t=${Date.now()}`;
-      const r = await fetch(url, { headers: hdrs() });
+      const qs = new URLSearchParams();
+      qs.set('stake', String(selectedStake));
+      if (selectedRoomId) qs.set('room', selectedRoomId);
+      if (gameIdRef.current) qs.set('watching_game_id', gameIdRef.current);
+      qs.set('_t', String(Date.now()));
+      const url = `${API}/bingo/current?${qs.toString()}`;
+      const r = await fetch(url, { headers: hdrs(), signal: ctrl.signal });
       if (r.ok) {
         if (isFinishingRef.current || celebrationRef.current) return;
+        // Drop stale out-of-order response if a newer fetch already started
+        if (reqSeq !== stateFetchSeqRef.current) return;
         const d = await r.json();
+        if (d.server_time) {
+          const st = new Date(d.server_time).getTime();
+          if (Number.isFinite(st)) serverClockOffsetRef.current = st - Date.now();
+        }
         if (d.max_players) setMaxPlayers(Number(d.max_players));
         if (d.max_cartelas_per_user) setMaxCartelasPerUser(Math.min(4, Number(d.max_cartelas_per_user) || 4));
         if (d.my_cartelas) {
@@ -1041,23 +1100,30 @@ export default function BingoGame() {
         }
         
         // Guarantee celebration popup fires even if WebSocket was delayed or dropped,
-        // but ONLY if the user was actively watching this game live on screen!
-        // Never hijack visitors navigating from Home or who already left!
+        // whenever the user was watching this game OR actively participated in it!
         if (d.last_finished_game && !celebratedGamesRef.current.has(d.last_finished_game.id)) {
-          const isActivelyWatching = Boolean(gameIdRef.current && gameIdRef.current === d.last_finished_game.id);
+          const finId = d.last_finished_game.id;
+          const isActivelyWatching = Boolean(
+            (gameIdRef.current && gameIdRef.current === finId) ||
+            watchedGamesRef.current.has(finId) ||
+            d.last_finished_game_participated
+          );
 
           if (isActivelyWatching) {
             triggerCelebrationRef.current(d.last_finished_game);
             return;
           } else {
-            // Player just arrived from Home/another room to pick cartelas: suppress celebration modal
-            celebratedGamesRef.current.add(d.last_finished_game.id);
+            // Visitor who just arrived from Home/another room and did not watch/play this finished game
+            celebratedGamesRef.current.add(finId);
           }
         }
 
         if (d.game) {
           if (d.game.status === 'finished' && !celebratedGamesRef.current.has(d.game.id)) {
-            const isActivelyWatching = Boolean(gameIdRef.current && gameIdRef.current === d.game.id);
+            const isActivelyWatching = Boolean(
+              (gameIdRef.current && gameIdRef.current === d.game.id) ||
+              watchedGamesRef.current.has(d.game.id)
+            );
             if (isActivelyWatching) {
               triggerCelebrationRef.current(d.game);
               return;
@@ -1065,7 +1131,23 @@ export default function BingoGame() {
               celebratedGamesRef.current.add(d.game.id);
             }
           }
-          setGame(d.game);
+          watchedGamesRef.current.add(d.game.id);
+          if (watchedGamesRef.current.size > 15) {
+            const [oldest] = watchedGamesRef.current;
+            watchedGamesRef.current.delete(oldest);
+          }
+          setGame(prev => {
+            const incoming = d.game as BGame;
+            if (!prev || prev.id !== incoming.id) return incoming;
+            const rank = (s: string) => s === 'finished' ? 2 : s === 'calling' ? 1 : 0;
+            if (rank(incoming.status) < rank(prev.status)) return prev;
+            const prevCalled = prev.called_numbers || [];
+            const nextCalled = incoming.called_numbers || [];
+            if (incoming.status === 'calling' && nextCalled.length < prevCalled.length) {
+              return { ...incoming, called_numbers: prevCalled };
+            }
+            return incoming;
+          });
           setTaken(d.taken_cartelas ?? []);
           setMyCard(d.my_card ?? null);
           if (d.game.id !== gameIdRef.current) {
@@ -1100,50 +1182,78 @@ export default function BingoGame() {
           });
         }
       }
-    } catch { } finally { setLoading(false); }
+    } catch { } finally {
+      clearTimeout(timeoutId);
+      isStatePollInFlightRef.current = false;
+      setLoading(false);
+    }
   }, [selectedStake, selectedRoomId]);
   fetchStateRef.current = fetchState;
   refreshUserRef.current = refreshUser;
 
-  useEffect(() => { if (selectedStake) fetchState(); }, [selectedStake, fetchState]);
+  useEffect(() => { if (selectedStake) fetchState(true); }, [selectedStake, fetchState]);
 
   useEffect(() => {
     if (!selectedStake) return;
-    const ch = supabase.channel(`bingo-rt-${selectedStake}-${Date.now()}`)
-      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "bingo_games" }, ({ new: g }) => {
-        if (Number(g.stake) === selectedStake && (!selectedRoomId || g.room_id === selectedRoomId)) {
-          const bg = g as BGame;
-          // Guard: if finishing or celebrating this game, ignore updates from any different game!
-          if (isFinishingRef.current || celebrationRef.current) {
-            if (bg.id === finishingGameRef.current?.id && bg.status === 'finished') {
-              finishingGameRef.current = { ...finishingGameRef.current, ...bg };
+    // Subscribe ONLY to bingo_games for this room (excludes 800-row bot insert firehose on bingo_players
+    // so live ball calls and game-finish updates arrive with minimal latency on weak connections)
+    const ch = supabase.channel(`bingo-rt-${selectedRoomId || 'all'}-${selectedStake}-${Date.now()}`)
+      .on(
+        "postgres_changes",
+        selectedRoomId
+          ? { event: "UPDATE", schema: "public", table: "bingo_games", filter: `room_id=eq.${selectedRoomId}` }
+          : { event: "UPDATE", schema: "public", table: "bingo_games" },
+        ({ new: g }) => {
+          if (Number(g.stake) === selectedStake && (!selectedRoomId || g.room_id === selectedRoomId)) {
+            const bg = g as BGame;
+            // Guard: if finishing or celebrating this game, ignore updates from any different game!
+            if (isFinishingRef.current || celebrationRef.current) {
+              if (bg.id === finishingGameRef.current?.id && bg.status === 'finished') {
+                finishingGameRef.current = { ...finishingGameRef.current, ...bg };
+              }
+              return;
             }
-            return;
+            // Accept finish event even if poll already stepped to next game, as long as we watched this game!
+            if (bg.status === 'finished') {
+              const isWatched = bg.id === gameIdRef.current || watchedGamesRef.current.has(bg.id);
+              if (isWatched) {
+                triggerCelebrationRef.current(bg);
+              }
+              return;
+            }
+            if (gameIdRef.current && bg.id !== gameIdRef.current) return;
+            setGame(prev => {
+              if (!prev || prev.id !== bg.id) return bg;
+              const rank = (s: string) => s === 'finished' ? 2 : s === 'calling' ? 1 : 0;
+              if (rank(bg.status) < rank(prev.status)) return prev;
+              const prevCalled = prev.called_numbers || [];
+              const nextCalled = bg.called_numbers || [];
+              if (bg.status === 'calling' && nextCalled.length < prevCalled.length) {
+                return { ...bg, called_numbers: prevCalled };
+              }
+              return bg;
+            });
           }
-          // Strictly ignore updates (including finished) from different games than what player is in!
-          if (gameIdRef.current && bg.id !== gameIdRef.current) return;
-          if (bg.status === 'finished') {
-            triggerCelebrationRef.current(bg);
-            return;
-          }
-          setGame(bg);
         }
-      })
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "bingo_games" }, () => {
-        if (isFinishingRef.current || celebrationRef.current) return;
-        fetchStateRef.current();
-      })
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "bingo_players" }, ({ new: p }) => {
-        if (isFinishingRef.current || celebrationRef.current) return;
-        const np = p as { game_id: string; cartela_number: number; card_matrix?: number[][]; telegram_id: string };
-        if (np.game_id === gameIdRef.current) {
-          if (np.cartela_number && np.card_matrix) {
-            cartelaMatricesRef.current[np.cartela_number] = np.card_matrix;
+      )
+      .on(
+        "postgres_changes",
+        selectedRoomId
+          ? { event: "INSERT", schema: "public", table: "bingo_games", filter: `room_id=eq.${selectedRoomId}` }
+          : { event: "INSERT", schema: "public", table: "bingo_games" },
+        ({ new: g }) => {
+          if (isFinishingRef.current || celebrationRef.current) return;
+          if (Number((g as any)?.stake) === selectedStake) {
+            fetchStateRef.current(false);
           }
-          setTaken(prev => prev.includes(np.cartela_number) ? prev : [...prev, np.cartela_number]);
-          setUniquePlayers(prev => prev + 1);
         }
-      }).subscribe();
+      )
+      .subscribe((status) => {
+        // When WebSocket finishes (re)connecting after weak-network drop, immediately reconcile state!
+        if (status === 'SUBSCRIBED' && !isFinishingRef.current && !celebrationRef.current) {
+          fetchStateRef.current(false);
+        }
+      });
     return () => { supabase.removeChannel(ch); };
   }, [selectedStake, selectedRoomId]);
 
@@ -1151,10 +1261,11 @@ export default function BingoGame() {
     if (!game || game.status !== "waiting") return;
     const update = () => {
       if (document.visibilityState === 'hidden') return;
-      const left = Math.max(0, Math.ceil((new Date(game.start_at).getTime() - Date.now()) / 1000));
+      const serverNow = Date.now() + serverClockOffsetRef.current;
+      const left = Math.max(0, Math.ceil((new Date(game.start_at).getTime() - serverNow) / 1000));
       setTimeLeft(left);
       if (left === 0) {
-        fetchState();
+        fetchState(true);
       }
     };
     update();
@@ -1162,25 +1273,32 @@ export default function BingoGame() {
     return () => clearInterval(id);
   }, [game?.status, game?.start_at, fetchState]);
 
-  // Fast polling: keeps game state, players, cartelas, derash & status sync'd with zero lag (1.2s interval)
+  // Fast polling fallback: keeps game state, balls, players, cartelas & finish status synced reliably on weak connections
   useEffect(() => {
     if (!selectedStake) return;
     const pollId = setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       if (isFinishingRef.current || celebrationRef.current) return;
-      fetchState();
+      fetchState(false);
     }, 1200);
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && !isFinishingRef.current && !celebrationRef.current) {
-        fetchState();
+        fetchState(true);
+      }
+    };
+    const onOnline = () => {
+      if (!isFinishingRef.current && !celebrationRef.current) {
+        fetchState(true);
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
 
     return () => {
       clearInterval(pollId);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
     };
   }, [selectedStake, fetchState]);
 
@@ -1386,15 +1504,24 @@ export default function BingoGame() {
         const d = await res.json();
         if (res.ok && d.success) {
           if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.notificationOccurred('success');
+          celebratedGamesRef.current.add(game.id);
+          finishingGameRef.current = { ...game, status: 'finished', called_numbers: called };
           playSpecial('bingo_win');
-          setCelebration({
+          const celObj: Celebration = {
             winner_name: user?.first_name || 'You',
             winner_cartela: winCard.cartela_number,
             winner_prize: d.prize || game.prize_pool || 0,
             winner_matrix: winCard.card_matrix,
             iWon: true,
             called: called,
-          });
+          };
+          celebrationOpenedAtRef.current = Date.now();
+          setCelebration(celObj);
+          celebrationRef.current = celObj;
+          if (celebrationTimerRef.current) clearTimeout(celebrationTimerRef.current);
+          celebrationTimerRef.current = setTimeout(() => {
+            dismissCelebration();
+          }, 5500);
           refreshUser();
         } else {
           setErrMsg(d.error || 'Could not claim Bingo');
@@ -1490,11 +1617,16 @@ export default function BingoGame() {
       });
       const d = await r.json();
       if (r.ok) {
+        if (d.server_time) {
+          const st = new Date(d.server_time).getTime();
+          if (Number.isFinite(st)) serverClockOffsetRef.current = st - Date.now();
+        }
         if (d.card_matrix) {
           setMyCartelas(prev => prev.map(c => c.cartela_number === seat ? { ...c, card_matrix: d.card_matrix } : c));
         }
         if (d.game_id) {
           gameIdRef.current = d.game_id;
+          watchedGamesRef.current.add(d.game_id);
         }
         if (d.unique_players !== undefined) setUniquePlayers(Number(d.unique_players));
         if (d.start_at || d.prize_pool || d.game_id) {
@@ -1549,8 +1681,7 @@ export default function BingoGame() {
   const isCallingBoardVisible = Boolean(
     game?.status === 'calling' ||
     isFinishing ||
-    celebration ||
-    (game?.status === 'waiting' && timeLeft === 0 && myCartelas.length > 0)
+    celebration
   );
 
   const Header = () => (
@@ -1776,7 +1907,7 @@ export default function BingoGame() {
     <div className="h-[calc(100dvh-80px)] w-full bg-gradient-to-b from-[#fffbf0] via-[#fef3c7]/30 to-[#fffbf0] dark:from-[#070b14] dark:via-[#090e1c] dark:to-[#070b14] flex flex-col items-center justify-center text-slate-800 dark:text-slate-100 gap-4 transition-colors">
       <div className="w-16 h-16 rounded-3xl bg-white dark:bg-[#0c1222] border-2 border-amber-300 dark:border-amber-500/30 shadow-md flex items-center justify-center text-3xl">🎱</div>
       <p className="font-black text-lg text-slate-800 dark:text-white">{t[language].bingo.preparingNext}</p>
-      <button onClick={fetchState} className="px-8 py-2.5 bg-orange-500 hover:bg-orange-600 text-white font-black rounded-full text-sm shadow-md active:scale-95 transition-transform">{t[language].bingo.refresh}</button>
+      <button onClick={() => fetchState(true)} className="px-8 py-2.5 bg-orange-500 hover:bg-orange-600 text-white font-black rounded-full text-sm shadow-md active:scale-95 transition-transform">{t[language].bingo.refresh}</button>
       <button onClick={() => setSelectedStake(null)} className="text-slate-400 dark:text-slate-400 text-xs underline mt-1">{t[language].bingo.changeStake}</button>
     </div>
   );
@@ -2459,7 +2590,14 @@ export default function BingoGame() {
 
       {/* Winner Celebration */}
       {celebration && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-3 pb-20 bg-black/70 backdrop-blur-sm overflow-y-auto" onClick={dismissCelebration}>
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center p-3 pb-20 bg-black/70 backdrop-blur-sm overflow-y-auto"
+          onClick={() => {
+            // Prevent accidental instant dismissal if player was tapping card right as popup appeared
+            if (Date.now() - celebrationOpenedAtRef.current < 1500) return;
+            dismissCelebration();
+          }}
+        >
           <div className="bg-white dark:bg-[#0c1222] border-2 border-amber-300 dark:border-amber-500/40 rounded-3xl p-3 sm:p-4 text-center max-w-[340px] sm:max-w-sm w-full max-h-[85dvh] overflow-y-auto shadow-2xl dark:shadow-[0_8px_32px_rgba(0,0,0,0.8)] flex flex-col items-center relative my-auto scrollbar-none" onClick={e => e.stopPropagation()}>
             {/* Close button */}
             <button

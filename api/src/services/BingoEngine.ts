@@ -914,16 +914,18 @@ class BingoEngine {
     let players = this.gamePlayersCache.get(gameId);
     if (players && players.length > 0) return players;
 
-    const { data: pData, error: plErr } = await supabase
-      .from('bingo_players')
-      .select('id, telegram_id, cartela_number, card_matrix, first_name, is_system, is_waiter, waiter_agent_id, system_player_id')
-      .eq('game_id', gameId);
-
-    if (plErr) {
+    try {
+      players = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+        supabase
+          .from('bingo_players')
+          .select('id, telegram_id, cartela_number, card_matrix, first_name, is_system, is_waiter, waiter_agent_id, system_player_id')
+          .eq('game_id', gameId)
+          .range(fromIdx, toIdx)
+      );
+    } catch (plErr) {
       console.error(`❌ Error fetching players for Game #${formatGameId(gameId)}:`, plErr);
       return [];
     }
-    players = pData || [];
     if (players.length > 0) {
       this.gamePlayersCache.set(gameId, players);
     }
