@@ -56,6 +56,12 @@ router.get('/zero-win-depositors', async (req, res) => {
         : 500;
     const op = req.query.op === 'lte' ? 'lte' : 'gte';
     const winFilter = req.query.win_filter === 'all' ? 'all' : 'zero';
+    const wdOp = req.query.wd_op === 'lte' ? 'lte' : req.query.wd_op === 'gte' ? 'gte' : 'all';
+    const rawWdThreshold = req.query.wd_threshold;
+    const wdThreshold =
+      rawWdThreshold !== undefined && rawWdThreshold !== '' && !isNaN(Number(rawWdThreshold))
+        ? Math.max(0, Number(rawWdThreshold))
+        : 300;
     const search = typeof req.query.q === 'string' ? req.query.q : '';
     const limit = Math.max(1, Math.min(100, parseInt(String(req.query.limit || '10'), 10) || 10));
     const offset = Math.max(0, parseInt(String(req.query.offset || '0'), 10) || 0);
@@ -64,6 +70,8 @@ router.get('/zero-win-depositors', async (req, res) => {
       threshold,
       op,
       winFilter,
+      wdThreshold,
+      wdOp,
       search,
       limit,
       offset,

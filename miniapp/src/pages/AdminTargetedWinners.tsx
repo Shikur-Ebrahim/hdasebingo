@@ -67,6 +67,8 @@ interface UnwonDepositorItem {
   total_deposited: number;
   deposit_count: number;
   last_deposit_at: string | null;
+  total_withdrawn: number;
+  withdrawal_count: number;
   has_active_rule: boolean;
 }
 
@@ -216,12 +218,14 @@ export default function AdminTargetedWinners() {
   const [depThreshold, setDepThreshold] = useState<string>('500');
   const [depOp, setDepOp] = useState<'gte' | 'lte'>('gte');
   const [depWinFilter, setDepWinFilter] = useState<'zero' | 'all'>('zero');
+  const [depWdOp, setDepWdOp] = useState<'all' | 'lte' | 'gte'>('all');
+  const [depWdThreshold, setDepWdThreshold] = useState<string>('300');
   const [depSearch, setDepSearch] = useState('');
   const [depLoading, setDepLoading] = useState(false);
   const [depLoadingMore, setDepLoadingMore] = useState(false);
   const [depHasMore, setDepHasMore] = useState(false);
   const [depPlayers, setDepPlayers] = useState<UnwonDepositorItem[]>([]);
-  const [depSummary, setDepSummary] = useState({ total_matching: 0, total_deposits_sum: 0 });
+  const [depSummary, setDepSummary] = useState({ total_matching: 0, total_deposits_sum: 0, total_withdrawals_sum: 0 });
   const [copiedDepId, setCopiedDepId] = useState<string | null>(null);
 
   const searchTimerRef = useRef<any>(null);
@@ -259,10 +263,21 @@ export default function AdminTargetedWinners() {
   }, [fetchData]);
 
   const fetchZeroWinDepositors = useCallback(
-    async (opts?: { threshold?: string; op?: 'gte' | 'lte'; winFilter?: 'zero' | 'all'; q?: string; offset?: number; append?: boolean }) => {
+    async (opts?: {
+      threshold?: string;
+      op?: 'gte' | 'lte';
+      winFilter?: 'zero' | 'all';
+      wdOp?: 'all' | 'lte' | 'gte';
+      wdThreshold?: string;
+      q?: string;
+      offset?: number;
+      append?: boolean;
+    }) => {
       const th = opts?.threshold ?? depThreshold;
       const opVal = opts?.op ?? depOp;
       const wfVal = opts?.winFilter ?? depWinFilter;
+      const wdOpVal = opts?.wdOp ?? depWdOp;
+      const wdThVal = opts?.wdThreshold ?? depWdThreshold;
       const qVal = opts?.q ?? depSearch;
       const offsetVal = Math.max(0, opts?.offset ?? 0);
       const isAppend = Boolean(opts?.append && offsetVal > 0);
@@ -277,6 +292,8 @@ export default function AdminTargetedWinners() {
           threshold: String(Math.max(0, Number(th || 0))),
           op: opVal,
           win_filter: wfVal,
+          wd_op: wdOpVal,
+          wd_threshold: String(Math.max(0, Number(wdThVal || 0))),
           limit: String(pageSize),
           offset: String(offsetVal),
         });
@@ -325,6 +342,7 @@ export default function AdminTargetedWinners() {
         setDepSummary({
           total_matching: totalMatching,
           total_deposits_sum: Number(data.summary?.total_deposits_sum || 0),
+          total_withdrawals_sum: Number(data.summary?.total_withdrawals_sum || 0),
         });
       } catch (err: any) {
         if (reqSeq === depRequestSeqRef.current) {
@@ -337,7 +355,7 @@ export default function AdminTargetedWinners() {
         }
       }
     },
-    [depThreshold, depOp, depWinFilter, depSearch]
+    [depThreshold, depOp, depWinFilter, depWdOp, depWdThreshold, depSearch]
   );
 
   useEffect(() => {
@@ -349,7 +367,7 @@ export default function AdminTargetedWinners() {
     return () => {
       if (depFetchTimerRef.current) clearTimeout(depFetchTimerRef.current);
     };
-  }, [showDepositorsSheet, depThreshold, depOp, depWinFilter, depSearch, fetchZeroWinDepositors]);
+  }, [showDepositorsSheet, depThreshold, depOp, depWinFilter, depWdOp, depWdThreshold, depSearch, fetchZeroWinDepositors]);
 
   const handleCopyDepositorId = async (tid: string) => {
     try {
@@ -602,10 +620,11 @@ export default function AdminTargetedWinners() {
             </div>
             <div className="min-w-0">
               <p className="text-xs font-black leading-tight truncate">
-                Analyze Unwon Depositors ({depOp === 'gte' ? `${depThreshold || 500}+` : `≤${depThreshold || 500}`} ETB)
+                Analyze Depositors ({depOp === 'gte' ? `${depThreshold || 500}+` : `≤${depThreshold || 500}`} ETB
+                {depWdOp !== 'all' ? ` • Wd ${depWdOp === 'lte' ? '≤' : '≥'}${depWdThreshold || 300}` : ''})
               </p>
               <p className="text-[10px] font-semibold text-indigo-100 leading-tight truncate mt-0.5">
-                View players with total deposits &amp; 0 wins to copy their ID
+                Filter by total deposit, withdrawal (≤300 ETB) &amp; wins
               </p>
             </div>
           </div>
@@ -1418,10 +1437,10 @@ export default function AdminTargetedWinners() {
                 <div className="min-w-0">
                   <h3 className="text-sm font-black text-slate-800 truncate flex items-center gap-1.5">
                     <Users size={15} className="text-indigo-600 shrink-0" />
-                    <span>Unwon Depositors Support List</span>
+                    <span>Depositors Support List</span>
                   </h3>
                   <p className="text-[10px] font-semibold text-slate-400 truncate">
-                    Players needing Target Win support — copy ID &amp; enter manually
+                    Filter by deposit, withdrawal &amp; wins — copy ID to assign
                   </p>
                 </div>
                 <button
@@ -1523,14 +1542,96 @@ export default function AdminTargetedWinners() {
                 </div>
               </div>
 
+              {/* Dynamic Withdrawal Filter (All / <= Below / >= Above, e.g. 300 ETB and below) */}
+              <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[9.5px] font-black text-slate-500 uppercase tracking-wider shrink-0">
+                    Withdrawal
+                  </span>
+                  <div className="grid grid-cols-3 gap-1 bg-slate-200/70 p-0.5 rounded-xl flex-1">
+                    <button
+                      type="button"
+                      onClick={() => setDepWdOp('all')}
+                      className={`py-1 rounded-lg text-[10px] font-black transition-all ${
+                        depWdOp === 'all' ? 'bg-slate-800 text-white shadow-2xs' : 'text-slate-600'
+                      }`}
+                    >
+                      All Wd
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDepWdOp('lte');
+                        if (!depWdThreshold) setDepWdThreshold('300');
+                      }}
+                      className={`py-1 rounded-lg text-[10px] font-black transition-all ${
+                        depWdOp === 'lte' ? 'bg-violet-600 text-white shadow-2xs' : 'text-slate-600'
+                      }`}
+                    >
+                      &le; Below
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDepWdOp('gte');
+                        if (!depWdThreshold) setDepWdThreshold('300');
+                      }}
+                      className={`py-1 rounded-lg text-[10px] font-black transition-all ${
+                        depWdOp === 'gte' ? 'bg-teal-600 text-white shadow-2xs' : 'text-slate-600'
+                      }`}
+                    >
+                      &ge; Above
+                    </button>
+                  </div>
+                </div>
+
+                {depWdOp !== 'all' && (
+                  <div className="flex items-center gap-1 pt-0.5">
+                    <div className="grid grid-cols-5 gap-1 flex-1">
+                      {[0, 100, 300, 500, 1000].map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          onClick={() => setDepWdThreshold(String(amt))}
+                          className={`py-1 rounded-lg text-[10px] font-black border transition-all active:scale-95 ${
+                            Number(depWdThreshold) === amt
+                              ? 'bg-violet-600 text-white border-violet-600 shadow-2xs'
+                              : 'bg-white text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          {amt}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1 bg-violet-50 border border-violet-200 rounded-lg px-1.5 py-0.5 shrink-0">
+                      <span className="text-[10px] font-black text-violet-700">
+                        {depWdOp === 'lte' ? '≤' : '≥'}
+                      </span>
+                      <input
+                        type="number"
+                        min="0"
+                        value={depWdThreshold}
+                        onChange={(e) => setDepWdThreshold(e.target.value)}
+                        className="w-12 bg-white border border-violet-200 rounded-md px-1 py-0.5 text-[10.5px] font-black text-center text-slate-800 outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Summary Strip */}
-              <div className="flex items-center justify-between bg-indigo-50/90 border border-indigo-200 rounded-xl px-3 py-1.5 text-[10.5px]">
-                <span className="font-black text-indigo-800">
-                  Showing {depPlayers.length.toLocaleString('en-US')} of {depSummary.total_matching.toLocaleString('en-US')} player{depSummary.total_matching === 1 ? '' : 's'}
+              <div className="flex items-center justify-between gap-2 bg-indigo-50/90 border border-indigo-200 rounded-xl px-3 py-1.5 text-[10px]">
+                <span className="font-black text-indigo-800 truncate">
+                  {depPlayers.length.toLocaleString('en-US')} of {depSummary.total_matching.toLocaleString('en-US')} player{depSummary.total_matching === 1 ? '' : 's'}
                 </span>
-                <span className="font-black text-indigo-700">
-                  Deposits: {depSummary.total_deposits_sum.toLocaleString('en-US')} ETB
-                </span>
+                <div className="flex items-center gap-2 shrink-0 font-black">
+                  <span className="text-emerald-700">
+                    Dep: {depSummary.total_deposits_sum.toLocaleString('en-US')}
+                  </span>
+                  <span className="text-violet-700">
+                    Wd: {depSummary.total_withdrawals_sum.toLocaleString('en-US')}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -1588,8 +1689,8 @@ export default function AdminTargetedWinners() {
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-3 gap-1.5 bg-slate-50 rounded-xl p-2 border border-slate-100 text-center">
-                        <div>
+                      <div className="grid grid-cols-2 gap-1.5 bg-slate-50 rounded-xl p-2 border border-slate-100 text-center">
+                        <div className="bg-white rounded-lg py-1.5 px-2 border border-slate-100">
                           <p className="text-[9px] font-black text-slate-400 uppercase">Total Deposit</p>
                           <p className="text-xs font-black text-emerald-700">
                             {p.total_deposited.toLocaleString('en-US')} ETB
@@ -1598,7 +1699,20 @@ export default function AdminTargetedWinners() {
                             {p.deposit_count} deposit{p.deposit_count === 1 ? '' : 's'}
                           </p>
                         </div>
-                        <div>
+                        <div className="bg-white rounded-lg py-1.5 px-2 border border-slate-100">
+                          <p className="text-[9px] font-black text-slate-400 uppercase">Withdrawal</p>
+                          <p
+                            className={`text-xs font-black ${
+                              (p.total_withdrawn || 0) <= 300 ? 'text-violet-700' : 'text-amber-700'
+                            }`}
+                          >
+                            {(p.total_withdrawn || 0).toLocaleString('en-US')} ETB
+                          </p>
+                          <p className="text-[8.5px] font-semibold text-slate-400">
+                            {p.withdrawal_count || 0} withdrawal{(p.withdrawal_count || 0) === 1 ? '' : 's'}
+                          </p>
+                        </div>
+                        <div className="bg-white rounded-lg py-1.5 px-2 border border-slate-100">
                           <p className="text-[9px] font-black text-slate-400 uppercase">Win History</p>
                           <p
                             className={`text-xs font-black ${
@@ -1611,7 +1725,7 @@ export default function AdminTargetedWinners() {
                             {p.total_games} games played
                           </p>
                         </div>
-                        <div>
+                        <div className="bg-white rounded-lg py-1.5 px-2 border border-slate-100">
                           <p className="text-[9px] font-black text-slate-400 uppercase">Balance</p>
                           <p className="text-xs font-black text-slate-800">
                             {p.main_balance.toLocaleString('en-US')} ETB

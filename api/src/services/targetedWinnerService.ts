@@ -1007,6 +1007,8 @@ export interface ZeroWinDepositorFilter {
   threshold?: number;
   op?: 'gte' | 'lte';
   winFilter?: 'zero' | 'all';
+  wdThreshold?: number;
+  wdOp?: 'all' | 'lte' | 'gte';
   search?: string;
   limit?: number;
   offset?: number;
@@ -1025,6 +1027,8 @@ export interface ZeroWinDepositorItem {
   total_deposited: number;
   deposit_count: number;
   last_deposit_at: string | null;
+  total_withdrawn: number;
+  withdrawal_count: number;
   has_active_rule: boolean;
   created_at: string | null;
 }
@@ -1055,6 +1059,8 @@ interface AggregatedDepositorEntry {
   total_deposited: number;
   deposit_count: number;
   last_deposit_at: string | null;
+  total_withdrawn: number;
+  withdrawal_count: number;
   created_at: string | null;
 }
 
@@ -1065,9 +1071,10 @@ let depositorsFallbackCache: {
 const DEPOSITORS_CACHE_TTL_MS = 15_000;
 
 /**
- * Analyze all approved player deposits across the full database (1,000,000+ rows via SQL RPC
+ * Analyze all approved player deposits & withdrawals across the full database (1,000,000+ rows via SQL RPC
  * with deterministic keyset-ordered JS fallback) and return paginated chunks (default 10 per page)
- * matching the dynamic deposit threshold (>= or <= threshold, default >= 500 ETB).
+ * matching dynamic deposit threshold (>= or <= threshold, default >= 500 ETB), win filter, and
+ * withdrawal filter (all / <= wd_threshold / >= wd_threshold, e.g. <= 300 ETB).
  */
 export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilter = {}): Promise<{
   players: ZeroWinDepositorItem[];
@@ -1076,7 +1083,10 @@ export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilte
     threshold: number;
     op: 'gte' | 'lte';
     win_filter: 'zero' | 'all';
+    wd_threshold: number;
+    wd_op: 'all' | 'lte' | 'gte';
     total_deposits_sum: number;
+    total_withdrawals_sum: number;
     limit: number;
     offset: number;
     has_more: boolean;
@@ -1085,6 +1095,9 @@ export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilte
   const threshold = Math.max(0, Number(filter.threshold ?? 500) || 0);
   const op: 'gte' | 'lte' = filter.op === 'lte' ? 'lte' : 'gte';
   const winFilter: 'zero' | 'all' = filter.winFilter === 'all' ? 'all' : 'zero';
+  const wdThreshold = Math.max(0, Number(filter.wdThreshold ?? 300) || 0);
+  const wdOp: 'all' | 'lte' | 'gte' =
+    filter.wdOp === 'lte' ? 'lte' : filter.wdOp === 'gte' ? 'gte' : 'all';
   const cleanSearch = (filter.search || '').trim().toLowerCase().replace(/^@/, '');
   const limit = Math.max(1, Math.min(100, Math.floor(Number(filter.limit) || 10)));
   const offset = Math.max(0, Math.floor(Number(filter.offset) || 0));
@@ -1098,18 +1111,33 @@ export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilte
       p_search: cleanSearch,
       p_limit: limit,
       p_offset: offset,
+      p_wd_threshold: wdThreshold,
+      p_wd_op: wdOp,
     });
 
-    if (!rpcErr && rpcData && Array.isArray(rpcData.players) && rpcData.summary) {
+    if (
+      !rpcErr &&
+      rpcData &&
+      Array.isArray(rpcData.players) &&
+      rpcData.summary &&
+      rpcData.summary.total_withdrawals_sum !== undefined
+    ) {
       const totalMatching = Number(rpcData.summary.total_matching || 0);
       return {
-        players: rpcData.players,
+        players: rpcData.players.map((p: any) => ({
+          ...p,
+          total_withdrawn: Number(p.total_withdrawn || 0),
+          withdrawal_count: Number(p.withdrawal_count || 0),
+        })),
         summary: {
           total_matching: totalMatching,
           threshold,
           op,
           win_filter: winFilter,
+          wd_threshold: wdThreshold,
+          wd_op: wdOp,
           total_deposits_sum: Number(rpcData.summary.total_deposits_sum || 0),
+          total_withdrawals_sum: Number(rpcData.summary.total_withdrawals_sum || 0),
           limit,
           offset,
           has_more: Boolean(rpcData.summary.has_more ?? (offset + rpcData.players.length < totalMatching)),
@@ -1134,10 +1162,18 @@ export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilte
         return depositorsFallbackCache.rows;
       }
 
-      const [approvedDeposits, allUsers] = await Promise.all([
+      const [approvedDeposits, approvedWithdrawals, allUsers] = await Promise.all([
         fetchAllPaginatedRows(async (fromIdx, toIdx) => {
           return supabase
             .from('deposits')
+            .select('id, telegram_id, amount, created_at')
+            .eq('status', 'approved')
+            .order('id', { ascending: true })
+            .range(fromIdx, toIdx);
+        }),
+        fetchAllPaginatedRows(async (fromIdx, toIdx) => {
+          return supabase
+            .from('withdrawals')
             .select('id, telegram_id, amount, created_at')
             .eq('status', 'approved')
             .order('id', { ascending: true })
@@ -1165,6 +1201,16 @@ export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilte
         depMap.set(tid, cur);
       }
 
+      const wdMap = new Map<string, { total: number; count: number }>();
+      for (const w of approvedWithdrawals || []) {
+        const tid = String(w.telegram_id || '').trim();
+        if (!tid) continue;
+        const cur = wdMap.get(tid) || { total: 0, count: 0 };
+        cur.total += Number(w.amount || 0);
+        cur.count += 1;
+        wdMap.set(tid, cur);
+      }
+
       const combined: AggregatedDepositorEntry[] = [];
       for (const u of allUsers || []) {
         const tid = String(u.telegram_id || '').trim();
@@ -1174,6 +1220,7 @@ export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilte
 
         const dep = depMap.get(tid);
         if (!dep || dep.count === 0) continue;
+        const wd = wdMap.get(tid);
 
         combined.push({
           id: String(u.id),
@@ -1188,6 +1235,8 @@ export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilte
           total_deposited: Number(dep.total.toFixed(2)),
           deposit_count: dep.count,
           last_deposit_at: dep.lastAt,
+          total_withdrawn: Number((wd?.total || 0).toFixed(2)),
+          withdrawal_count: wd?.count || 0,
           created_at: u.created_at || null,
         });
       }
@@ -1208,6 +1257,7 @@ export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilte
   const activeRuleTids = new Set(activeRules.map((r) => String(r.telegram_id)));
   const matched: ZeroWinDepositorItem[] = [];
   let totalDepositsSum = 0;
+  let totalWithdrawalsSum = 0;
 
   for (const row of aggregatedRows) {
     if (winFilter === 'zero' && row.total_wins > 0) continue;
@@ -1215,12 +1265,16 @@ export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilte
     const matchesThreshold = op === 'lte' ? row.total_deposited <= threshold : row.total_deposited >= threshold;
     if (!matchesThreshold) continue;
 
+    if (wdOp === 'lte' && row.total_withdrawn > wdThreshold) continue;
+    if (wdOp === 'gte' && row.total_withdrawn < wdThreshold) continue;
+
     if (cleanSearch) {
       const hay = `${row.telegram_id} ${row.first_name || ''} ${row.username || ''}`.toLowerCase();
       if (!hay.includes(cleanSearch)) continue;
     }
 
     totalDepositsSum += row.total_deposited;
+    totalWithdrawalsSum += row.total_withdrawn;
     matched.push({
       ...row,
       has_active_rule: activeRuleTids.has(row.telegram_id),
@@ -1235,7 +1289,10 @@ export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilte
       threshold,
       op,
       win_filter: winFilter,
+      wd_threshold: wdThreshold,
+      wd_op: wdOp,
       total_deposits_sum: Number(totalDepositsSum.toFixed(2)),
+      total_withdrawals_sum: Number(totalWithdrawalsSum.toFixed(2)),
       limit,
       offset,
       has_more: offset + pagePlayers.length < matched.length,
