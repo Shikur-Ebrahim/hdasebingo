@@ -264,7 +264,7 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
       }
     }
 
-    const maxWindowMs = (isWatchedMatch || last_finished_game_participated) ? 45000 : 25000;
+    const maxWindowMs = (isWatchedMatch || last_finished_game_participated) ? 60000 : 30000;
     if (msSince < maxWindowMs) {
       last_finished_game = recentFinished;
       if (recentFinished.winner_cartela) {
@@ -370,15 +370,57 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
     let game = (gameRes as any)?.data;
     const user = (userRes as any)?.data;
 
-    // Fallback: If targetGameId wasn't found or was no longer waiting, find newest waiting game for this room & stake
+    // Fallback: Before falling back or auto-creating a waiting game, verify the game hasn't ALREADY started calling!
     if (!game) {
+      const { data: activeCalling } = await supabase
+        .from('bingo_games')
+        .select('id, status')
+        .eq('room_id', selectedRoomId)
+        .eq('stake', Number(requestedStake))
+        .eq('status', 'calling')
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (activeCalling) {
+        res.status(409).json({
+          error: 'Game just started! Moving to live round...',
+          game_started: true,
+          calling_game_id: activeCalling.id,
+        });
+        return;
+      }
+
+      if (targetGameId) {
+        const { data: targetCurrent } = await supabase
+          .from('bingo_games')
+          .select('id, status')
+          .eq('id', targetGameId)
+          .maybeSingle();
+        if (targetCurrent && targetCurrent.status !== 'waiting') {
+          res.status(409).json({
+            error: 'Game round just started! Refreshing...',
+            game_started: true,
+          });
+          return;
+        }
+      }
+
       const { data: fallbackGame } = await query.order('created_at', { ascending: false }).limit(1).maybeSingle();
       game = fallbackGame;
     }
 
-    // If still no waiting game, auto-create one immediately so player can always buy
+    // If still no active calling or waiting game, auto-create waiting game cleanly
     if (!game && selectedRoomId) {
-      game = await engine.createGame(selectedRoomId, Number(requestedStake));
+      const createdOrActive = await engine.createGame(selectedRoomId, Number(requestedStake));
+      if (createdOrActive && createdOrActive.status !== 'waiting') {
+        res.status(409).json({
+          error: 'Game just started! Moving to live round...',
+          game_started: true,
+        });
+        return;
+      }
+      game = createdOrActive;
     }
 
     if (!game) {

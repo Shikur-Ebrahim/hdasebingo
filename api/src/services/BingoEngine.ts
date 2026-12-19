@@ -279,7 +279,7 @@ class BingoEngine {
       await Promise.allSettled(dueWaitingGames.map(wg => this.handleWaiting(wg.game, wg.room)));
     }
 
-    if (now - this.lastWaitingSweepTime >= 800) {
+    if (now - this.lastWaitingSweepTime >= 500) {
       this.lastWaitingSweepTime = now;
       const otherWaiting = waitingGames.filter(wg => !dueWaitingGames.includes(wg));
       if (otherWaiting.length > 0) {
@@ -637,8 +637,8 @@ class BingoEngine {
           botUniqueCount = new Set(players.filter((r: any) => r.is_system).map((r: any) => r.telegram_id)).size;
         }
         if (botUniqueCount < botEnforce.minBots) {
-          // Hold transition rather than ever starting a game below configured minimum bots
-          const holdMs = botEnforce.minBots - botUniqueCount > 25 ? 3000 : 2000;
+          // Brief hold while fast progressive batch completes (never stall long on Ready...)
+          const holdMs = botEnforce.minBots - botUniqueCount > 35 ? 1800 : 1200;
           await supabase.from('bingo_games').update({
             start_at: new Date(Date.now() + holdMs).toISOString(),
             updated_at: new Date().toISOString(),
@@ -705,8 +705,9 @@ class BingoEngine {
     // Cache players in memory for instant, zero-database win checks during calling
     this.gamePlayersCache.set(game.id, players);
 
-    // Ball #1 is called immediately (0ms delay) on the next tick!
-    this.gameLastCallTime.set(game.id, 0);
+    // Give weak-connection clients ~1.8s to transition & play "Game Start" voice before Ball #1 fires!
+    const intervalMs = Number(cfg.call_interval_ms || 3000);
+    this.gameLastCallTime.set(game.id, Date.now() - Math.max(0, intervalMs - 1800));
 
     game.status = 'calling';
     const { error: startErr } = await supabase.from('bingo_games').update({

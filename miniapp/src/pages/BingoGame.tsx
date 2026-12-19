@@ -496,17 +496,18 @@ export default function BingoGame() {
   useEffect(() => {
     let cancel = false;
     const preload = async () => {
+      // Load game_start & bingo_win FIRST so start and celebration audio never wait on 1-75 MP3s!
       const allSrcs = [
-        ...Array.from({ length: 75 }, (_, i) => getAudioSrc(i + 1)),
-        '/audio/bingo/bingo_win.mp3',
         '/audio/bingo/game_start.mp3',
+        '/audio/bingo/bingo_win.mp3',
+        ...Array.from({ length: 75 }, (_, i) => getAudioSrc(i + 1)),
       ];
       for (let i = 0; i < allSrcs.length; i += 2) {
         if (cancel) break;
-        // Pause bulk MP3 preloading while actively in a live calling game so weak 3G connections
-        // dedicate 100% of bandwidth to ball calls & game-finish sync!
-        if (isCallingRef.current) {
-          await new Promise(r => setTimeout(r, 800));
+        // Once game_start & bingo_win (first 2 files) are cached, pause bulk MP3 preloading while
+        // actively in a live calling game so weak 3G connections prioritize live ball sync
+        if (i >= 2 && isCallingRef.current) {
+          await new Promise(r => setTimeout(r, 700));
           i -= 2;
           continue;
         }
@@ -519,7 +520,7 @@ export default function BingoGame() {
             } catch {}
           })
         );
-        await new Promise(r => setTimeout(r, 100));
+        await new Promise(r => setTimeout(r, 120));
       }
     };
     preload();
@@ -548,8 +549,14 @@ export default function BingoGame() {
     });
   }, []);
 
+  const callAudioSeqRef = useRef(0);
+  const specialAudioSeqRef = useRef(0);
+  const gameStartPlayedAtRef = useRef(0);
+  const delayedFirstBallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   // -- CORE WEBAUDIO PLAYER ------------------------
   const playViaWebAudio = useCallback(async (src: string, customGain?: number, isSpecial: boolean = false): Promise<boolean> => {
+    const seq = isSpecial ? ++specialAudioSeqRef.current : ++callAudioSeqRef.current;
     try {
       if (!audioCtxRef.current) {
         const AC = window.AudioContext || (window as any).webkitAudioContext;
@@ -559,16 +566,7 @@ export default function BingoGame() {
       if (!ctx) return false;
       if (ctx.state === 'suspended') await ctx.resume();
 
-      // If playing special (bingo_win), stop any active caller audio immediately so they NEVER overlap!
       if (isSpecial) {
-        if (activeCallSourceRef.current) {
-          try {
-            activeCallSourceRef.current.stop();
-            activeCallSourceRef.current.disconnect();
-          } catch {}
-          activeCallSourceRef.current = null;
-        }
-      } else {
         if (activeCallSourceRef.current) {
           try {
             activeCallSourceRef.current.stop();
@@ -589,6 +587,18 @@ export default function BingoGame() {
         }
         audioBuf = await decodeAudio(ctx, raw.slice(0));
         audioBufferCache.current.set(src, audioBuf);
+      }
+
+      // Abort if a newer sound of this category arrived while slow 3G was downloading/decoding!
+      const currentSeq = isSpecial ? specialAudioSeqRef.current : callAudioSeqRef.current;
+      if (seq !== currentSeq) return false;
+
+      if (!isSpecial && activeCallSourceRef.current) {
+        try {
+          activeCallSourceRef.current.stop();
+          activeCallSourceRef.current.disconnect();
+        } catch {}
+        activeCallSourceRef.current = null;
       }
 
       const source = ctx.createBufferSource();
@@ -627,6 +637,32 @@ export default function BingoGame() {
     setCallAnim(false);
     setTimeout(() => setCallAnim(true), 20);
 
+    // If game_start voice just started <1250ms ago, let it finish before calling Ball #1
+    const msSinceStartVoice = Date.now() - gameStartPlayedAtRef.current;
+    if (msSinceStartVoice < 1250) {
+      if (delayedFirstBallTimerRef.current) clearTimeout(delayedFirstBallTimerRef.current);
+      delayedFirstBallTimerRef.current = setTimeout(() => {
+        delayedFirstBallTimerRef.current = null;
+        if (soundEnabled && lastPlayedBallRef.current === cleanNum) {
+          const delayedSrc = getAudioSrc(cleanNum);
+          unlockAudio();
+          if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
+            playViaWebAudio(delayedSrc, undefined, false);
+          } else {
+            try {
+              const a = new Audio(delayedSrc);
+              callAudioRef.current = a;
+              a.volume = Math.min(1.0, Math.max(0.0, volume));
+              a.play().catch(() => { playViaWebAudio(delayedSrc, undefined, false); });
+            } catch {
+              playViaWebAudio(delayedSrc, undefined, false);
+            }
+          }
+        }
+      }, 1250 - msSinceStartVoice);
+      return;
+    }
+
     const src = getAudioSrc(cleanNum);
     unlockAudio();
 
@@ -652,14 +688,18 @@ export default function BingoGame() {
     }
   }, [soundEnabled, volume, unlockAudio, playViaWebAudio]);
 
-  // -- CELEBRATION --------------------------------------------------------------------------
-  // Plays ONLY the "Bingo!" announcement voice (/audio/bingo/bingo_win.mp3).
-  // Immediately stops all other sounds so Bingo! is crystal clear with zero overlap.
+  // -- CELEBRATION & GAME START SPECIAL VOICE ------------------------------------------------
   const playSpecial = useCallback((name: string = 'bingo_win') => {
     const src = `/audio/bingo/${name}.mp3`;
+    if (name === 'game_start') {
+      gameStartPlayedAtRef.current = Date.now();
+    } else if (delayedFirstBallTimerRef.current) {
+      clearTimeout(delayedFirstBallTimerRef.current);
+      delayedFirstBallTimerRef.current = null;
+    }
     unlockAudio();
 
-    // Stop caller voice immediately so "Bingo!" is loud, clear, and never overlaps
+    // Stop caller voice immediately so Bingo! / Game Start is crystal clear with zero overlap
     if (activeCallSourceRef.current) {
       try {
         activeCallSourceRef.current.stop();
@@ -810,9 +850,10 @@ export default function BingoGame() {
     if (celebratedGamesRef.current.has(finGame.id)) return;
     if (!finGame.winner_cartela && finGame.winner_first_name !== 'REMATCH') return;
 
-    // Guard: ignore stale games > 45s old (using server-synced clock so device clock skew never hides celebrations)
+    // Guard: ignore stale games > 60s old (using server-synced clock so device clock skew never hides celebrations)
     const serverNow = Date.now() + serverClockOffsetRef.current;
-    if (finGame.finished_at && (serverNow - new Date(finGame.finished_at).getTime()) > 45000) {
+    const finAgeMs = finGame.finished_at ? (serverNow - new Date(finGame.finished_at).getTime()) : 0;
+    if (finGame.finished_at && finAgeMs > 60000) {
       celebratedGamesRef.current.add(finGame.id);
       return;
     }
@@ -823,14 +864,22 @@ export default function BingoGame() {
       celebratedGamesRef.current.delete(oldest);
     }
 
-    // Immediately mark as finishing and save the finished game reference!
-    isFinishingRef.current = true;
-    setIsFinishing(true);
-    finishingGameRef.current = finGame;
+    // If finishing caught up quickly (< 6s), show the 3s winning-ball highlight then popup;
+    // if weak connection delayed delivery (>= 6s), show the celebration popup immediately!
+    const highlightDelayMs = finAgeMs >= 6000 ? 0 : 3000;
 
     // Preserve the user's cartelas so they remain on screen with marked numbers!
     if (myCartelasRef.current && myCartelasRef.current.length > 0) {
       finishedCartelasRef.current = myCartelasRef.current;
+    }
+    finishingGameRef.current = finGame;
+
+    if (highlightDelayMs > 0) {
+      isFinishingRef.current = true;
+      setIsFinishing(true);
+    } else {
+      isFinishingRef.current = false;
+      setIsFinishing(false);
     }
 
     // 1. Ensure game state is updated with this finished game's final called numbers & state
@@ -843,8 +892,8 @@ export default function BingoGame() {
     const finalCalled = finGame.called_numbers || [];
     const finalBall = finalCalled.length > 0 ? Number(finalCalled[finalCalled.length - 1]) : null;
 
-    // 2. Play the final winning ball call sound so voice announces the ball
-    if (finalBall && finalBall !== lastPlayedBallRef.current) {
+    // 2. Play the final winning ball call sound only during the fresh 3s highlight
+    if (highlightDelayMs > 0 && finalBall && finalBall !== lastPlayedBallRef.current) {
       lastPlayedBallRef.current = finalBall;
       playCallAudio(finalBall);
       if (typeof WebApp !== 'undefined' && WebApp?.HapticFeedback) {
@@ -852,10 +901,7 @@ export default function BingoGame() {
       }
     }
 
-    // 3. Keep live calling board visible for EXACTLY 3 SECONDS (3000ms):
-    // - The final ball called in the caller circle
-    // - The final number marked in orange on the winning cartela!
-    // - "Waiting..." is NEVER visible!
+    // 3. After highlightDelayMs (3s normal, 0ms weak-network catchup), show celebration popup
     if (finishingDelayTimerRef.current) clearTimeout(finishingDelayTimerRef.current);
     finishingDelayTimerRef.current = setTimeout(() => {
       finishingDelayTimerRef.current = null;
@@ -954,7 +1000,7 @@ export default function BingoGame() {
             }
           }).catch(() => {});
       }
-    }, 3000);
+    }, highlightDelayMs);
   }, [user?.telegram_id, playSpecial, playCallAudio, dismissCelebration]);
   triggerCelebrationRef.current = triggerCelebration;
 
@@ -1168,28 +1214,43 @@ export default function BingoGame() {
 
   useEffect(() => {
     if (!game || game.status !== "waiting") return;
+    let fastTransitionTimer: ReturnType<typeof setInterval> | null = null;
     const update = () => {
       if (document.visibilityState === 'hidden') return;
       const serverNow = Date.now() + serverClockOffsetRef.current;
       const left = Math.max(0, Math.ceil((new Date(game.start_at).getTime() - serverNow) / 1000));
       setTimeLeft(left);
       if (left === 0) {
-        fetchState(true);
+        fetchState(false);
+        // Fast 550ms catch-up polls while at 0s so Calling Board appears immediately
+        if (!fastTransitionTimer) {
+          fastTransitionTimer = setInterval(() => {
+            if (document.visibilityState === 'visible' && !isFinishingRef.current && !celebrationRef.current) {
+              fetchState(false);
+            }
+          }, 550);
+        }
+      } else if (fastTransitionTimer) {
+        clearInterval(fastTransitionTimer);
+        fastTransitionTimer = null;
       }
     };
     update();
     const id = setInterval(update, 1000);
-    return () => clearInterval(id);
+    return () => {
+      clearInterval(id);
+      if (fastTransitionTimer) clearInterval(fastTransitionTimer);
+    };
   }, [game?.status, game?.start_at, fetchState]);
 
-  // Fast polling fallback: keeps game state, balls, players, cartelas & finish status synced reliably on weak connections
+  // Fast polling fallback: keeps game state, balls, players, cartelas & finish status synced reliably (1000ms)
   useEffect(() => {
     if (!selectedStake) return;
     const pollId = setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       if (isFinishingRef.current || celebrationRef.current) return;
       fetchState(false);
-    }, 1200);
+    }, 1000);
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && !isFinishingRef.current && !celebrationRef.current) {
@@ -1223,11 +1284,8 @@ export default function BingoGame() {
     prevTimeLeftRef.current = timeLeft;
   }, [timeLeft]);
 
-  // Play game_start.mp3 ONLY when:
-  // 1. User has bought cartelas for this game (myCartelas.length > 0)
-  // 2. Sound is enabled
-  // 3. Not already played for this game ID
-  // 4. Either countdown reached 0 (was actively counting down 1..10s -> 0s) OR game transitioned to 'calling' before balls are called
+  // Play game_start.mp3 when user has bought cartelas and game reaches 0s or enters 'calling' (up to 3 balls
+  // already called, so slow 3G connections still play the start sound cleanly!)
   useEffect(() => {
     if (!game) return;
     if (myCartelas.length === 0) return; // User hasn't bought any cartela - NEVER play!
@@ -1240,7 +1298,7 @@ export default function BingoGame() {
     const playerCount = Math.max(uniquePlayers || 0, game?.total_players || 0, taken.length || 0);
     const hasMinPlayers = playerCount >= 2;
     const isCountingDownToZero = hasMinPlayers && game.status === 'waiting' && timeLeft === 0 && prevTimeLeftRef.current > 0 && prevTimeLeftRef.current <= 10;
-    const isJustStartingCalling = game.status === 'calling' && calledCount === 0;
+    const isJustStartingCalling = game.status === 'calling' && calledCount <= 3;
 
     if (isCountingDownToZero || isJustStartingCalling) {
       introPlayedRef.current = gid;
@@ -1271,6 +1329,7 @@ export default function BingoGame() {
     return () => {
       if (celebrationTimerRef.current) clearTimeout(celebrationTimerRef.current);
       if (finishingDelayTimerRef.current) clearTimeout(finishingDelayTimerRef.current);
+      if (delayedFirstBallTimerRef.current) clearTimeout(delayedFirstBallTimerRef.current);
     };
   }, []);
 
@@ -1511,10 +1570,13 @@ export default function BingoGame() {
     const prizePercent = newUniquePlayers >= 3 ? 0.8 : 1.0;
     setGame(prev => prev ? { ...prev, prize_pool: Math.floor(rawPool * prizePercent) } : prev);
 
+    const joinCtrl = new AbortController();
+    const joinTimeout = setTimeout(() => joinCtrl.abort(), 10000);
     try {
       const r = await fetch(`${API}/bingo/join`, {
         method: "POST",
         headers: hdrs(),
+        signal: joinCtrl.signal,
         body: JSON.stringify({
           cartela_number: seat,
           stake: selectedStake,
@@ -1524,7 +1586,7 @@ export default function BingoGame() {
           is_manual: !autoMark,
         })
       });
-      const d = await r.json();
+      const d = await r.json().catch(() => ({}));
       if (r.ok) {
         if (d.server_time) {
           const st = new Date(d.server_time).getTime();
@@ -1549,20 +1611,23 @@ export default function BingoGame() {
         }
         refreshUser();
       } else {
-        // Rollback optimistic update on error
+        // Rollback optimistic update on error (409 means calling round already started -> sync cleanly)
         setMyCartelas(prev => prev.filter(c => c.cartela_number !== seat));
         setTaken(prev => prev.filter(n => n !== seat));
         useGameStore.setState(s => ({ user: s.user ? { ...s.user, main_balance: mainBal, bonus_balance: bonusBal } : s.user }));
         setErrMsg(d.error ?? "Could not join.");
-        fetchState();
+        fetchState(true);
       }
     } catch {
-      // Rollback on network error
+      // Rollback on timeout or network error, then re-sync server truth in case join actually landed
       setMyCartelas(prev => prev.filter(c => c.cartela_number !== seat));
       setTaken(prev => prev.filter(n => n !== seat));
       useGameStore.setState(s => ({ user: s.user ? { ...s.user, main_balance: mainBal, bonus_balance: bonusBal } : s.user }));
-      setErrMsg("Network error");
+      setErrMsg(language === 'am' ? 'የኔትወርክ መዘግየት — ሁኔታው እየታደሰ ነው...' : 'Slow connection — refreshing table...');
+      fetchState(true);
+      refreshUser();
     } finally {
+      clearTimeout(joinTimeout);
       pendingPurchasesRef.current.delete(seat);
       setBuying(null);
     }

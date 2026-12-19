@@ -931,41 +931,41 @@ export class SystemPlayerService {
     const timeSinceLastJoin = now - lastJoin;
 
     // Progressive pacing so bots join steadily across the exact 30-second waiting countdown
-    // like real players — finishing ~1.5s before calling with zero giant bursts or overruns.
-    const maxProgressiveBatch = Math.max(12, Math.min(35, Math.ceil(targetBots / 7)));
+    // like real players — finishing by ~2.5s before calling with zero giant bursts or Ready... stalls.
+    const maxProgressiveBatch = Math.max(15, Math.min(45, Math.ceil(targetBots / 6)));
     let countToAdd = 1;
 
     if (isWaiterMode && currentBotCount === 0) {
       // Waiter bot mode: First opponent bot joins IMMEDIATELY with zero delay
       countToAdd = 1;
-    } else if (forceImmediate || remainingSec <= 1.5) {
-      // Final stretch (<1.5s left) or pre-start check:
-      // Cap per-wave batch at maxProgressiveBatch so we NEVER dump 100+ bots in a single sudden spike;
-      // if bots are still short of minBots, BingoEngine holds start_at briefly while they join smoothly.
-      if (needed > maxProgressiveBatch && !isWaiterMode) {
-        if (lastJoin > 0 && timeSinceLastJoin < 450) return;
-        countToAdd = maxProgressiveBatch;
+    } else if (forceImmediate || remainingSec <= 2.5) {
+      // Final 2.5s or pre-start check: finish remaining missing bots cleanly & briskly
+      // so all minBots..targetBots are 100% seated BEFORE countdown hits 0s!
+      const finalBatchCap = forceImmediate ? 75 : Math.max(45, maxProgressiveBatch);
+      if (needed > finalBatchCap && !isWaiterMode) {
+        if (lastJoin > 0 && timeSinceLastJoin < 250) return;
+        countToAdd = finalBatchCap;
       } else {
         countToAdd = needed;
       }
     } else {
-      // Adaptive wave interval (~1.5-2.0s for small pools, ~750ms brisk steady waves for 50-220+ bots)
+      // Adaptive wave interval (~1.4s for small pools, ~600ms brisk steady waves for 50-220+ bots)
       const baseIntervalMs =
-        needed <= 12
-          ? 1600
+        needed <= 15
+          ? 1400
           : needed <= 40
-            ? 1000
-            : 700;
-      const targetIntervalMs = Math.max(650, Math.min(2000, baseIntervalMs));
+            ? 900
+            : 600;
+      const targetIntervalMs = Math.max(550, Math.min(1800, baseIntervalMs));
       if (lastJoin > 0 && timeSinceLastJoin < targetIntervalMs) return;
 
-      const availableMs = Math.max(900, (remainingSec - 1.5) * 1000);
-      // Account for ~950-1100ms real engine sweep+DB cycle time so waves naturally finish by 1.5s remaining
-      const effectiveCycleMs = Math.max(1050, targetIntervalMs);
+      const availableMs = Math.max(700, (remainingSec - 2.5) * 1000);
+      // Account for real sweep+DB cycle time so waves finish ~2.5s BEFORE start_at hits 0s
+      const effectiveCycleMs = Math.max(750, targetIntervalMs);
       const intervalsRemaining = Math.max(1, availableMs / effectiveCycleMs);
       const idealWave = needed / intervalsRemaining;
-      // Add subtle natural human-like variance (+/- 20%) while staying proportional to remaining need
-      const jitter = 0.82 + Math.random() * 0.36;
+      // Add subtle natural human-like variance (+/- 18%) while staying proportional to remaining need
+      const jitter = 0.84 + Math.random() * 0.34;
       const paced = Math.max(1, Math.round(idealWave * jitter));
       countToAdd = Math.min(needed, Math.max(1, Math.min(maxProgressiveBatch, paced)));
     }
