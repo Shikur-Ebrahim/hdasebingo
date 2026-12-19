@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { fetchAllPaginatedRows } from './financialAuditService';
 
 export const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
 export const DEFAULT_INVITER_RATE_PCT = 10;
@@ -359,19 +360,30 @@ export function resolvePeriodCutoffIso(period?: string): string | null {
  */
 export async function buildInviterDetailsAnalytics(
   inviter: any,
-  periodCutoffIso: string | null = null
+  periodCutoffIso: string | null = null,
+  options?: {
+    commLimit?: number;
+    commOffset?: number;
+    invLimit?: number;
+    invOffset?: number;
+    wdLimit?: number;
+    wdOffset?: number;
+  }
 ) {
   const telegramId = String(inviter.telegram_id);
   const commissionRate = Number((inviter as any).inviter_commission_rate ?? DEFAULT_INVITER_RATE_PCT);
 
-  // 1. Fetch all invited users
-  const { data: invitedUsersRaw } = await supabase
-    .from('users')
-    .select('id, telegram_id, first_name, username, created_at')
-    .or(`inviter_id.eq.${inviter.id},inviter_id.eq.${telegramId}`)
-    .order('created_at', { ascending: false });
+  // 1. Fetch all invited users safely across >1,000 rows
+  const allInvitedUsers = await fetchAllPaginatedRows<any>(async (fromIdx, toIdx) =>
+    supabase
+      .from('users')
+      .select('id, telegram_id, first_name, username, created_at')
+      .or(`inviter_id.eq.${inviter.id},inviter_id.eq.${telegramId}`)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(fromIdx, toIdx)
+  );
 
-  const allInvitedUsers = invitedUsersRaw || [];
   const invitedMap = new Map<string, any>();
   for (const u of allInvitedUsers) {
     invitedMap.set(u.telegram_id, u);
@@ -381,53 +393,64 @@ export async function buildInviterDetailsAnalytics(
     ? allInvitedUsers.filter((u: any) => u.created_at >= periodCutoffIso)
     : allInvitedUsers;
 
-  // 2. Fetch commission records
-  let commQuery = supabase
-    .from('inviter_commissions')
-    .select('*')
-    .or(`inviter_id.eq.${inviter.id},inviter_telegram_id.eq.${telegramId}`)
-    .order('created_at', { ascending: false })
-    .limit(1000);
-  if (periodCutoffIso) {
-    commQuery = commQuery.gte('created_at', periodCutoffIso);
-  }
-  const { data: commRows, error: commErr } = await commQuery;
-  const commissions: any[] = !commErr && commRows ? commRows : [];
+  // 2. Fetch commission records safely across >1,000 rows
+  const commissions: any[] = await fetchAllPaginatedRows<any>(async (fromIdx, toIdx) => {
+    let q = supabase
+      .from('inviter_commissions')
+      .select('*')
+      .or(`inviter_id.eq.${inviter.id},inviter_telegram_id.eq.${telegramId}`)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .range(fromIdx, toIdx);
+    if (periodCutoffIso) {
+      q = q.gte('created_at', periodCutoffIso);
+    }
+    return q;
+  }).catch(() => []);
 
-  // 3. Approved deposits across all invited users
+  // 3. Approved deposits across all invited users (batched in chunks of 500 + paginated >1,000)
   const invitedTgIds = allInvitedUsers.map((u: any) => u.telegram_id).filter(Boolean);
   const userDepositTotals: Record<string, { total_deposited: number; deposit_count: number }> = {};
   if (invitedTgIds.length > 0) {
-    let depQuery = supabase
-      .from('deposits')
-      .select('telegram_id, amount, created_at')
-      .in('telegram_id', invitedTgIds)
-      .eq('status', 'approved');
-    if (periodCutoffIso) {
-      depQuery = depQuery.gte('created_at', periodCutoffIso);
-    }
-    const { data: depRows } = await depQuery;
+    for (let i = 0; i < invitedTgIds.length; i += 500) {
+      const chunk = invitedTgIds.slice(i, i + 500);
+      const depRows = await fetchAllPaginatedRows<any>(async (fromIdx, toIdx) => {
+        let q = supabase
+          .from('deposits')
+          .select('id, telegram_id, amount, created_at')
+          .in('telegram_id', chunk)
+          .eq('status', 'approved')
+          .order('id', { ascending: true })
+          .range(fromIdx, toIdx);
+        if (periodCutoffIso) {
+          q = q.gte('created_at', periodCutoffIso);
+        }
+        return q;
+      });
 
-    for (const d of depRows || []) {
-      if (!userDepositTotals[d.telegram_id]) {
-        userDepositTotals[d.telegram_id] = { total_deposited: 0, deposit_count: 0 };
+      for (const d of depRows) {
+        if (!userDepositTotals[d.telegram_id]) {
+          userDepositTotals[d.telegram_id] = { total_deposited: 0, deposit_count: 0 };
+        }
+        userDepositTotals[d.telegram_id].total_deposited += Number(d.amount || 0);
+        userDepositTotals[d.telegram_id].deposit_count += 1;
       }
-      userDepositTotals[d.telegram_id].total_deposited += Number(d.amount || 0);
-      userDepositTotals[d.telegram_id].deposit_count += 1;
     }
   }
 
-  // 4. Recent withdrawals for this inviter
+  // 4. Withdrawals for this inviter (total count + paginated slice)
+  const wdLimit = Math.max(1, Math.min(100, options?.wdLimit ?? 10));
+  const wdOffset = Math.max(0, options?.wdOffset ?? 0);
   let withQuery = supabase
     .from('withdrawals')
-    .select('id, amount, net_amount, fee_amount, status, account_name, account_number, created_at, withdrawal_methods(type)')
+    .select('id, amount, net_amount, fee_amount, status, account_name, account_number, created_at, withdrawal_methods(type)', { count: 'exact' })
     .eq('telegram_id', telegramId)
     .order('created_at', { ascending: false })
-    .limit(50);
+    .range(wdOffset, wdOffset + wdLimit - 1);
   if (periodCutoffIso) {
     withQuery = withQuery.gte('created_at', periodCutoffIso);
   }
-  const { data: recentWithdrawals } = await withQuery;
+  const { data: recentWithdrawals, count: totalWithdrawalsCount } = await withQuery;
 
   // 5. Enrich commissions & aggregate stats
   let totalTrackedDepositAmount = 0;
@@ -534,6 +557,16 @@ export async function buildInviterDetailsAnalytics(
 
   const botUsername = process.env.BOT_USERNAME || process.env.VITE_BOT_USERNAME || 'hdasebingo_bot';
 
+  const commLimit = Math.max(1, Math.min(100, options?.commLimit ?? 10));
+  const commOffset = Math.max(0, options?.commOffset ?? 0);
+  const invLimit = Math.max(1, Math.min(100, options?.invLimit ?? 10));
+  const invOffset = Math.max(0, options?.invOffset ?? 0);
+
+  const pagedCommissions = enrichedCommissions.slice(commOffset, commOffset + commLimit);
+  const pagedInvitedUsers = enrichedInvitedUsers.slice(invOffset, invOffset + invLimit);
+  const wdList = recentWithdrawals || [];
+  const wdTotal = Number(totalWithdrawalsCount ?? wdList.length);
+
   return {
     inviter: {
       id: inviter.id,
@@ -551,7 +584,7 @@ export async function buildInviterDetailsAnalytics(
     },
     stats: {
       total_invited: invitedUsers.length,
-      deposited_invited_count: invitedUsers.filter(
+      deposited_invited_count: allInvitedUsers.filter(
         (u: any) => (userDepositTotals[u.telegram_id]?.deposit_count || 0) > 0
       ).length,
       total_invitee_deposits: Number(Math.max(totalAllInviteeDeposits, totalTrackedDepositAmount).toFixed(2)),
@@ -560,9 +593,19 @@ export async function buildInviterDetailsAnalytics(
       released_count: releasedCount,
       pending_count: pendingCount,
     },
-    commissions: enrichedCommissions,
-    invited_users: enrichedInvitedUsers,
-    recent_withdrawals: recentWithdrawals || [],
+    counts: {
+      commissions_total: enrichedCommissions.length,
+      invited_total: enrichedInvitedUsers.length,
+      withdrawals_total: wdTotal,
+    },
+    pagination: {
+      commissions_has_more: commOffset + pagedCommissions.length < enrichedCommissions.length,
+      invited_has_more: invOffset + pagedInvitedUsers.length < enrichedInvitedUsers.length,
+      withdrawals_has_more: wdOffset + wdList.length < wdTotal,
+    },
+    commissions: pagedCommissions,
+    invited_users: pagedInvitedUsers,
+    recent_withdrawals: wdList,
   };
 }
 

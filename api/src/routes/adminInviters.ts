@@ -6,6 +6,7 @@ import {
   buildInviterDetailsAnalytics,
   resolvePeriodCutoffIso,
 } from '../services/inviterService';
+import { fetchAllPaginatedRows } from '../services/financialAuditService';
 
 const router = Router();
 router.use(validateTelegramAuth);
@@ -57,33 +58,61 @@ async function fetchInviterUserByTelegramId(telegramId: string) {
   return inviter;
 }
 
-// ── GET /api/admin/inviters?period=all|today|7d|30d ──────────────────────────
+// ── GET /api/admin/inviters?period=today|all|7d|30d&q=...&limit=10&offset=0 ──
 router.get('/', async (req: AuthRequest, res) => {
   try {
-    const period = typeof req.query.period === 'string' ? req.query.period : 'all';
+    const period = typeof req.query.period === 'string' && req.query.period ? req.query.period : 'today';
+    const searchQ = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase().replace(/^@/, '') : '';
+    const limit = Math.max(1, Math.min(100, parseInt(String(req.query.limit || '10'), 10) || 10));
+    const offset = Math.max(0, parseInt(String(req.query.offset || '0'), 10) || 0);
     const cutoffIso = resolvePeriodCutoffIso(period);
 
-    // 1. Fetch all users with role = 'inviter'
-    let { data: invitersRaw, error: invErr } = await supabase
-      .from('users')
-      .select('id, telegram_id, username, first_name, role, status, main_balance, bonus_balance, inviter_commission_rate, withdrawal_locked, created_at')
-      .eq('role', 'inviter')
-      .order('created_at', { ascending: false });
+    // 1. Fetch inviters (apply server-side search when provided; paginated >1,000 safely)
+    let missingInviterCols = false;
+    let inviters: any[] = [];
+    try {
+      inviters = await fetchAllPaginatedRows<any>(async (fromIdx, toIdx) => {
+        let q = supabase
+          .from('users')
+          .select('id, telegram_id, username, first_name, role, status, main_balance, bonus_balance, inviter_commission_rate, withdrawal_locked, created_at')
+          .eq('role', 'inviter')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(fromIdx, toIdx);
+        if (searchQ) {
+          q = q.or(`telegram_id.ilike.%${searchQ}%,username.ilike.%${searchQ}%,first_name.ilike.%${searchQ}%`);
+        }
+        return q;
+      });
+    } catch (invErr: any) {
+      if (invErr?.message?.includes('inviter_commission_rate') || invErr?.message?.includes('withdrawal_locked')) {
+        missingInviterCols = true;
+      } else {
+        throw invErr;
+      }
+    }
 
-    if (invErr && (invErr.message?.includes('inviter_commission_rate') || invErr.message?.includes('withdrawal_locked'))) {
-      const fb = await supabase
-        .from('users')
-        .select('id, telegram_id, username, first_name, role, status, main_balance, bonus_balance, created_at')
-        .eq('role', 'inviter')
-        .order('created_at', { ascending: false });
-      invitersRaw = (fb.data || []).map((u: any) => ({
+    if (missingInviterCols) {
+      const fb = await fetchAllPaginatedRows<any>(async (fromIdx, toIdx) => {
+        let q = supabase
+          .from('users')
+          .select('id, telegram_id, username, first_name, role, status, main_balance, bonus_balance, created_at')
+          .eq('role', 'inviter')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(fromIdx, toIdx);
+        if (searchQ) {
+          q = q.or(`telegram_id.ilike.%${searchQ}%,username.ilike.%${searchQ}%,first_name.ilike.%${searchQ}%`);
+        }
+        return q;
+      });
+      inviters = fb.map((u: any) => ({
         ...u,
         inviter_commission_rate: DEFAULT_INVITER_RATE_PCT,
         withdrawal_locked: false,
       }));
     }
 
-    const inviters = invitersRaw || [];
     if (inviters.length === 0) {
       res.json({
         period,
@@ -95,6 +124,7 @@ router.get('/', async (req: AuthRequest, res) => {
           total_unlocked_commission: 0,
           total_pending_commission: 0,
         },
+        pagination: { total: 0, limit, offset, hasMore: false },
         inviters: [],
       });
       return;
@@ -109,14 +139,22 @@ router.get('/', async (req: AuthRequest, res) => {
       refToInviterTg.set(String(inv.telegram_id), String(inv.telegram_id));
     }
 
-    // 2. Fetch all users referred by any of these inviters
+    // 2. Fetch all users referred by any of these inviters (chunked + paginated past 1,000 rows)
     const allRefs = Array.from(inviterRefSet);
-    const { data: invitedUsersRaw } = await supabase
-      .from('users')
-      .select('id, telegram_id, inviter_id, created_at')
-      .in('inviter_id', allRefs);
+    const allInvitedUsers: any[] = [];
+    for (let i = 0; i < allRefs.length; i += 200) {
+      const refChunk = allRefs.slice(i, i + 200);
+      const batchUsers = await fetchAllPaginatedRows<any>(async (fromIdx, toIdx) =>
+        supabase
+          .from('users')
+          .select('id, telegram_id, inviter_id, created_at')
+          .in('inviter_id', refChunk)
+          .order('id', { ascending: true })
+          .range(fromIdx, toIdx)
+      );
+      allInvitedUsers.push(...batchUsers);
+    }
 
-    const allInvitedUsers = invitedUsersRaw || [];
     const invitedByInviter = new Map<string, Set<string>>();
     const periodInvitedByInviter = new Map<string, number>();
 
@@ -130,37 +168,48 @@ router.get('/', async (req: AuthRequest, res) => {
       }
     }
 
-    // 3. Fetch inviter_commissions across all inviters
+    // 3. Fetch inviter_commissions across matching inviters
     const inviterIds = inviters.map((i: any) => i.id);
-    let commQuery = supabase
-      .from('inviter_commissions')
-      .select('inviter_id, inviter_telegram_id, invited_telegram_id, deposit_amount, commission_amount, status, created_at')
-      .in('inviter_id', inviterIds);
-    if (cutoffIso) {
-      commQuery = commQuery.gte('created_at', cutoffIso);
+    const commissions: any[] = [];
+    for (let i = 0; i < inviterIds.length; i += 200) {
+      const idChunk = inviterIds.slice(i, i + 200);
+      const cRows = await fetchAllPaginatedRows<any>(async (fromIdx, toIdx) => {
+        let q = supabase
+          .from('inviter_commissions')
+          .select('id, inviter_id, inviter_telegram_id, invited_telegram_id, deposit_amount, commission_amount, status, created_at')
+          .in('inviter_id', idChunk)
+          .order('id', { ascending: true })
+          .range(fromIdx, toIdx);
+        if (cutoffIso) {
+          q = q.gte('created_at', cutoffIso);
+        }
+        return q;
+      }).catch(() => []);
+      commissions.push(...cRows);
     }
-    const { data: commRows, error: commErr } = await commQuery;
-    const commissions = !commErr && commRows ? commRows : [];
 
-    // 4. Fetch approved deposits for all invited users to ensure pre-commission or total deposits are included
+    // 4. Fetch approved deposits for all invited users (chunked & paginated)
     const allInvitedTgIds = Array.from(
       new Set(allInvitedUsers.map((u: any) => String(u.telegram_id)).filter(Boolean))
     );
     const depByUserTg = new Map<string, { total: number; count: number }>();
     if (allInvitedTgIds.length > 0) {
-      // Chunk in batches of 500 to avoid oversized IN clauses
-      for (let i = 0; i < allInvitedTgIds.length; i += 500) {
-        const chunk = allInvitedTgIds.slice(i, i + 500);
-        let depQuery = supabase
-          .from('deposits')
-          .select('telegram_id, amount, created_at')
-          .in('telegram_id', chunk)
-          .eq('status', 'approved');
-        if (cutoffIso) {
-          depQuery = depQuery.gte('created_at', cutoffIso);
-        }
-        const { data: depRows } = await depQuery;
-        for (const d of depRows || []) {
+      for (let i = 0; i < allInvitedTgIds.length; i += 400) {
+        const chunk = allInvitedTgIds.slice(i, i + 400);
+        const depRows = await fetchAllPaginatedRows<any>(async (fromIdx, toIdx) => {
+          let depQuery = supabase
+            .from('deposits')
+            .select('id, telegram_id, amount, created_at')
+            .in('telegram_id', chunk)
+            .eq('status', 'approved')
+            .order('id', { ascending: true })
+            .range(fromIdx, toIdx);
+          if (cutoffIso) {
+            depQuery = depQuery.gte('created_at', cutoffIso);
+          }
+          return depQuery;
+        });
+        for (const d of depRows) {
           const k = String(d.telegram_id);
           const cur = depByUserTg.get(k) || { total: 0, count: 0 };
           cur.total += Number(d.amount || 0);
@@ -262,8 +311,13 @@ router.get('/', async (req: AuthRequest, res) => {
       if (b.total_invitee_deposits !== a.total_invitee_deposits) {
         return b.total_invitee_deposits - a.total_invitee_deposits;
       }
-      return b.total_invited - a.total_invited;
+      if (b.total_invited !== a.total_invited) {
+        return b.total_invited - a.total_invited;
+      }
+      return String(a.telegram_id).localeCompare(String(b.telegram_id));
     });
+
+    const pagedList = list.slice(offset, offset + limit);
 
     res.json({
       period,
@@ -275,7 +329,13 @@ router.get('/', async (req: AuthRequest, res) => {
         total_unlocked_commission: Number(sumUnlocked.toFixed(2)),
         total_pending_commission: Number(sumPending.toFixed(2)),
       },
-      inviters: list,
+      pagination: {
+        total: list.length,
+        limit,
+        offset,
+        hasMore: offset + pagedList.length < list.length,
+      },
+      inviters: pagedList,
     });
   } catch (err: any) {
     console.error('Error loading admin inviters list:', err);
@@ -283,11 +343,17 @@ router.get('/', async (req: AuthRequest, res) => {
   }
 });
 
-// ── GET /api/admin/inviters/:telegramId?period=all|today|7d|30d ──────────────
+// ── GET /api/admin/inviters/:telegramId?period=today|all|7d|30d ──────────────
 router.get('/:telegramId', async (req: AuthRequest, res) => {
   try {
     const targetTid = String(req.params.telegramId).trim();
-    const period = typeof req.query.period === 'string' ? req.query.period : 'all';
+    const period = typeof req.query.period === 'string' && req.query.period ? req.query.period : 'today';
+    const commLimit = Math.max(1, Math.min(100, parseInt(String(req.query.comm_limit || '10'), 10) || 10));
+    const commOffset = Math.max(0, parseInt(String(req.query.comm_offset || '0'), 10) || 0);
+    const invLimit = Math.max(1, Math.min(100, parseInt(String(req.query.inv_limit || '10'), 10) || 10));
+    const invOffset = Math.max(0, parseInt(String(req.query.inv_offset || '0'), 10) || 0);
+    const wdLimit = Math.max(1, Math.min(100, parseInt(String(req.query.wd_limit || '10'), 10) || 10));
+    const wdOffset = Math.max(0, parseInt(String(req.query.wd_offset || '0'), 10) || 0);
     const cutoffIso = resolvePeriodCutoffIso(period);
 
     const inviter = await fetchInviterUserByTelegramId(targetTid);
@@ -296,7 +362,14 @@ router.get('/:telegramId', async (req: AuthRequest, res) => {
       return;
     }
 
-    const details = await buildInviterDetailsAnalytics(inviter, cutoffIso);
+    const details = await buildInviterDetailsAnalytics(inviter, cutoffIso, {
+      commLimit,
+      commOffset,
+      invLimit,
+      invOffset,
+      wdLimit,
+      wdOffset,
+    });
     res.json({ period, ...details });
   } catch (err: any) {
     console.error('Error loading inviter detail:', err);

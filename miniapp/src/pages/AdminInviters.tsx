@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import {
@@ -23,6 +23,7 @@ import {
   ArrowUpRight,
   Award,
   X,
+  Plus,
 } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
 import { getAuthHeaders } from '../lib/api';
@@ -126,6 +127,16 @@ interface InviterDetailData {
     created_at: string;
     withdrawal_methods?: { type?: string } | null;
   }>;
+  counts?: {
+    commissions_total: number;
+    invited_total: number;
+    withdrawals_total: number;
+  };
+  pagination?: {
+    commissions_has_more: boolean;
+    invited_has_more: boolean;
+    withdrawals_has_more: boolean;
+  };
 }
 
 const PERIOD_OPTIONS: { key: PeriodKey; label: string }[] = [
@@ -161,9 +172,12 @@ function fmtShortDate(iso?: string | null): string {
 export default function AdminInviters() {
   const { user } = useGameStore();
 
-  const [period, setPeriod] = useState<PeriodKey>('all');
+  const [period, setPeriod] = useState<PeriodKey>('today');
   const [search, setSearch] = useState('');
   const [inviters, setInviters] = useState<InviterSummaryItem[]>([]);
+  const [totalInvitersMatching, setTotalInvitersMatching] = useState(0);
+  const [hasMoreInviters, setHasMoreInviters] = useState(false);
+  const [loadingMoreInviters, setLoadingMoreInviters] = useState(false);
   const [summary, setSummary] = useState<InvitersSummaryTotals>({
     total_inviters: 0,
     total_invited: 0,
@@ -178,8 +192,12 @@ export default function AdminInviters() {
   const [selectedTgId, setSelectedTgId] = useState<string | null>(null);
   const [detail, setDetail] = useState<InviterDetailData | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailLoadingMore, setDetailLoadingMore] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>('commissions');
   const [commFilter, setCommFilter] = useState<CommFilter>('all');
+
+  const listReqSeqRef = useRef(0);
+  const detailReqSeqRef = useRef(0);
 
   // Inline quick settings inside detail view
   const [editRate, setEditRate] = useState('');
@@ -193,49 +211,158 @@ export default function AdminInviters() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  const fetchInviters = useCallback(async (p: PeriodKey) => {
-    setLoading(true);
+  const fetchInviters = useCallback(async (p: PeriodKey, qText = '', offset = 0, append = false) => {
+    const reqSeq = ++listReqSeqRef.current;
+    if (append && offset > 0) setLoadingMoreInviters(true);
+    else setLoading(true);
+
     try {
-      const res = await fetch(`${API_URL}/admin/inviters?period=${p}`, {
+      const params = new URLSearchParams({
+        period: p,
+        limit: '10',
+        offset: String(Math.max(0, offset)),
+      });
+      if (qText.trim()) params.set('q', qText.trim());
+
+      const res = await fetch(`${API_URL}/admin/inviters?${params.toString()}`, {
         headers: getAuthHeaders(true),
       });
+      if (reqSeq !== listReqSeqRef.current) return;
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
         throw new Error(d.error || 'Failed to load inviters');
       }
       const data = await res.json();
-      setInviters(data.inviters || []);
+      if (reqSeq !== listReqSeqRef.current) return;
+
+      const incoming: InviterSummaryItem[] = data.inviters || [];
+      if (append && offset > 0) {
+        setInviters((prev) => {
+          const seen = new Set(prev.map((x) => x.telegram_id));
+          const merged = [...prev];
+          for (const it of incoming) {
+            if (!seen.has(it.telegram_id)) {
+              seen.add(it.telegram_id);
+              merged.push(it);
+            }
+          }
+          return merged;
+        });
+      } else {
+        setInviters(incoming);
+      }
+
       if (data.summary) setSummary(data.summary);
+      setTotalInvitersMatching(Number(data.pagination?.total ?? incoming.length));
+      setHasMoreInviters(Boolean(data.pagination?.hasMore));
     } catch (err: any) {
-      showToast('error', err.message || 'Failed to load inviters');
+      if (reqSeq === listReqSeqRef.current) {
+        showToast('error', err.message || 'Failed to load inviters');
+      }
     } finally {
-      setLoading(false);
+      if (reqSeq === listReqSeqRef.current) {
+        setLoading(false);
+        setLoadingMoreInviters(false);
+      }
     }
   }, []);
 
-  const fetchInviterDetail = useCallback(async (tgId: string, p: PeriodKey) => {
-    setDetailLoading(true);
-    try {
-      const res = await fetch(`${API_URL}/admin/inviters/${tgId}?period=${p}`, {
-        headers: getAuthHeaders(true),
-      });
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.error || 'Failed to load inviter details');
+  const fetchInviterDetail = useCallback(
+    async (
+      tgId: string,
+      p: PeriodKey,
+      opts?: { commOffset?: number; invOffset?: number; wdOffset?: number; appendTab?: DetailTab }
+    ) => {
+      const reqSeq = ++detailReqSeqRef.current;
+      const isAppend = Boolean(opts?.appendTab);
+      if (isAppend) setDetailLoadingMore(true);
+      else setDetailLoading(true);
+
+      try {
+        const params = new URLSearchParams({
+          period: p,
+          comm_limit: '10',
+          comm_offset: String(opts?.commOffset ?? 0),
+          inv_limit: '10',
+          inv_offset: String(opts?.invOffset ?? 0),
+          wd_limit: '10',
+          wd_offset: String(opts?.wdOffset ?? 0),
+        });
+
+        const res = await fetch(`${API_URL}/admin/inviters/${tgId}?${params.toString()}`, {
+          headers: getAuthHeaders(true),
+        });
+        if (reqSeq !== detailReqSeqRef.current) return;
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          throw new Error(d.error || 'Failed to load inviter details');
+        }
+        const data: InviterDetailData = await res.json();
+        if (reqSeq !== detailReqSeqRef.current) return;
+
+        if (isAppend) {
+          setDetail((prev) => {
+            if (!prev) return data;
+            const mergeUnique = <T extends { id: string }>(oldList: T[], addList: T[]) => {
+              const seen = new Set(oldList.map((i) => i.id));
+              return [...oldList, ...addList.filter((i) => !seen.has(i.id))];
+            };
+            return {
+              ...prev,
+              stats: data.stats,
+              counts: data.counts,
+              pagination: {
+                commissions_has_more:
+                  opts?.appendTab === 'commissions'
+                    ? Boolean(data.pagination?.commissions_has_more)
+                    : Boolean(prev.pagination?.commissions_has_more),
+                invited_has_more:
+                  opts?.appendTab === 'invited'
+                    ? Boolean(data.pagination?.invited_has_more)
+                    : Boolean(prev.pagination?.invited_has_more),
+                withdrawals_has_more:
+                  opts?.appendTab === 'withdrawals'
+                    ? Boolean(data.pagination?.withdrawals_has_more)
+                    : Boolean(prev.pagination?.withdrawals_has_more),
+              },
+              commissions:
+                opts?.appendTab === 'commissions'
+                  ? mergeUnique(prev.commissions, data.commissions)
+                  : prev.commissions,
+              invited_users:
+                opts?.appendTab === 'invited'
+                  ? mergeUnique(prev.invited_users, data.invited_users)
+                  : prev.invited_users,
+              recent_withdrawals:
+                opts?.appendTab === 'withdrawals'
+                  ? mergeUnique(prev.recent_withdrawals, data.recent_withdrawals)
+                  : prev.recent_withdrawals,
+            };
+          });
+        } else {
+          setDetail(data);
+          setEditRate(String(data.inviter.commission_rate ?? 10));
+        }
+      } catch (err: any) {
+        if (reqSeq === detailReqSeqRef.current) {
+          showToast('error', err.message || 'Failed to load details');
+        }
+      } finally {
+        if (reqSeq === detailReqSeqRef.current) {
+          setDetailLoading(false);
+          setDetailLoadingMore(false);
+        }
       }
-      const data: InviterDetailData = await res.json();
-      setDetail(data);
-      setEditRate(String(data.inviter.commission_rate ?? 10));
-    } catch (err: any) {
-      showToast('error', err.message || 'Failed to load details');
-    } finally {
-      setDetailLoading(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
-    fetchInviters(period);
-  }, [fetchInviters, period]);
+    const timer = setTimeout(() => {
+      fetchInviters(period, search, 0, false);
+    }, search ? 240 : 0);
+    return () => clearTimeout(timer);
+  }, [fetchInviters, period, search]);
 
   useEffect(() => {
     if (selectedTgId) {
@@ -275,7 +402,10 @@ export default function AdminInviters() {
       if (typeof WebApp !== 'undefined' && WebApp.HapticFeedback) {
         WebApp.HapticFeedback.notificationOccurred('success');
       }
-      await Promise.all([fetchInviterDetail(detail.inviter.telegram_id, period), fetchInviters(period)]);
+      await Promise.all([
+        fetchInviterDetail(detail.inviter.telegram_id, period),
+        fetchInviters(period, search, 0, false),
+      ]);
     } catch (err: any) {
       showToast('error', err.message || 'Failed to update rate');
     } finally {
@@ -296,7 +426,10 @@ export default function AdminInviters() {
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || 'Update failed');
       showToast('success', nextLocked ? 'Withdrawals locked' : 'Withdrawals unlocked');
-      await Promise.all([fetchInviterDetail(detail.inviter.telegram_id, period), fetchInviters(period)]);
+      await Promise.all([
+        fetchInviterDetail(detail.inviter.telegram_id, period),
+        fetchInviters(period, search, 0, false),
+      ]);
     } catch (err: any) {
       showToast('error', err.message || 'Update failed');
     } finally {
@@ -304,15 +437,7 @@ export default function AdminInviters() {
     }
   };
 
-  const filteredInviters = inviters.filter((inv) => {
-    const q = search.trim().toLowerCase().replace(/^@/, '');
-    if (!q) return true;
-    return (
-      (inv.first_name || '').toLowerCase().includes(q) ||
-      (inv.username || '').toLowerCase().includes(q) ||
-      String(inv.telegram_id).includes(q)
-    );
-  });
+  const filteredInviters = inviters;
 
   // ── DETAIL VIEW FOR SELECTED INVITER ─────────────────────────────────────────
   if (selectedTgId) {
@@ -543,7 +668,7 @@ export default function AdminInviters() {
                       : 'text-slate-500'
                   }`}
                 >
-                  Rewards ({detail.commissions.length})
+                  Rewards ({detail.counts?.commissions_total ?? detail.commissions.length})
                 </button>
                 <button
                   type="button"
@@ -554,7 +679,7 @@ export default function AdminInviters() {
                       : 'text-slate-500'
                   }`}
                 >
-                  Invited ({detail.invited_users.length})
+                  Invited ({detail.counts?.invited_total ?? detail.invited_users.length})
                 </button>
                 <button
                   type="button"
@@ -565,7 +690,7 @@ export default function AdminInviters() {
                       : 'text-slate-500'
                   }`}
                 >
-                  Payouts ({detail.recent_withdrawals.length})
+                  Payouts ({detail.counts?.withdrawals_total ?? detail.recent_withdrawals.length})
                 </button>
               </div>
 
@@ -644,23 +769,44 @@ export default function AdminInviters() {
                             </div>
                           </div>
 
-                          <div className="bg-slate-50 rounded-xl p-2 border border-slate-100 space-y-1">
-                            <div className="flex justify-between text-[9.5px] font-bold text-slate-500">
-                              <span>
-                                Played: {c.wagered_amount} / {c.required_wager} ETB (85%)
-                              </span>
-                              <span>{c.progress_percent}%</span>
-                            </div>
-                            <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full ${unlocked ? 'bg-emerald-500' : 'bg-amber-500'}`}
-                                style={{ width: `${c.progress_percent}%` }}
-                              />
-                            </div>
+                        <div className="bg-slate-50 rounded-xl p-2 border border-slate-100 space-y-1">
+                          <div className="flex justify-between text-[9.5px] font-bold text-slate-500">
+                            <span>
+                              Played: {c.wagered_amount} / {c.required_wager} ETB (85%)
+                            </span>
+                            <span>{c.progress_percent}%</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${unlocked ? 'bg-emerald-500' : 'bg-amber-500'}`}
+                              style={{ width: `${c.progress_percent}%` }}
+                            />
                           </div>
                         </div>
-                      );
-                    })
+                      </div>
+                    );
+                  })
+                )}
+
+                  {detail.pagination?.commissions_has_more && (
+                    <button
+                      type="button"
+                      disabled={detailLoadingMore}
+                      onClick={() =>
+                        fetchInviterDetail(selectedTgId, period, {
+                          commOffset: detail.commissions.length,
+                          appendTab: 'commissions',
+                        })
+                      }
+                      className="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-xs active:scale-[0.98]"
+                    >
+                      <Plus size={14} />
+                      <span>
+                        {detailLoadingMore
+                          ? 'Loading next 10...'
+                          : `Load Next 10 Rewards (${Math.max(0, (detail.counts?.commissions_total ?? detail.commissions.length) - detail.commissions.length)} left)`}
+                      </span>
+                    </button>
                   )}
                 </div>
               )}
@@ -715,6 +861,27 @@ export default function AdminInviters() {
                       </div>
                     ))
                   )}
+
+                  {detail.pagination?.invited_has_more && (
+                    <button
+                      type="button"
+                      disabled={detailLoadingMore}
+                      onClick={() =>
+                        fetchInviterDetail(selectedTgId, period, {
+                          invOffset: detail.invited_users.length,
+                          appendTab: 'invited',
+                        })
+                      }
+                      className="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-xs active:scale-[0.98]"
+                    >
+                      <Plus size={14} />
+                      <span>
+                        {detailLoadingMore
+                          ? 'Loading next 10...'
+                          : `Load Next 10 Invited (${Math.max(0, (detail.counts?.invited_total ?? detail.invited_users.length) - detail.invited_users.length)} left)`}
+                      </span>
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -765,6 +932,27 @@ export default function AdminInviters() {
                       </div>
                     ))
                   )}
+
+                  {detail.pagination?.withdrawals_has_more && (
+                    <button
+                      type="button"
+                      disabled={detailLoadingMore}
+                      onClick={() =>
+                        fetchInviterDetail(selectedTgId, period, {
+                          wdOffset: detail.recent_withdrawals.length,
+                          appendTab: 'withdrawals',
+                        })
+                      }
+                      className="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-black flex items-center justify-center gap-1.5 shadow-xs active:scale-[0.98]"
+                    >
+                      <Plus size={14} />
+                      <span>
+                        {detailLoadingMore
+                          ? 'Loading next 10...'
+                          : `Load Next 10 Payouts (${Math.max(0, (detail.counts?.withdrawals_total ?? detail.recent_withdrawals.length) - detail.recent_withdrawals.length)} left)`}
+                      </span>
+                    </button>
+                  )}
                 </div>
               )}
             </>
@@ -812,7 +1000,7 @@ export default function AdminInviters() {
 
         <button
           type="button"
-          onClick={() => fetchInviters(period)}
+          onClick={() => fetchInviters(period, search, 0, false)}
           disabled={loading}
           className="w-9 h-9 rounded-2xl bg-teal-50 border border-teal-200 flex items-center justify-center text-teal-700 active:scale-95 transition-all shrink-0"
         >
@@ -990,6 +1178,22 @@ export default function AdminInviters() {
                 </div>
               </button>
             ))}
+
+            {hasMoreInviters && (
+              <button
+                type="button"
+                disabled={loadingMoreInviters}
+                onClick={() => fetchInviters(period, search, inviters.length, true)}
+                className="w-full py-3 rounded-2xl bg-teal-600 hover:bg-teal-700 disabled:opacity-60 text-white text-xs font-black flex items-center justify-center gap-2 shadow-sm active:scale-[0.98] transition-all"
+              >
+                <Plus size={14} />
+                <span>
+                  {loadingMoreInviters
+                    ? 'Loading next 10 inviters...'
+                    : `Load Next 10 (${Math.max(0, totalInvitersMatching - inviters.length)} remaining)`}
+                </span>
+              </button>
+            )}
           </div>
         )}
       </div>
