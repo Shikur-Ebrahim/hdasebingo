@@ -783,6 +783,10 @@ export default function BingoGame() {
   const isPoolsPollInFlightRef = useRef<boolean>(false);
   const isStatePollInFlightRef = useRef<boolean>(false);
   const stateFetchSeqRef = useRef<number>(0);
+  const stateAbortCtrlRef = useRef<AbortController | null>(null);
+  const readyBoardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [readyEnteredBoard, setReadyEnteredBoard] = useState<boolean>(false);
+  const readyEnteredGameIdRef = useRef<string | null>(null);
   const isCallingRef = useRef<boolean>(false);
   isCallingRef.current = game?.status === 'calling';
   const celebrationOpenedAtRef = useRef<number>(0);
@@ -816,6 +820,8 @@ export default function BingoGame() {
       celebratedGamesRef.current.add(lastId);
     }
     gameIdRef.current = null;
+    readyEnteredGameIdRef.current = null;
+    setReadyEnteredBoard(false);
     setIsFinishing(false);
     isFinishingRef.current = false;
     finishingGameRef.current = null;
@@ -1010,11 +1016,15 @@ export default function BingoGame() {
     // CRITICAL: Never wipe out the active calling board or cartelas while finishing or celebrating!
     if (isFinishingRef.current || celebrationRef.current) return;
     if (!force && isStatePollInFlightRef.current) return;
+    if (force && stateAbortCtrlRef.current) {
+      try { stateAbortCtrlRef.current.abort(); } catch {}
+    }
     isStatePollInFlightRef.current = true;
     const reqSeq = ++stateFetchSeqRef.current;
     if (!gameIdRef.current) setLoading(true);
     const ctrl = new AbortController();
-    const timeoutId = setTimeout(() => ctrl.abort(), 7000);
+    stateAbortCtrlRef.current = ctrl;
+    const timeoutId = setTimeout(() => ctrl.abort(), 4500);
     try {
       const qs = new URLSearchParams();
       qs.set('stake', String(selectedStake));
@@ -1139,7 +1149,12 @@ export default function BingoGame() {
       }
     } catch { } finally {
       clearTimeout(timeoutId);
-      isStatePollInFlightRef.current = false;
+      if (stateAbortCtrlRef.current === ctrl) {
+        stateAbortCtrlRef.current = null;
+      }
+      if (reqSeq === stateFetchSeqRef.current) {
+        isStatePollInFlightRef.current = false;
+      }
       setLoading(false);
     }
   }, [selectedStake, selectedRoomId]);
@@ -1284,8 +1299,51 @@ export default function BingoGame() {
     prevTimeLeftRef.current = timeLeft;
   }, [timeLeft]);
 
-  // Play game_start.mp3 when user has bought cartelas and game reaches 0s or enters 'calling' (up to 3 balls
-  // already called, so slow 3G connections still play the start sound cleanly!)
+  // Automatically open the Calling Board within 1 second once Ready... begins (even on weak connections!)
+  useEffect(() => {
+    if (readyBoardTimerRef.current) {
+      clearTimeout(readyBoardTimerRef.current);
+      readyBoardTimerRef.current = null;
+    }
+    if (!game) {
+      setReadyEnteredBoard(false);
+      readyEnteredGameIdRef.current = null;
+      return;
+    }
+    if (game.status === 'calling') {
+      readyEnteredGameIdRef.current = game.id;
+      setReadyEnteredBoard(true);
+      return;
+    }
+    if (game.status === 'waiting') {
+      // Clear latch only if user has no cartelas (e.g. cancelled or refunded) or a brand new game started
+      if (myCartelas.length === 0 || (readyEnteredGameIdRef.current && readyEnteredGameIdRef.current !== game.id)) {
+        readyEnteredGameIdRef.current = null;
+        setReadyEnteredBoard(false);
+      }
+      const hasEnoughPlayers = uniquePlayers >= 2 || (game.total_players || 0) >= 2 || myCartelas.length > 0;
+      if (timeLeft === 0 && hasEnoughPlayers && myCartelas.length > 0) {
+        if (readyEnteredGameIdRef.current === game.id) {
+          setReadyEnteredBoard(true);
+        } else {
+          readyBoardTimerRef.current = setTimeout(() => {
+            readyBoardTimerRef.current = null;
+            readyEnteredGameIdRef.current = game.id;
+            setReadyEnteredBoard(true);
+          }, 1000);
+        }
+      }
+    }
+    return () => {
+      if (readyBoardTimerRef.current) {
+        clearTimeout(readyBoardTimerRef.current);
+        readyBoardTimerRef.current = null;
+      }
+    };
+  }, [game?.id, game?.status, timeLeft, myCartelas.length, uniquePlayers, game?.total_players]);
+
+  // Play game_start.mp3 when user has bought cartelas and enters Ready... (>=1s) / calling
+  // (up to 3 balls already called, so slow 3G connections still play the start sound cleanly!)
   useEffect(() => {
     if (!game) return;
     if (myCartelas.length === 0) return; // User hasn't bought any cartela - NEVER play!
@@ -1297,14 +1355,14 @@ export default function BingoGame() {
     const calledCount = (game.called_numbers || []).length;
     const playerCount = Math.max(uniquePlayers || 0, game?.total_players || 0, taken.length || 0);
     const hasMinPlayers = playerCount >= 2;
-    const isCountingDownToZero = hasMinPlayers && game.status === 'waiting' && timeLeft === 0 && prevTimeLeftRef.current > 0 && prevTimeLeftRef.current <= 10;
+    const isCountingDownToZero = hasMinPlayers && game.status === 'waiting' && (readyEnteredBoard || (timeLeft === 0 && prevTimeLeftRef.current > 0 && prevTimeLeftRef.current <= 10));
     const isJustStartingCalling = game.status === 'calling' && calledCount <= 3;
 
     if (isCountingDownToZero || isJustStartingCalling) {
       introPlayedRef.current = gid;
       playSpecial('game_start');
     }
-  }, [game?.status, game?.id, game?.called_numbers, timeLeft, soundEnabled, myCartelas.length, playSpecial, uniquePlayers, taken.length]);
+  }, [game?.status, game?.id, game?.called_numbers, timeLeft, readyEnteredBoard, soundEnabled, myCartelas.length, playSpecial, uniquePlayers, taken.length]);
 
   useEffect(() => {
     if (game?.status === 'calling' && called.length > prevCalledLenRef.current) {
@@ -1655,7 +1713,8 @@ export default function BingoGame() {
   const isCallingBoardVisible = Boolean(
     game?.status === 'calling' ||
     isFinishing ||
-    celebration
+    celebration ||
+    (readyEnteredBoard && myCartelas.length > 0 && game?.id === readyEnteredGameIdRef.current)
   );
 
   const Header = () => (

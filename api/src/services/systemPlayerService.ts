@@ -174,8 +174,9 @@ export function generateStylizedSystemNames(count = 1000): string[] {
 // In-memory tracking of assigned target bot count per active game
 const gameBotTargets = new Map<string, number>();
 
-// In-memory throttle to avoid firing bot inserts faster than interval (2-3s)
+// In-memory throttle & observed DB cycle timing so bots finish smoothly across the exact 30s countdown
 const gameLastBotJoinTime = new Map<string, number>();
+const gameObservedCycleMs = new Map<string, number>();
 
 // In-memory tracking of when a game finishes per room & stake to synchronize celebration window
 const roomStakeLastFinishTime = new Map<string, number>();
@@ -930,42 +931,42 @@ export class SystemPlayerService {
     const lastJoin = gameLastBotJoinTime.get(game.id) || 0;
     const timeSinceLastJoin = now - lastJoin;
 
-    // Progressive pacing so bots join steadily across the exact 30-second waiting countdown
-    // like real players — finishing by ~2.5s before calling with zero giant bursts or Ready... stalls.
-    const maxProgressiveBatch = Math.max(15, Math.min(45, Math.ceil(targetBots / 6)));
+    // Smooth self-adapting 30s progression: bots join evenly across [30s -> 1.8s remaining]
+    // using measured Render<->Supabase cycle cadence so 100% finish right around 28s with zero spillover into Ready...
+    const maxProgressiveBatch = Math.max(14, Math.min(40, Math.ceil(targetBots / 6)));
     let countToAdd = 1;
 
     if (isWaiterMode && currentBotCount === 0) {
       // Waiter bot mode: First opponent bot joins IMMEDIATELY with zero delay
       countToAdd = 1;
-    } else if (forceImmediate || remainingSec <= 2.5) {
-      // Final 2.5s or pre-start check: finish remaining missing bots cleanly & briskly
-      // so all minBots..targetBots are 100% seated BEFORE countdown hits 0s!
-      const finalBatchCap = forceImmediate ? 75 : Math.max(45, maxProgressiveBatch);
+    } else if (forceImmediate || remainingSec <= 1.8) {
+      // Final 1.8s or pre-start check: finish any small remaining remainder in parallel-safe chunks
+      // BEFORE countdown reaches 0s!
+      const finalBatchCap = forceImmediate ? 120 : 80;
       if (needed > finalBatchCap && !isWaiterMode) {
-        if (lastJoin > 0 && timeSinceLastJoin < 250) return;
+        if (lastJoin > 0 && timeSinceLastJoin < 200) return;
         countToAdd = finalBatchCap;
       } else {
         countToAdd = needed;
       }
     } else {
-      // Adaptive wave interval (~1.4s for small pools, ~600ms brisk steady waves for 50-220+ bots)
+      // Steady wave cadence (~1.3s for small pools, ~550-750ms for larger pools)
       const baseIntervalMs =
         needed <= 15
-          ? 1400
+          ? 1300
           : needed <= 40
-            ? 900
-            : 600;
-      const targetIntervalMs = Math.max(550, Math.min(1800, baseIntervalMs));
+            ? 850
+            : 550;
+      const targetIntervalMs = Math.max(500, Math.min(1800, baseIntervalMs));
       if (lastJoin > 0 && timeSinceLastJoin < targetIntervalMs) return;
 
-      const availableMs = Math.max(700, (remainingSec - 2.5) * 1000);
-      // Account for real sweep+DB cycle time so waves finish ~2.5s BEFORE start_at hits 0s
-      const effectiveCycleMs = Math.max(750, targetIntervalMs);
+      const availableMs = Math.max(600, (remainingSec - 1.8) * 1000);
+      const observedCycle = gameObservedCycleMs.get(game.id) || 1200;
+      const effectiveCycleMs = Math.max(targetIntervalMs, observedCycle);
       const intervalsRemaining = Math.max(1, availableMs / effectiveCycleMs);
       const idealWave = needed / intervalsRemaining;
-      // Add subtle natural human-like variance (+/- 18%) while staying proportional to remaining need
-      const jitter = 0.84 + Math.random() * 0.34;
+      // Gentle natural variance (+/-12%) keeps counts smooth & realistic from start to finish
+      const jitter = 0.9 + Math.random() * 0.2;
       const paced = Math.max(1, Math.round(idealWave * jitter));
       countToAdd = Math.min(needed, Math.max(1, Math.min(maxProgressiveBatch, paced)));
     }
@@ -1097,14 +1098,23 @@ export class SystemPlayerService {
 
     if (allBotRows.length === 0) return;
 
-    // Insert in collision-resilient chunks of 25 so a single concurrent human cartela claim
-    // NEVER aborts an entire batch of joining bots.
+    // Insert chunks in parallel so larger final top-ups finish in 1 roundtrip (~200ms),
+    // with row-by-row seat collision retry on any failed chunk.
     const insertedRows: any[] = [];
     const failedWaiterCost = { count: 0 };
     const chunkSize = 50;
+    const chunks: any[][] = [];
     for (let i = 0; i < allBotRows.length; i += chunkSize) {
-      const chunk = allBotRows.slice(i, i + chunkSize);
-      const { error: chunkErr } = await supabase.from('bingo_players').insert(chunk);
+      chunks.push(allBotRows.slice(i, i + chunkSize));
+    }
+    const chunkResults = await Promise.all(
+      chunks.map(async (chunk) => {
+        const { error: chunkErr } = await supabase.from('bingo_players').insert(chunk);
+        return { chunk, error: chunkErr };
+      })
+    );
+
+    for (const { chunk, error: chunkErr } of chunkResults) {
       if (!chunkErr) {
         insertedRows.push(...chunk);
         continue;
@@ -1148,6 +1158,12 @@ export class SystemPlayerService {
       await supabase.from('users').update({ main_balance: finalBalance }).eq('id', agentUserId);
     }
 
+    const prevJoinAt = gameLastBotJoinTime.get(game.id);
+    if (prevJoinAt && !forceImmediate) {
+      const sample = Math.max(600, Math.min(2400, now - prevJoinAt));
+      const prevEma = gameObservedCycleMs.get(game.id) || sample;
+      gameObservedCycleMs.set(game.id, Math.round(prevEma * 0.65 + sample * 0.35));
+    }
     gameLastBotJoinTime.set(game.id, now);
 
     // Compute updated game pot and player counts directly from existing + inserted rows (saves 1 DB roundtrip)
@@ -1309,6 +1325,7 @@ export class SystemPlayerService {
   cleanupGame(gameId: string) {
     gameBotTargets.delete(gameId);
     gameLastBotJoinTime.delete(gameId);
+    gameObservedCycleMs.delete(gameId);
   }
 
   /**

@@ -637,13 +637,13 @@ class BingoEngine {
           botUniqueCount = new Set(players.filter((r: any) => r.is_system).map((r: any) => r.telegram_id)).size;
         }
         if (botUniqueCount < botEnforce.minBots) {
-          // Brief hold while fast progressive batch completes (never stall long on Ready...)
-          const holdMs = botEnforce.minBots - botUniqueCount > 35 ? 1800 : 1200;
+          // Very brief 800ms hold while top-up completes (never stall on Ready...)
+          const holdMs = 800;
           await supabase.from('bingo_games').update({
             start_at: new Date(Date.now() + holdMs).toISOString(),
             updated_at: new Date().toISOString(),
           }).eq('id', game.id);
-          console.log(`🤖 Game #${formatGameId(game.id)} held ${holdMs / 1000}s (${botUniqueCount}/${botEnforce.minBots} bots joined — enforcing min bots)`);
+          console.log(`🤖 Game #${formatGameId(game.id)} held 0.8s (${botUniqueCount}/${botEnforce.minBots} bots joined — enforcing min bots)`);
           return;
         }
       }
