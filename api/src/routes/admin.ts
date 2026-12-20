@@ -12,9 +12,13 @@ import { trackInviterDepositPending, DEFAULT_INVITER_RATE_PCT } from '../service
 import {
   enrichDepositMethodsWithWorkers,
   enrichDepositsWithWorkerRouting,
+  getEatHourNow,
+  isMethodActiveAtEatHour,
   isMissingRoutingColumnError,
+  normalizeMethodSchedule,
   resolveWorkerDisplayName,
   saveDepositWorkerFallback,
+  saveMethodScheduleFallback,
   saveMethodWorkerFallback,
 } from '../services/workerRouting';
 import { getFinancialAuditReport } from '../services/financialAuditService';
@@ -111,9 +115,9 @@ router.get('/deposit-methods', async (_req, res) => {
   res.json(enriched);
 });
 
-// Create a deposit method (worker assignment required)
+// Create a deposit method (worker assignment + 0-24h shift schedule)
 router.post('/deposit-methods', async (req, res) => {
-  const { type, name, account_number, logo_url, min_deposit, worker_telegram_id } = req.body || {};
+  const { type, name, account_number, logo_url, min_deposit, worker_telegram_id, start_hour, end_hour } = req.body || {};
   const cleanWorkerId = String(worker_telegram_id || '').trim();
   if (!cleanWorkerId) {
     res.status(400).json({ error: 'Please select a worker from the dropdown list.' });
@@ -125,6 +129,9 @@ router.post('/deposit-methods', async (req, res) => {
     res.status(400).json({ error: 'Selected worker was not found or does not have worker role.' });
     return;
   }
+
+  const sched = normalizeMethodSchedule(start_hour, end_hour);
+  const { hour: eatHour } = getEatHourNow();
 
   const insertRow: any = {
     type,
@@ -134,6 +141,8 @@ router.post('/deposit-methods', async (req, res) => {
     min_deposit,
     worker_telegram_id: workerInfo.telegram_id,
     worker_name: workerInfo.worker_name,
+    start_hour: sched.start_hour,
+    end_hour: sched.end_hour,
   };
 
   let { data, error } = await supabase
@@ -141,30 +150,64 @@ router.post('/deposit-methods', async (req, res) => {
     .insert([insertRow])
     .select().single();
 
-  let usedFallback = false;
+  let usedWorkerFallback = false;
+  let usedScheduleFallback = false;
   if (error && isMissingRoutingColumnError(error)) {
-    delete insertRow.worker_telegram_id;
-    delete insertRow.worker_name;
-    usedFallback = true;
-    const retry = await supabase.from('deposit_methods').insert([insertRow]).select().single();
+    const errMsg = String(error.message || '').toLowerCase();
+    const retryRow: any = {
+      type,
+      name,
+      account_number,
+      logo_url,
+      min_deposit,
+    };
+    if (!errMsg.includes('worker_telegram_id') && !errMsg.includes('worker_name')) {
+      retryRow.worker_telegram_id = workerInfo.telegram_id;
+      retryRow.worker_name = workerInfo.worker_name;
+    } else {
+      usedWorkerFallback = true;
+    }
+    if (!errMsg.includes('start_hour') && !errMsg.includes('end_hour')) {
+      retryRow.start_hour = sched.start_hour;
+      retryRow.end_hour = sched.end_hour;
+    } else {
+      usedScheduleFallback = true;
+    }
+    let retry = await supabase.from('deposit_methods').insert([retryRow]).select().single();
+    if (retry.error && isMissingRoutingColumnError(retry.error)) {
+      usedWorkerFallback = true;
+      usedScheduleFallback = true;
+      retry = await supabase
+        .from('deposit_methods')
+        .insert([{ type, name, account_number, logo_url, min_deposit }])
+        .select()
+        .single();
+    }
     data = retry.data;
     error = retry.error;
   }
-    
+
   if (error) { res.status(500).json({ error: error.message }); return; }
-  if (data?.id && usedFallback) {
+  if (data?.id && usedWorkerFallback) {
     await saveMethodWorkerFallback(data.id, workerInfo.telegram_id, workerInfo.worker_name);
+  }
+  if (data?.id && usedScheduleFallback) {
+    await saveMethodScheduleFallback(data.id, sched);
   }
   res.json({
     ...data,
     worker_telegram_id: workerInfo.telegram_id,
     worker_name: workerInfo.worker_name,
+    start_hour: sched.start_hour,
+    end_hour: sched.end_hour,
+    is_full_24h: sched.start_hour === 0 && sched.end_hour === 24,
+    is_in_shift: isMethodActiveAtEatHour(sched, eatHour),
   });
 });
 
-// Update a deposit method (worker assignment required)
+// Update a deposit method (worker assignment + 0-24h shift schedule)
 router.put('/deposit-methods/:id', async (req, res) => {
-  const { type, name, account_number, logo_url, min_deposit, is_active, worker_telegram_id } = req.body || {};
+  const { type, name, account_number, logo_url, min_deposit, is_active, worker_telegram_id, start_hour, end_hour } = req.body || {};
   const cleanWorkerId = String(worker_telegram_id || '').trim();
   if (!cleanWorkerId) {
     res.status(400).json({ error: 'Please select a worker from the dropdown list.' });
@@ -176,6 +219,9 @@ router.put('/deposit-methods/:id', async (req, res) => {
     res.status(400).json({ error: 'Selected worker was not found or does not have worker role.' });
     return;
   }
+
+  const sched = normalizeMethodSchedule(start_hour, end_hour);
+  const { hour: eatHour } = getEatHourNow();
 
   const updateRow: any = {
     type,
@@ -186,6 +232,8 @@ router.put('/deposit-methods/:id', async (req, res) => {
     is_active,
     worker_telegram_id: workerInfo.telegram_id,
     worker_name: workerInfo.worker_name,
+    start_hour: sched.start_hour,
+    end_hour: sched.end_hour,
     updated_at: new Date(),
   };
 
@@ -195,28 +243,69 @@ router.put('/deposit-methods/:id', async (req, res) => {
     .eq('id', req.params.id)
     .select().single();
 
-  let usedFallback = false;
+  let usedWorkerFallback = false;
+  let usedScheduleFallback = false;
   if (error && isMissingRoutingColumnError(error)) {
-    delete updateRow.worker_telegram_id;
-    delete updateRow.worker_name;
-    usedFallback = true;
-    const retry = await supabase
+    const errMsg = String(error.message || '').toLowerCase();
+    const retryRow: any = {
+      type,
+      name,
+      account_number,
+      logo_url,
+      min_deposit,
+      is_active,
+      updated_at: new Date(),
+    };
+    if (!errMsg.includes('worker_telegram_id') && !errMsg.includes('worker_name')) {
+      retryRow.worker_telegram_id = workerInfo.telegram_id;
+      retryRow.worker_name = workerInfo.worker_name;
+    } else {
+      usedWorkerFallback = true;
+    }
+    if (!errMsg.includes('start_hour') && !errMsg.includes('end_hour')) {
+      retryRow.start_hour = sched.start_hour;
+      retryRow.end_hour = sched.end_hour;
+    } else {
+      usedScheduleFallback = true;
+    }
+    let retry = await supabase
       .from('deposit_methods')
-      .update(updateRow)
+      .update(retryRow)
       .eq('id', req.params.id)
-      .select().single();
+      .select()
+      .single();
+    if (retry.error && isMissingRoutingColumnError(retry.error)) {
+      usedWorkerFallback = true;
+      usedScheduleFallback = true;
+      retry = await supabase
+        .from('deposit_methods')
+        .update({ type, name, account_number, logo_url, min_deposit, is_active, updated_at: new Date() })
+        .eq('id', req.params.id)
+        .select()
+        .single();
+    }
     data = retry.data;
     error = retry.error;
   }
-    
+
   if (error) { res.status(500).json({ error: error.message }); return; }
-  if (data?.id && usedFallback) {
+  if (data?.id && usedWorkerFallback) {
     await saveMethodWorkerFallback(data.id, workerInfo.telegram_id, workerInfo.worker_name);
+  }
+  if (data?.id && usedScheduleFallback) {
+    await saveMethodScheduleFallback(data.id, sched);
+  } else if (data?.id) {
+    // Keep fallback synchronized if previously stored before migration
+    await saveMethodScheduleFallback(data.id, sched).catch(() => {});
   }
   res.json({
     ...data,
     worker_telegram_id: workerInfo.telegram_id,
     worker_name: workerInfo.worker_name,
+    start_hour: sched.start_hour,
+    end_hour: sched.end_hour,
+    is_full_24h: sched.start_hour === 0 && sched.end_hour === 24,
+    is_in_shift: isMethodActiveAtEatHour(sched, eatHour),
   });
 });
 
@@ -224,7 +313,10 @@ router.put('/deposit-methods/:id', async (req, res) => {
 router.delete('/deposit-methods/:id', async (req, res) => {
   const { error } = await supabase.from('deposit_methods').delete().eq('id', req.params.id);
   if (error) { res.status(500).json({ error: error.message }); return; }
-  await saveMethodWorkerFallback(req.params.id, null, null);
+  await Promise.all([
+    saveMethodWorkerFallback(req.params.id, null, null),
+    saveMethodScheduleFallback(req.params.id, null),
+  ]);
   res.json({ success: true });
 });
 

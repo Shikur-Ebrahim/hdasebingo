@@ -3,6 +3,15 @@ import { supabase } from './supabase';
 export interface MethodWorkerInfo {
   worker_telegram_id: string | null;
   worker_name: string | null;
+  start_hour: number; // 0..23 EAT (UTC+3), default 0
+  end_hour: number;   // 1..24 EAT (UTC+3), default 24
+  is_in_shift?: boolean;
+  is_full_24h?: boolean;
+}
+
+export interface MethodScheduleInfo {
+  start_hour: number;
+  end_hour: number;
 }
 
 export interface DepositWorkerInfo {
@@ -13,10 +22,65 @@ export interface DepositWorkerInfo {
 }
 
 const METHOD_WORKERS_KEY = 'deposit_method_workers_map';
+const METHOD_SCHEDULES_KEY = 'deposit_method_schedules_map';
 const DEPOSIT_WORKERS_KEY = 'deposit_workers_map';
 const WORKER_SESSIONS_KEY = 'deposit_worker_sessions_map';
 const LAST_WORKER_HISTORY_KEY = 'deposit_last_worker_map';
 export const DEPOSIT_SESSION_DURATION_MS = 30 * 60 * 1000; // 30 minutes active load-weight window
+export const EAT_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+export function normalizeMethodSchedule(
+  rawStart?: unknown,
+  rawEnd?: unknown
+): MethodScheduleInfo {
+  const sNum = Number(rawStart);
+  const start_hour =
+    rawStart !== undefined && rawStart !== null && rawStart !== '' && Number.isFinite(sNum)
+      ? Math.max(0, Math.min(23, Math.floor(sNum)))
+      : 0;
+
+  const eNum = Number(rawEnd);
+  let end_hour =
+    rawEnd !== undefined && rawEnd !== null && rawEnd !== '' && Number.isFinite(eNum)
+      ? Math.max(0, Math.min(24, Math.floor(eNum)))
+      : 24;
+
+  // Treat 00:00..00:00 as Full 24 Hours (0..24)
+  if (start_hour === 0 && end_hour === 0) {
+    end_hour = 24;
+  }
+
+  return { start_hour, end_hour };
+}
+
+export function getEatHourNow(nowMs: number = Date.now()): {
+  hour: number;
+  minute: number;
+  label: string;
+} {
+  const eat = new Date(nowMs + EAT_OFFSET_MS);
+  const hour = eat.getUTCHours();
+  const minute = eat.getUTCMinutes();
+  return {
+    hour,
+    minute,
+    label: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} EAT`,
+  };
+}
+
+export function isMethodActiveAtEatHour(
+  schedule: Partial<MethodScheduleInfo>,
+  eatHour: number
+): boolean {
+  const { start_hour, end_hour } = normalizeMethodSchedule(schedule.start_hour, schedule.end_hour);
+  if (start_hour === end_hour) return true; // full 24 hours
+  if (start_hour < end_hour) {
+    // Same-day window e.g. 0..24 => 00:00..23:59, 8..20 => 08:00..19:59
+    return eatHour >= start_hour && eatHour < end_hour;
+  }
+  // Overnight wrap-around window e.g. 21..2 => 21:00..01:59
+  return eatHour >= start_hour || eatHour < end_hour;
+}
 
 export interface DepositWorkerSession {
   telegram_id: string;
@@ -51,6 +115,8 @@ export function isMissingRoutingColumnError(err: any): boolean {
     msg.includes('deposit_worker_sessions') ||
     msg.includes('worker_telegram_id') ||
     msg.includes('worker_name') ||
+    msg.includes('start_hour') ||
+    msg.includes('end_hour') ||
     msg.includes('assigned_worker_id') ||
     msg.includes('assigned_worker_name') ||
     msg.includes('verified_by_worker_id') ||
@@ -81,8 +147,12 @@ async function writeJsonSetting(key: string, value: Record<string, any>): Promis
   }
 }
 
-export async function getMethodWorkerFallbackMap(): Promise<Record<string, MethodWorkerInfo>> {
-  return readJsonSetting<Record<string, MethodWorkerInfo>>(METHOD_WORKERS_KEY);
+export async function getMethodWorkerFallbackMap(): Promise<Record<string, Partial<MethodWorkerInfo>>> {
+  return readJsonSetting<Record<string, Partial<MethodWorkerInfo>>>(METHOD_WORKERS_KEY);
+}
+
+export async function getMethodScheduleFallbackMap(): Promise<Record<string, MethodScheduleInfo>> {
+  return readJsonSetting<Record<string, MethodScheduleInfo>>(METHOD_SCHEDULES_KEY);
 }
 
 export async function saveMethodWorkerFallback(
@@ -97,6 +167,19 @@ export async function saveMethodWorkerFallback(
     delete map[methodId];
   }
   await writeJsonSetting(METHOD_WORKERS_KEY, map);
+}
+
+export async function saveMethodScheduleFallback(
+  methodId: string,
+  schedule: MethodScheduleInfo | null
+): Promise<void> {
+  const map = await getMethodScheduleFallbackMap();
+  if (schedule) {
+    map[methodId] = normalizeMethodSchedule(schedule.start_hour, schedule.end_hour);
+  } else {
+    delete map[methodId];
+  }
+  await writeJsonSetting(METHOD_SCHEDULES_KEY, map);
 }
 
 export async function getDepositWorkerFallbackMap(): Promise<Record<string, DepositWorkerInfo>> {
@@ -155,20 +238,41 @@ export async function resolveWorkerDisplayName(telegramId: string): Promise<{
 }
 
 export async function enrichDepositMethodsWithWorkers<T extends Record<string, any>>(
-  methods: T[]
+  methods: T[],
+  nowMs: number = Date.now()
 ): Promise<Array<T & MethodWorkerInfo>> {
   if (!methods || methods.length === 0) return [];
-  const needFallback = methods.some(m => !m.worker_telegram_id);
-  const fbMap = needFallback ? await getMethodWorkerFallbackMap() : {};
+  const needWorkerFallback = methods.some(m => !m.worker_telegram_id);
+  const needScheduleFallback = methods.some(
+    m => m.start_hour === undefined || m.start_hour === null || m.end_hour === undefined || m.end_hour === null
+  );
+  const [fbMap, schedFbMap] = await Promise.all([
+    needWorkerFallback ? getMethodWorkerFallbackMap() : Promise.resolve({} as Record<string, Partial<MethodWorkerInfo>>),
+    needScheduleFallback ? getMethodScheduleFallbackMap() : Promise.resolve({} as Record<string, MethodScheduleInfo>),
+  ]);
+
+  const { hour: currentEatHour } = getEatHourNow(nowMs);
 
   return methods.map(m => {
     const fb = fbMap[m.id];
+    const sfb = schedFbMap[m.id];
     const worker_telegram_id = m.worker_telegram_id || fb?.worker_telegram_id || null;
     const worker_name = m.worker_name || fb?.worker_name || null;
+    const sched = normalizeMethodSchedule(
+      m.start_hour ?? sfb?.start_hour,
+      m.end_hour ?? sfb?.end_hour
+    );
+    const is_full_24h = sched.start_hour === 0 && sched.end_hour === 24;
+    const is_in_shift = isMethodActiveAtEatHour(sched, currentEatHour);
+
     return {
       ...m,
       worker_telegram_id,
       worker_name,
+      start_hour: sched.start_hour,
+      end_hour: sched.end_hour,
+      is_full_24h,
+      is_in_shift,
     };
   });
 }
@@ -354,10 +458,16 @@ export async function getOrAssignUserDepositMethods(
     ]);
 
     if (mErr) throw mErr;
-    const allMethods = await enrichDepositMethodsWithWorkers(rawMethods || []);
-    if (allMethods.length === 0) {
+    const allEnrichedMethods = await enrichDepositMethodsWithWorkers(rawMethods || [], nowMs);
+    if (allEnrichedMethods.length === 0) {
       return { methods: [], assigned_worker: null, session_expires_at: null, remaining_seconds: null, sticky_until_submit: false };
     }
+
+    // Filter methods to those currently active at this EAT (UTC+3) hour!
+    // If all scheduled shifts happen to be off-shift at this hour, fall back to allEnrichedMethods
+    // so players never hit an empty Deposit screen.
+    const inShiftMethods = allEnrichedMethods.filter(m => m.is_in_shift);
+    const allMethods = inShiftMethods.length > 0 ? inShiftMethods : allEnrichedMethods;
 
     // Handle workers fetch fallback if permissions/status missing
     let workerRows = usersRes.data;

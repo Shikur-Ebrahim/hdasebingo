@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useGameStore } from '../store/gameStore';
-import { ArrowLeft, Plus, Edit2, Trash2, UploadCloud, Save, X, ChevronDown, CheckCircle2, Landmark, UserCheck, AlertCircle } from 'lucide-react';
+import { ArrowLeft, Plus, Edit2, Trash2, UploadCloud, Save, X, ChevronDown, CheckCircle2, Landmark, UserCheck, AlertCircle, Clock } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 
@@ -16,6 +16,42 @@ interface DepositMethod {
   is_active: boolean;
   worker_telegram_id?: string | null;
   worker_name?: string | null;
+  start_hour?: number;
+  end_hour?: number;
+  is_full_24h?: boolean;
+  is_in_shift?: boolean;
+}
+
+const START_HOURS = Array.from({ length: 24 }, (_, h) => ({
+  value: h,
+  label: `${String(h).padStart(2, '0')}:00`,
+}));
+
+const END_HOURS = Array.from({ length: 25 }, (_, h) => ({
+  value: h,
+  label: h === 24 ? '24:00' : `${String(h).padStart(2, '0')}:00`,
+})).slice(1);
+
+function isShift24h(startH?: number, endH?: number): boolean {
+  const s = Number(startH ?? 0);
+  const e = Number(endH ?? 24);
+  return (s === 0 && e === 24) || s === e;
+}
+
+function formatShiftLabel(startH?: number, endH?: number): string {
+  const s = Number(startH ?? 0);
+  const e = Number(endH ?? 24);
+  if (isShift24h(s, e)) return 'Full 24h (0–24)';
+  return `${String(s).padStart(2, '0')}:00 – ${String(e).padStart(2, '0')}:00 EAT`;
+}
+
+function isShiftActiveNowEat(startH?: number, endH?: number): boolean {
+  const eatHour = new Date(Date.now() + 3 * 3600 * 1000).getUTCHours();
+  const s = Number(startH ?? 0);
+  const e = Number(endH ?? 24);
+  if (s === e) return true;
+  if (s < e) return eatHour >= s && eatHour < e;
+  return eatHour >= s || eatHour < e;
 }
 
 interface WorkerOption {
@@ -82,6 +118,8 @@ export default function AdminDepositMethods() {
     account_number: '',
     min_deposit: 10,
     worker_telegram_id: '',
+    start_hour: 0,
+    end_hour: 24,
   });
   const [file, setFile] = useState<File | null>(null);
   const [existingLogoUrl, setExistingLogoUrl] = useState('');
@@ -131,6 +169,8 @@ export default function AdminDepositMethods() {
       account_number: '',
       min_deposit: 10,
       worker_telegram_id: workers.length === 1 ? String(workers[0].telegram_id) : '',
+      start_hour: 0,
+      end_hour: 24,
     });
     setFile(null);
     setExistingLogoUrl('');
@@ -147,6 +187,8 @@ export default function AdminDepositMethods() {
       account_number: method.account_number,
       min_deposit: method.min_deposit,
       worker_telegram_id: method.worker_telegram_id ? String(method.worker_telegram_id) : '',
+      start_hour: method.start_hour ?? 0,
+      end_hour: method.end_hour ?? 24,
     });
     setFile(null);
     setExistingLogoUrl(method.logo_url || '');
@@ -286,7 +328,7 @@ export default function AdminDepositMethods() {
                     Account Name: {method.name}
                   </p>
                   <p className="text-sm font-black text-slate-700 mt-0.5">{method.account_number}</p>
-                  <div className="mt-1.5">
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                     {method.worker_name || method.worker_telegram_id ? (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-black">
                         <UserCheck size={11} />
@@ -298,6 +340,20 @@ export default function AdminDepositMethods() {
                         <span>No Worker Assigned (Tap Edit)</span>
                       </span>
                     )}
+
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-black ${
+                        isShiftActiveNowEat(method.start_hour, method.end_hour)
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                          : 'bg-slate-100 border-slate-200 text-slate-500'
+                      }`}
+                    >
+                      <Clock size={10} />
+                      <span>{formatShiftLabel(method.start_hour, method.end_hour)}</span>
+                      <span className="opacity-75">
+                        • {isShiftActiveNowEat(method.start_hour, method.end_hour) ? 'ON SHIFT' : 'OFF SHIFT'}
+                      </span>
+                    </span>
                   </div>
                 </div>
               </div>
@@ -456,6 +512,123 @@ export default function AdminDepositMethods() {
                   value={formData.account_number}
                   onChange={(e) => setFormData({ ...formData, account_number: e.target.value })}
                 />
+              </div>
+
+              {/* Active Shift Schedule (0-24 Hours EAT) */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[10px] font-black text-slate-700 tracking-wider flex items-center gap-1.5">
+                    <Clock size={12} className="text-emerald-600" />
+                    <span>DISPLAY SHIFT HOURS (0–24h EAT)</span>
+                  </label>
+                  <span
+                    className={`text-[9px] font-black px-2 py-0.5 rounded-full border ${
+                      isShiftActiveNowEat(formData.start_hour, formData.end_hour)
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-amber-50 text-amber-700 border-amber-200'
+                    }`}
+                  >
+                    {isShiftActiveNowEat(formData.start_hour, formData.end_hour) ? 'ON NOW' : 'OFF NOW'}
+                  </span>
+                </div>
+
+                {/* Quick mode switch: Full 24h vs Custom Shift */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, start_hour: 0, end_hour: 24 })}
+                    className={`py-2 px-2.5 rounded-xl text-[11px] font-black border transition-all ${
+                      isShift24h(formData.start_hour, formData.end_hour)
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-white text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    🕒 Full 24 Hours
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isShift24h(formData.start_hour, formData.end_hour)) {
+                        setFormData({ ...formData, start_hour: 21, end_hour: 2 });
+                      }
+                    }}
+                    className={`py-2 px-2.5 rounded-xl text-[11px] font-black border transition-all ${
+                      !isShift24h(formData.start_hour, formData.end_hour)
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                        : 'bg-white text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    ⏱️ Shift (e.g. 21–02)
+                  </button>
+                </div>
+
+                {/* Start & End Hour Pickers */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[9px] font-black text-slate-400 uppercase mb-1">
+                      Start Hour (EAT)
+                    </label>
+                    <select
+                      value={formData.start_hour}
+                      onChange={(e) => setFormData({ ...formData, start_hour: Number(e.target.value) })}
+                      className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-black text-slate-800 outline-none focus:border-blue-500"
+                    >
+                      {START_HOURS.map((h) => (
+                        <option key={h.value} value={h.value}>
+                          {h.label} ({h.value}h)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[9px] font-black text-slate-400 uppercase mb-1">
+                      End Hour (EAT)
+                    </label>
+                    <select
+                      value={formData.end_hour}
+                      onChange={(e) => setFormData({ ...formData, end_hour: Number(e.target.value) })}
+                      className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-black text-slate-800 outline-none focus:border-blue-500"
+                    >
+                      {END_HOURS.map((h) => (
+                        <option key={h.value} value={h.value}>
+                          {h.label} ({h.value}h)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* 1-tap Shift Presets */}
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: '0–24 (Full)', s: 0, e: 24 },
+                    { label: '06–21 (Day)', s: 6, e: 21 },
+                    { label: '21–02 (Night)', s: 21, e: 2 },
+                    { label: '08–20', s: 8, e: 20 },
+                  ].map((p) => {
+                    const active = formData.start_hour === p.s && formData.end_hour === p.e;
+                    return (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => setFormData({ ...formData, start_hour: p.s, end_hour: p.e })}
+                        className={`px-2 py-1 rounded-lg text-[9.5px] font-black border transition-all ${
+                          active
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className="text-[9.5px] text-slate-500 font-semibold leading-snug">
+                  {isShift24h(formData.start_hour, formData.end_hour)
+                    ? 'Shown 24/7. If multiple workers are active at the same hour, users are randomly balanced across them.'
+                    : `Active daily from ${String(formData.start_hour).padStart(2, '0')}:00 to ${String(formData.end_hour).padStart(2, '0')}:00 EAT${formData.start_hour > formData.end_hour ? ' (overnight)' : ''}.`}
+                </p>
               </div>
 
               <div>
