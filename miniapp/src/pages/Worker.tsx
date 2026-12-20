@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { Navigate, Link } from 'react-router-dom';
 import { 
@@ -6,10 +6,11 @@ import {
   Search, Fingerprint, X, Minus, ChevronDown, ChevronUp, ChevronRight, 
   Send, Copy, Check, UploadCloud, ArrowLeft, Building2, Eye, Clock, CheckCircle2, XCircle,
   Landmark, Smartphone, BarChart3, Activity, ArrowUpRight, ArrowDownRight, Wallet, Table, Layers,
-  Scan, PlusCircle, UserCheck, FileText, Sparkles, User
+  Scan, PlusCircle, UserCheck, FileText, Sparkles, User, Loader2
 } from 'lucide-react';
 import WebApp from '@twa-dev/sdk';
 import { getAuthHeaders } from '../lib/api';
+import { uploadReceiptFast, fetchWithTimeout } from '../lib/fastMediaUpload';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -152,11 +153,18 @@ export default function Worker() {
   const [manualFtNumber, setManualFtNumber] = useState('');
   const [manualScreenshotFile, setManualScreenshotFile] = useState<File | null>(null);
   const [manualScreenshotPreview, setManualScreenshotPreview] = useState<string | null>(null);
+  const [manualPreUploadedUrl, setManualPreUploadedUrl] = useState<string | null>(null);
+  const [manualUploadPhase, setManualUploadPhase] = useState<'idle' | 'compressing' | 'uploading' | 'ready' | 'error'>('idle');
+  const [manualCompressedKb, setManualCompressedKb] = useState<number | null>(null);
   const [manualNote, setManualNote] = useState('');
   const [manualSubmitting, setManualSubmitting] = useState(false);
+  const [manualSubmitStatus, setManualSubmitStatus] = useState('');
   const [manualSuccessMsg, setManualSuccessMsg] = useState<string | null>(null);
   const [manualErrorMsg, setManualErrorMsg] = useState<string | null>(null);
   const [depositMethods, setDepositMethods] = useState<DepositMethod[]>([]);
+
+  const manualUploadTokenRef = useRef(0);
+  const manualUploadPromiseRef = useRef<Promise<string> | null>(null);
 
   const startOf = (d: Date) => {
     const copy = new Date(d);
@@ -340,21 +348,8 @@ export default function Worker() {
   };
 
   const uploadScreenshot = async (file: File): Promise<string> => {
-    const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-    const res = await fetch(`${API_URL}/upload/presign`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-telegram-init-data': initData },
-      body: JSON.stringify({ filename: file.name, contentType: file.type || 'image/jpeg' }),
-    });
-    if (!res.ok) throw new Error('Could not get upload URL');
-    const { uploadUrl, publicUrl } = await res.json();
-    const uploadRes = await fetch(uploadUrl, {
-      method: 'PUT',
-      headers: { 'Content-Type': file.type || 'image/jpeg' },
-      body: file,
-    });
-    if (!uploadRes.ok) throw new Error('Screenshot upload failed');
-    return publicUrl;
+    const { url } = await uploadReceiptFast(file);
+    return url;
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -457,10 +452,11 @@ export default function Worker() {
     const timer = setTimeout(async () => {
       setSearchingUsers(true);
       try {
-        const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-        const res = await fetch(`${API_URL}/admin/worker-deposits/search-users?q=${encodeURIComponent(q)}`, {
-          headers: { 'x-telegram-init-data': initData }
-        });
+        const res = await fetchWithTimeout(
+          `${API_URL}/admin/worker-deposits/search-users?q=${encodeURIComponent(q)}`,
+          { headers: getAuthHeaders(false) },
+          10000
+        );
         if (res.ok) {
           const data = await res.json();
           setUserSearchResults(data.users || []);
@@ -474,106 +470,78 @@ export default function Worker() {
     return () => clearTimeout(timer);
   }, [userSearchQuery, showDirectDepositModal]);
 
-  const compressManualImage = (fileToCompress: File): Promise<{ blob: Blob; base64: string }> => {
-    return new Promise((resolve) => {
-      const objectUrl = URL.createObjectURL(fileToCompress);
-      const img = new Image();
-      img.onload = () => {
-        URL.revokeObjectURL(objectUrl);
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-        const maxDim = 1280;
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
-          }
-        }
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          const reader = new FileReader();
-          reader.onload = () => resolve({ blob: fileToCompress, base64: reader.result as string });
-          reader.readAsDataURL(fileToCompress);
-          return;
-        }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
-        const quality = 0.78;
-        const base64 = canvas.toDataURL('image/jpeg', quality);
-        canvas.toBlob(
-          (blob) => {
-            resolve({ blob: blob || fileToCompress, base64 });
-          },
-          'image/jpeg',
-          quality
-        );
-      };
-      img.onerror = () => {
-        URL.revokeObjectURL(objectUrl);
-        const reader = new FileReader();
-        reader.onload = () => resolve({ blob: fileToCompress, base64: reader.result as string });
-        reader.readAsDataURL(fileToCompress);
-      };
-      img.src = objectUrl;
-    });
+  const clearManualAttachment = () => {
+    manualUploadTokenRef.current += 1;
+    manualUploadPromiseRef.current = null;
+    if (manualScreenshotPreview) {
+      try { URL.revokeObjectURL(manualScreenshotPreview); } catch {}
+    }
+    setManualScreenshotFile(null);
+    setManualScreenshotPreview(null);
+    setManualPreUploadedUrl(null);
+    setManualUploadPhase('idle');
+    setManualCompressedKb(null);
   };
 
-  const uploadManualScreenshot = async (fileToUpload: File): Promise<string> => {
-    const authHeaders = getAuthHeaders(true) as Record<string, string>;
-
-    const { blob, base64 } = await compressManualImage(fileToUpload).catch(() => ({ blob: fileToUpload, base64: '' }));
-
-    // Direct upload first
-    try {
-      if (base64) {
-        const directRes = await fetch(`${API_URL}/upload/direct`, {
-          method: 'POST',
-          headers: authHeaders,
-          body: JSON.stringify({
-            filename: fileToUpload.name.replace(/\.[^/.]+$/, '') + '.jpg',
-            contentType: 'image/jpeg',
-            fileBase64: base64,
-          }),
-        });
-        if (directRes.ok) {
-          const dData = await directRes.json();
-          if (dData.publicUrl || dData.url) return dData.publicUrl || dData.url;
-        }
+  useEffect(() => {
+    return () => {
+      if (manualScreenshotPreview) {
+        try { URL.revokeObjectURL(manualScreenshotPreview); } catch {}
       }
-    } catch (e) {
-      console.warn('Direct upload fallback:', e);
-    }
+    };
+  }, [manualScreenshotPreview]);
 
-    // Presign fallback
-    const res = await fetch(`${API_URL}/upload/presign`, {
-      method: 'POST',
-      headers: authHeaders,
-      body: JSON.stringify({ filename: fileToUpload.name, contentType: 'image/jpeg' }),
-    });
-    if (!res.ok) throw new Error('Could not get upload link');
-    const { uploadUrl, publicUrl } = await res.json();
-    const putRes = await fetch(uploadUrl, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'image/jpeg' },
-      body: blob,
-    });
-    if (!putRes.ok) throw new Error('Upload to storage failed');
-    return publicUrl;
+  const startManualBackgroundUpload = (fileToUpload: File) => {
+    const token = ++manualUploadTokenRef.current;
+    setManualPreUploadedUrl(null);
+    setManualUploadPhase('compressing');
+    setManualCompressedKb(null);
+
+    const p = uploadReceiptFast(fileToUpload, {
+      isCancelled: () => manualUploadTokenRef.current !== token,
+      onPhase: (phase, kb) => {
+        if (manualUploadTokenRef.current !== token) return;
+        setManualUploadPhase(phase);
+        if (kb) setManualCompressedKb(kb);
+      },
+    })
+      .then(({ url, sizeKb }) => {
+        if (manualUploadTokenRef.current === token) {
+          setManualPreUploadedUrl(url);
+          setManualCompressedKb(sizeKb);
+          setManualUploadPhase('ready');
+        }
+        return url;
+      })
+      .catch((err) => {
+        if (manualUploadTokenRef.current === token) {
+          setManualUploadPhase('error');
+        }
+        throw err;
+      })
+      .finally(() => {
+        if (manualUploadTokenRef.current === token) {
+          manualUploadPromiseRef.current = null;
+        }
+      });
+
+    manualUploadPromiseRef.current = p;
+    return p;
   };
 
   const handleManualFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      setManualScreenshotFile(file);
+    e.target.value = '';
+    if (!file) return;
+    clearManualAttachment();
+    setManualErrorMsg(null);
+    setManualScreenshotFile(file);
+    try {
       setManualScreenshotPreview(URL.createObjectURL(file));
+    } catch {
+      setManualScreenshotPreview(null);
     }
+    startManualBackgroundUpload(file).catch(() => {});
   };
 
   const handleManualDepositSubmit = async (e: React.FormEvent) => {
@@ -599,24 +567,54 @@ export default function Worker() {
     }
 
     setManualSubmitting(true);
+    setManualSubmitStatus('');
     try {
       let uploadedUrl = '';
       if (manualScreenshotFile) {
-        uploadedUrl = await uploadManualScreenshot(manualScreenshotFile);
+        if (manualPreUploadedUrl) {
+          uploadedUrl = manualPreUploadedUrl;
+        } else if (manualUploadPromiseRef.current) {
+          setManualSubmitStatus('Finishing photo upload...');
+          uploadedUrl = await manualUploadPromiseRef.current;
+        } else {
+          setManualSubmitStatus('Uploading photo...');
+          uploadedUrl = await startManualBackgroundUpload(manualScreenshotFile);
+        }
       }
 
-      const res = await fetch(`${API_URL}/admin/worker-deposits/create-and-approve`, {
-        method: 'POST',
-        headers: getAuthHeaders(true),
-        body: JSON.stringify({
-          telegram_id: selectedUser.telegram_id,
-          amount: amt,
-          method_id: manualMethodId || depositMethods[0]?.id || undefined,
-          screenshot_url: uploadedUrl || undefined,
-          ft_number: cleanFt || undefined,
-          note: manualNote.trim() || undefined,
-        }),
+      setManualSubmitStatus(`Crediting ${amt.toLocaleString()} ETB...`);
+      const bodyStr = JSON.stringify({
+        telegram_id: selectedUser.telegram_id,
+        amount: amt,
+        method_id: manualMethodId || depositMethods[0]?.id || undefined,
+        screenshot_url: uploadedUrl || undefined,
+        ft_number: cleanFt || undefined,
+        note: manualNote.trim() || undefined,
       });
+
+      let res: Response | null = null;
+      let lastNetErr: any = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          res = await fetchWithTimeout(
+            `${API_URL}/admin/worker-deposits/create-and-approve`,
+            {
+              method: 'POST',
+              headers: getAuthHeaders(true),
+              body: bodyStr,
+            },
+            20000
+          );
+          break;
+        } catch (netErr) {
+          lastNetErr = netErr;
+          if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+
+      if (!res) {
+        throw lastNetErr || new Error('Weak internet timeout. Please tap Approve again.');
+      }
 
       const data = await res.json();
       if (!res.ok) {
@@ -634,8 +632,7 @@ export default function Worker() {
         setUserSearchQuery('');
         setManualAmount('');
         setManualFtNumber('');
-        setManualScreenshotFile(null);
-        setManualScreenshotPreview(null);
+        clearManualAttachment();
         setManualNote('');
         fetchPendingCounts();
         applyPreset(activePreset);
@@ -644,6 +641,7 @@ export default function Worker() {
       setManualErrorMsg(err.message || 'Deposit verification failed');
     } finally {
       setManualSubmitting(false);
+      setManualSubmitStatus('');
     }
   };
 
@@ -2443,17 +2441,55 @@ export default function Worker() {
                           <p className="text-xs font-black text-slate-800 truncate">
                             {manualScreenshotFile?.name || 'receipt.jpg'}
                           </p>
-                          <p className="text-[10px] text-emerald-600 font-bold">
-                            ✓ Screenshot attached (Auto-compressed)
+                          <p className={`text-[10px] font-bold flex items-center gap-1 ${
+                            manualUploadPhase === 'error'
+                              ? 'text-rose-600'
+                              : manualUploadPhase === 'ready'
+                              ? 'text-emerald-600'
+                              : 'text-amber-600'
+                          }`}>
+                            {(manualUploadPhase === 'compressing' || manualUploadPhase === 'uploading') && (
+                              <>
+                                <Loader2 size={10} className="animate-spin shrink-0" />
+                                <span>
+                                  {manualUploadPhase === 'compressing'
+                                    ? 'Optimizing photo...'
+                                    : `Uploading${manualCompressedKb ? ` (${manualCompressedKb} KB)` : ''}...`}
+                                </span>
+                              </>
+                            )}
+                            {manualUploadPhase === 'ready' && (
+                              <span>✓ Uploaded • Ready{manualCompressedKb ? ` (${manualCompressedKb} KB)` : ''}</span>
+                            )}
+                            {manualUploadPhase === 'error' && (
+                              <span>Network dropped — tap Retry</span>
+                            )}
+                            {manualUploadPhase === 'idle' && (
+                              <span>✓ Screenshot attached</span>
+                            )}
                           </p>
                         </div>
+                        {manualUploadPhase === 'error' && manualScreenshotFile && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setManualErrorMsg(null);
+                              startManualBackgroundUpload(manualScreenshotFile).catch(() => {});
+                            }}
+                            className="px-2.5 py-1 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black flex items-center gap-1 shrink-0 active:scale-95"
+                          >
+                            <RefreshCw size={10} />
+                            <span>Retry</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
-                            setManualScreenshotFile(null);
-                            setManualScreenshotPreview(null);
+                            clearManualAttachment();
                           }}
                           className="w-7 h-7 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center hover:bg-rose-200 active:scale-90 shrink-0"
                         >
@@ -2497,7 +2533,7 @@ export default function Worker() {
                   {manualSubmitting ? (
                     <>
                       <RefreshCw size={16} className="animate-spin text-white" />
-                      <span>Verifying & Crediting Deposit...</span>
+                      <span>{manualSubmitStatus || 'Verifying & Crediting Deposit...'}</span>
                     </>
                   ) : (
                     <>

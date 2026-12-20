@@ -399,3 +399,232 @@ export async function fastUploadMediaFile(
     throw err;
   }
 }
+
+export async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 12000): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function blobToDataUrl(b: Blob): Promise<string> {
+  return new Promise((resolve) => {
+    const r = new FileReader();
+    r.onload = () => resolve(typeof r.result === 'string' ? r.result : '');
+    r.onerror = () => resolve('');
+    r.readAsDataURL(b);
+  });
+}
+
+/**
+ * Adaptive receipt compression (~35-85 KB JPEG, max 960px) keeping bank FT digits readable
+ * even on weak 2G/3G networks.
+ */
+export async function compressReceiptImage(fileToCompress: File): Promise<{ blob: Blob; base64: string }> {
+  if (!fileToCompress.type.startsWith('image/')) {
+    const base64 = await blobToDataUrl(fileToCompress);
+    return { blob: fileToCompress, base64 };
+  }
+
+  const encodeCanvas = (
+    source: ImageBitmap | HTMLImageElement,
+    srcW: number,
+    srcH: number,
+    maxDim: number,
+    quality: number
+  ): Promise<Blob | null> =>
+    new Promise((resolve) => {
+      let w = srcW;
+      let h = srcH;
+      if (w > maxDim || h > maxDim) {
+        if (w > h) {
+          h = Math.max(1, Math.round((h * maxDim) / w));
+          w = maxDim;
+        } else {
+          w = Math.max(1, Math.round((w * maxDim) / h));
+          h = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(null);
+        return;
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(source, 0, 0, w, h);
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', quality);
+    });
+
+  try {
+    if (typeof createImageBitmap === 'function') {
+      const bitmap = await createImageBitmap(fileToCompress);
+      try {
+        let blob = await encodeCanvas(bitmap, bitmap.width, bitmap.height, 960, 0.65);
+        if (blob && blob.size > 95 * 1024) {
+          const smaller = await encodeCanvas(bitmap, bitmap.width, bitmap.height, 960, 0.48);
+          if (smaller && smaller.size < blob.size) blob = smaller;
+        }
+        if (blob && blob.size > 110 * 1024) {
+          const compact = await encodeCanvas(bitmap, bitmap.width, bitmap.height, 760, 0.42);
+          if (compact && compact.size < blob.size) blob = compact;
+        }
+        if (blob && blob.size > 0) {
+          const finalBlob = blob.size < fileToCompress.size ? blob : fileToCompress;
+          const base64 = await blobToDataUrl(finalBlob);
+          return { blob: finalBlob, base64 };
+        }
+      } finally {
+        bitmap.close?.();
+      }
+    }
+  } catch {
+    // Fall through to HTMLImageElement path
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(fileToCompress);
+    img.onload = async () => {
+      URL.revokeObjectURL(objectUrl);
+      let blob = await encodeCanvas(img, img.width, img.height, 960, 0.65);
+      if (blob && blob.size > 95 * 1024) {
+        const smaller = await encodeCanvas(img, img.width, img.height, 800, 0.45);
+        if (smaller && smaller.size < blob.size) blob = smaller;
+      }
+      const finalBlob = blob && blob.size > 0 && blob.size < fileToCompress.size ? blob : fileToCompress;
+      const base64 = await blobToDataUrl(finalBlob);
+      resolve({ blob: finalBlob, base64 });
+    };
+    img.onerror = async () => {
+      URL.revokeObjectURL(objectUrl);
+      const base64 = await blobToDataUrl(fileToCompress);
+      resolve({ blob: fileToCompress, base64 });
+    };
+    img.src = objectUrl;
+  });
+}
+
+/**
+ * 3-tier resilient receipt upload for weak connections:
+ * 1) Raw binary POST /api/upload/fast (0% base64 overhead, 12s timeout, 2 attempts)
+ * 2) Compressed base64 POST /api/upload/direct (14s timeout, 2 attempts)
+ * 3) Presigned R2 PUT fallback
+ */
+export async function uploadReceiptFast(
+  fileToUpload: File,
+  options?: {
+    onPhase?: (phase: 'compressing' | 'uploading', sizeKb?: number) => void;
+    isCancelled?: () => boolean;
+  }
+): Promise<{ url: string; sizeKb: number }> {
+  const checkCancelled = () => {
+    if (options?.isCancelled?.()) throw new Error('Cancelled');
+  };
+
+  const rawHeaders = getAuthHeaders(false) as Record<string, string>;
+  const authOnlyHeaders: Record<string, string> = {};
+  if (rawHeaders['x-telegram-init-data']) authOnlyHeaders['x-telegram-init-data'] = rawHeaders['x-telegram-init-data'];
+  if (rawHeaders['x-pwa-auth']) authOnlyHeaders['x-pwa-auth'] = rawHeaders['x-pwa-auth'];
+  if (rawHeaders['Authorization']) authOnlyHeaders['Authorization'] = rawHeaders['Authorization'];
+
+  checkCancelled();
+  options?.onPhase?.('compressing');
+  const { blob, base64 } = await compressReceiptImage(fileToUpload).catch(async () => ({
+    blob: fileToUpload as Blob,
+    base64: await blobToDataUrl(fileToUpload),
+  }));
+
+  checkCancelled();
+  const sizeKb = Math.max(1, Math.round(blob.size / 1024));
+  options?.onPhase?.('uploading', sizeKb);
+
+  const safeName = (fileToUpload.name || 'receipt').replace(/\.[^/.]+$/, '') + '.jpg';
+
+  // Path 1: Raw binary POST /api/upload/fast
+  for (let attempt = 0; attempt < 2; attempt++) {
+    checkCancelled();
+    try {
+      const fastRes = await fetchWithTimeout(
+        `${API_URL}/upload/fast?filename=${encodeURIComponent(safeName)}&contentType=image%2Fjpeg`,
+        {
+          method: 'POST',
+          headers: { ...authOnlyHeaders, 'Content-Type': 'application/octet-stream' },
+          body: blob,
+        },
+        12000
+      );
+      if (fastRes.ok) {
+        const fData = await fastRes.json();
+        const url = fData?.publicUrl || fData?.url;
+        if (url) return { url, sizeKb };
+      }
+    } catch (err) {
+      console.warn(`Fast receipt upload attempt ${attempt + 1} failed:`, err);
+    }
+    if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
+  }
+
+  // Path 2: Compressed base64 POST /api/upload/direct
+  if (base64) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      checkCancelled();
+      try {
+        const directRes = await fetchWithTimeout(
+          `${API_URL}/upload/direct`,
+          {
+            method: 'POST',
+            headers: { ...authOnlyHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              filename: safeName,
+              contentType: 'image/jpeg',
+              fileBase64: base64,
+            }),
+          },
+          14000
+        );
+        if (directRes.ok) {
+          const dData = await directRes.json();
+          const url = dData?.publicUrl || dData?.url;
+          if (url) return { url, sizeKb };
+        }
+      } catch (err) {
+        console.warn(`Direct receipt upload attempt ${attempt + 1} failed:`, err);
+      }
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
+    }
+  }
+
+  // Path 3: Presigned direct-to-R2 PUT fallback
+  checkCancelled();
+  const res = await fetchWithTimeout(
+    `${API_URL}/upload/presign`,
+    {
+      method: 'POST',
+      headers: { ...authOnlyHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: safeName, contentType: blob.type || 'image/jpeg', fileSize: blob.size }),
+    },
+    10000
+  );
+  if (res.ok) {
+    const { uploadUrl, publicUrl, resolvedContentType } = await res.json();
+    const uploadRes = await fetchWithTimeout(
+      uploadUrl,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': resolvedContentType || blob.type || 'image/jpeg' },
+        body: blob,
+      },
+      15000
+    );
+    if (uploadRes.ok) return { url: publicUrl, sizeKb };
+  }
+
+  throw new Error('Weak network prevented screenshot upload. Tap Retry or enter the FT / SMS code.');
+}

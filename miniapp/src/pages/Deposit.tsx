@@ -5,6 +5,7 @@ import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
 import { t } from '../lib/translations';
 import { getAuthHeaders } from '../lib/api';
+import { uploadReceiptFast, fetchWithTimeout } from '../lib/fastMediaUpload';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -457,233 +458,35 @@ export default function Deposit() {
     setStep('form');
   };
 
-  const fetchWithTimeout = async (url: string, init: RequestInit, timeoutMs = 12000): Promise<Response> => {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      return await fetch(url, { ...init, signal: ctrl.signal });
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  const blobToDataUrl = (b: Blob): Promise<string> =>
-    new Promise((resolve) => {
-      const r = new FileReader();
-      r.onload = () => resolve(typeof r.result === 'string' ? r.result : '');
-      r.onerror = () => resolve('');
-      r.readAsDataURL(b);
-    });
-
-  // Ultra-fast adaptive compression: shrinks 3-10MB phone screenshots to ~35-85KB JPEG
-  // while keeping bank FT codes & amounts crystal clear for 2G/weak 3G connections.
-  const compressImage = async (fileToCompress: File): Promise<{ blob: Blob; base64: string }> => {
-    if (!fileToCompress.type.startsWith('image/')) {
-      const base64 = await blobToDataUrl(fileToCompress);
-      return { blob: fileToCompress, base64 };
-    }
-
-    const encodeCanvas = (
-      source: ImageBitmap | HTMLImageElement,
-      srcW: number,
-      srcH: number,
-      maxDim: number,
-      quality: number
-    ): Promise<Blob | null> =>
-      new Promise((resolve) => {
-        let w = srcW;
-        let h = srcH;
-        if (w > maxDim || h > maxDim) {
-          if (w > h) {
-            h = Math.max(1, Math.round((h * maxDim) / w));
-            w = maxDim;
-          } else {
-            w = Math.max(1, Math.round((w * maxDim) / h));
-            h = maxDim;
-          }
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) { resolve(null); return; }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(source, 0, 0, w, h);
-        canvas.toBlob((b) => resolve(b), 'image/jpeg', quality);
-      });
-
-    try {
-      if (typeof createImageBitmap === 'function') {
-        const bitmap = await createImageBitmap(fileToCompress);
-        try {
-          let blob = await encodeCanvas(bitmap, bitmap.width, bitmap.height, 960, 0.65);
-          if (blob && blob.size > 95 * 1024) {
-            const smaller = await encodeCanvas(bitmap, bitmap.width, bitmap.height, 960, 0.48);
-            if (smaller && smaller.size < blob.size) blob = smaller;
-          }
-          if (blob && blob.size > 110 * 1024) {
-            const compact = await encodeCanvas(bitmap, bitmap.width, bitmap.height, 760, 0.42);
-            if (compact && compact.size < blob.size) blob = compact;
-          }
-          if (blob && blob.size > 0) {
-            const finalBlob = blob.size < fileToCompress.size ? blob : fileToCompress;
-            const base64 = await blobToDataUrl(finalBlob);
-            return { blob: finalBlob, base64 };
-          }
-        } finally {
-          bitmap.close?.();
-        }
-      }
-    } catch {
-      // Fall through to HTMLImageElement path
-    }
-
-    return new Promise((resolve) => {
-      const img = new Image();
-      const objectUrl = URL.createObjectURL(fileToCompress);
-      img.onload = async () => {
-        URL.revokeObjectURL(objectUrl);
-        let blob = await encodeCanvas(img, img.width, img.height, 960, 0.65);
-        if (blob && blob.size > 95 * 1024) {
-          const smaller = await encodeCanvas(img, img.width, img.height, 800, 0.45);
-          if (smaller && smaller.size < blob.size) blob = smaller;
-        }
-        const finalBlob = blob && blob.size > 0 && blob.size < fileToCompress.size ? blob : fileToCompress;
-        const base64 = await blobToDataUrl(finalBlob);
-        resolve({ blob: finalBlob, base64 });
-      };
-      img.onerror = async () => {
-        URL.revokeObjectURL(objectUrl);
-        const base64 = await blobToDataUrl(fileToCompress);
-        resolve({ blob: fileToCompress, base64 });
-      };
-      img.src = objectUrl;
-    });
-  };
-
-  // 3-tier resilient upload with per-attempt timeouts & auto-retries for weak connections:
-  // Path 1: Raw binary POST /api/upload/fast (0% base64 bloat, 1 round-trip, CORS-safe)
-  // Path 2: Compressed base64 POST /api/upload/direct
-  // Path 3: Direct R2 Presigned PUT fallback
   const uploadScreenshot = async (fileToUpload: File, tokenAtStart?: number): Promise<string> => {
     const isStale = () => tokenAtStart !== undefined && uploadTokenRef.current !== tokenAtStart;
-    const rawHeaders = getAuthHeaders(false) as Record<string, string>;
-    const authOnlyHeaders: Record<string, string> = {};
-    if (rawHeaders['x-telegram-init-data']) authOnlyHeaders['x-telegram-init-data'] = rawHeaders['x-telegram-init-data'];
-    if (rawHeaders['x-pwa-auth']) authOnlyHeaders['x-pwa-auth'] = rawHeaders['x-pwa-auth'];
-    if (rawHeaders['Authorization']) authOnlyHeaders['Authorization'] = rawHeaders['Authorization'];
-
-    if (!isStale()) {
-      setUploadPhase('compressing');
-      setUploadStatus(language === 'am' ? 'ምስሉን በማሳነስ ላይ...' : 'Optimizing photo...');
-    }
-
-    const { blob, base64 } = await compressImage(fileToUpload).catch(async () => ({
-      blob: fileToUpload as Blob,
-      base64: await blobToDataUrl(fileToUpload),
-    }));
-
-    if (isStale()) throw new Error('Cancelled');
-    const sizeKb = Math.max(1, Math.round(blob.size / 1024));
-    setCompressedKb(sizeKb);
-    setUploadPhase('uploading');
-    setUploadStatus(
-      language === 'am' ? `በመጫን ላይ (${sizeKb} KB)...` : `Uploading (${sizeKb} KB)...`
-    );
-
-    const safeName = (fileToUpload.name || 'receipt').replace(/\.[^/.]+$/, '') + '.jpg';
-
-    // Path 1: Raw binary POST /api/upload/fast (up to 2 attempts, 12s timeout each)
-    for (let attempt = 0; attempt < 2; attempt++) {
-      if (isStale()) throw new Error('Cancelled');
-      try {
-        const fastRes = await fetchWithTimeout(
-          `${API_URL}/upload/fast?filename=${encodeURIComponent(safeName)}&contentType=image%2Fjpeg`,
-          {
-            method: 'POST',
-            headers: { ...authOnlyHeaders, 'Content-Type': 'application/octet-stream' },
-            body: blob,
-          },
-          12000
-        );
-        if (fastRes.ok) {
-          const fData = await fastRes.json();
-          if (fData?.publicUrl || fData?.url) {
-            return fData.publicUrl || fData.url;
-          }
-        }
-      } catch (err) {
-        console.warn(`Fast binary upload attempt ${attempt + 1} failed:`, err);
-      }
-      if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
-    }
-
-    // Path 2: Base64 POST /api/upload/direct (up to 2 attempts)
-    if (base64) {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        if (isStale()) throw new Error('Cancelled');
-        try {
-          const directRes = await fetchWithTimeout(
-            `${API_URL}/upload/direct`,
-            {
-              method: 'POST',
-              headers: { ...authOnlyHeaders, 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                filename: safeName,
-                contentType: 'image/jpeg',
-                fileBase64: base64,
-              }),
-            },
-            14000
-          );
-          if (directRes.ok) {
-            const dData = await directRes.json();
-            if (dData?.publicUrl || dData?.url) {
-              return dData.publicUrl || dData.url;
-            }
-          }
-        } catch (directErr) {
-          console.warn(`Direct base64 upload attempt ${attempt + 1} failed:`, directErr);
-        }
-        if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
-      }
-    }
-
-    // Path 3: Presigned direct-to-R2 PUT fallback
     try {
-      if (isStale()) throw new Error('Cancelled');
-      const res = await fetchWithTimeout(
-        `${API_URL}/upload/presign`,
-        {
-          method: 'POST',
-          headers: { ...authOnlyHeaders, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ filename: safeName, contentType: blob.type || 'image/jpeg', fileSize: blob.size }),
+      const { url, sizeKb } = await uploadReceiptFast(fileToUpload, {
+        isCancelled: isStale,
+        onPhase: (phase, kb) => {
+          if (isStale()) return;
+          if (phase === 'compressing') {
+            setUploadPhase('compressing');
+            setUploadStatus(language === 'am' ? 'ምስሉን በማሳነስ ላይ...' : 'Optimizing photo...');
+          } else {
+            if (kb) setCompressedKb(kb);
+            setUploadPhase('uploading');
+            setUploadStatus(
+              language === 'am' ? `በመጫን ላይ (${kb || ''} KB)...` : `Uploading (${kb || ''} KB)...`
+            );
+          }
         },
-        10000
+      });
+      if (!isStale()) setCompressedKb(sizeKb);
+      return url;
+    } catch (err: any) {
+      if (err?.message === 'Cancelled') throw err;
+      throw new Error(
+        language === 'am'
+          ? 'ስክሪንሾት መጫን አልተሳካም። Retry ይንኩ ወይም የ FT ቁጥር / SMS ጽሁፍ አማራጭ ይጠቀሙ።'
+          : 'Weak network prevented screenshot upload. Tap Retry or paste the SMS / FT text.'
       );
-      if (res.ok) {
-        const { uploadUrl, publicUrl, resolvedContentType } = await res.json();
-        const uploadRes = await fetchWithTimeout(
-          uploadUrl,
-          {
-            method: 'PUT',
-            headers: { 'Content-Type': resolvedContentType || blob.type || 'image/jpeg' },
-            body: blob,
-          },
-          15000
-        );
-        if (uploadRes.ok) return publicUrl;
-      }
-    } catch (presignErr) {
-      console.warn('Presigned upload fallback failed:', presignErr);
     }
-
-    throw new Error(
-      language === 'am'
-        ? 'ስክሪንሾት መጫን አልተሳካም። Retry ይንኩ ወይም የ FT ቁጥር / SMS ጽሁፍ አማራጭ ይጠቀሙ።'
-        : 'Weak network prevented screenshot upload. Tap Retry or paste the SMS / FT text.'
-    );
   };
 
   // Start background compression + upload the instant user picks a screenshot!
