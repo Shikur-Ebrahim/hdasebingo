@@ -896,7 +896,7 @@ export default function AdminTargetedWinners() {
                 </div>
                 <p className="text-[10px] text-slate-300 font-semibold truncate mt-0.5">
                   {sysWindow.enabled
-                    ? `Active daily (${sysWindow.current_eat_time}) • Real players never win`
+                    ? `Active daily (${sysWindow.current_eat_time}) • Set Real Player still wins #1`
                     : `Currently OFF • Clock: ${sysWindow.current_eat_time}`}
                 </p>
               </div>

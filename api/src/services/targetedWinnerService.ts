@@ -553,6 +553,51 @@ class TargetedWinnerService {
     return isSystemWinWindowActive(config, stake, nowMs);
   }
 
+  /**
+   * Determines whether System-Only (Bot-Only) enforcement applies when resolving winners/claims
+   * for a given game. Targeted Real Player rules ALWAYS take priority over Bot-Only mode!
+   */
+  public async shouldEnforceSystemOnlyOnOutcome(
+    gameId: string,
+    stake: number,
+    players: GamePlayerLite[],
+    targetTelegramId?: string | null
+  ): Promise<boolean> {
+    const hasSystemBots = (players || []).some((p) => Boolean(p.is_system));
+    if (!hasSystemBots) return false;
+
+    const activePlan = this.activePlans.get(gameId);
+    if (activePlan) {
+      if (activePlan.systemOnlyMode) return true;
+      // Targeted Real Player plan is active on this game:
+      // never block that targeted real player (or auto-winner check when target is present).
+      if (targetTelegramId) {
+        if (String(targetTelegramId) === String(activePlan.telegramId)) {
+          return false;
+        }
+        return await this.isSystemWinWindowActiveForStake(stake);
+      }
+      return false;
+    }
+
+    const sysActive = await this.isSystemWinWindowActiveForStake(stake);
+    if (!sysActive) return false;
+
+    // Fallback (e.g. if server restarted mid-game and activePlans was cleared):
+    // still honor active targeted real player rules in this game before falling back to Bot-Only.
+    const activeRules = await this.loadActiveRulesCached();
+    const realTids = new Set((players || []).filter((p) => !p.is_system).map((p) => String(p.telegram_id)));
+    const hasTargetedRealInGame = activeRules.some(
+      (r) =>
+        Number(r.stake) === Number(stake) &&
+        r.wins_achieved < r.target_wins &&
+        (r.wins_achieved === 0 || r.games_since_last_win >= r.gap_games) &&
+        realTids.has(String(r.telegram_id)) &&
+        (!targetTelegramId || String(r.telegram_id) === String(targetTelegramId))
+    );
+    return !hasTargetedRealInGame;
+  }
+
   public clearGamePlan(gameId: string) {
     this.activePlans.delete(gameId);
   }
@@ -977,9 +1022,57 @@ class TargetedWinnerService {
     const systemPlayers = players.filter((p) => Boolean(p.is_system));
     const realPlayers = players.filter((p) => !p.is_system);
 
-    // 1. Check 24-hour Recurring Daily System-Player-Only Win Window FIRST
-    // When enabled & within the configured EAT interval + matching stake (or All Stakes),
-    // ONLY a System Player can win while real players never beat the system bot.
+    // 1. PRIORITY #1: Check explicit Targeted Real Player rules FIRST!
+    // Even if Daily System-Win (Bot-Only) is currently active on this stake,
+    // an explicitly set Targeted Real Player joining this game gets #1 priority to win!
+    if (realPlayers.length > 0) {
+      const activeRules = await this.loadActiveRulesCached();
+      if (activeRules.length > 0) {
+        const realTids = new Set(realPlayers.map((p) => String(p.telegram_id)));
+
+        // Sort eligible rules deterministically in FIFO / Fair-Turn order:
+        // Whoever was set first (and hasn't won ahead of queued players) wins this game solo;
+        // any other targeted users in the same game stay queued and win cleanly on subsequent games!
+        const candidates = activeRules
+          .filter((r) => {
+            if (Number(r.stake) !== gameStake) return false;
+            if (r.room_id && game.room_id && String(r.room_id) !== String(game.room_id)) return false;
+            if (r.wins_achieved >= r.target_wins) return false;
+            // First win triggers on first entered game; subsequent wins wait until gap_games have finished
+            if (r.wins_achieved > 0 && r.games_since_last_win < r.gap_games) return false;
+            return realTids.has(String(r.telegram_id));
+          })
+          .sort((a, b) => compareTargetedRulePriority(a, b, game.room_id));
+
+        if (candidates.length > 0) {
+          const rule = candidates[0];
+          if (candidates.length > 1) {
+            const queuedNames = candidates.slice(1).map((c) => `${c.telegram_id} (Rule ${c.id.slice(0, 6)})`).join(', ');
+            console.log(
+              `🎯 [TargetedWinner Queue] ${candidates.length} targeted users in Stake ${gameStake} Game #${game.id.slice(0, 8)} — Priority #1: ${rule.telegram_id}; Next in queue: ${queuedNames}`
+            );
+          }
+          const targetCartelas = realPlayers.filter((p) => String(p.telegram_id) === String(rule.telegram_id));
+          if (targetCartelas.length > 0) {
+            const opponents = players.filter((p) => String(p.telegram_id) !== String(rule.telegram_id));
+            const plan = buildTargetWinPlan(game.id, rule, targetCartelas, opponents);
+            if (plan) {
+              plan.systemOnlyMode = false;
+              this.activePlans.set(game.id, plan);
+              console.log(
+                `🎯 [TargetedWinner PRIORITY #1] Activated for Game #${game.id.slice(0, 8)} | User ${rule.telegram_id} Cartela #${plan.cartelaNumber} | Pattern: ${plan.patternLabel} [${plan.targetNumbers.join(', ')}] | Target Calls: ~${plan.targetTotalCalls}`
+              );
+              return plan;
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Otherwise (no eligible Targeted Real Player in this game):
+    // Check 24-hour Recurring Daily System-Player-Only Win Window.
+    // When enabled & within the configured EAT interval + matching stake,
+    // ONLY a System Player can win while other real players never beat the system bot.
     const sysWindowActive = await this.isSystemWinWindowActiveForStake(gameStake);
     if (sysWindowActive && systemPlayers.length > 0 && realPlayers.length > 0) {
       // Sample up to 30 distinct bot cartelas randomly so bot winners stay varied & have minimum real-player overlap
@@ -1004,48 +1097,7 @@ class TargetedWinnerService {
       }
     }
 
-    const activeRules = await this.loadActiveRulesCached();
-    if (activeRules.length === 0) return null;
-
-    if (realPlayers.length === 0) return null;
-
-    const realTids = new Set(realPlayers.map((p) => String(p.telegram_id)));
-
-    // Find eligible rules sorted deterministically in FIFO / Fair-Turn order:
-    // Whoever was set first (and hasn't won ahead of queued players) wins this game solo;
-    // any other targeted users in the same game stay queued and win cleanly on subsequent games!
-    const candidates = activeRules
-      .filter((r) => {
-        if (Number(r.stake) !== gameStake) return false;
-        if (r.room_id && game.room_id && String(r.room_id) !== String(game.room_id)) return false;
-        if (r.wins_achieved >= r.target_wins) return false;
-        // First win triggers on first entered game; subsequent wins wait until gap_games have finished
-        if (r.wins_achieved > 0 && r.games_since_last_win < r.gap_games) return false;
-        return realTids.has(String(r.telegram_id));
-      })
-      .sort((a, b) => compareTargetedRulePriority(a, b, game.room_id));
-
-    if (candidates.length === 0) return null;
-
-    const rule = candidates[0];
-    if (candidates.length > 1) {
-      const queuedNames = candidates.slice(1).map((c) => `${c.telegram_id} (Rule ${c.id.slice(0, 6)})`).join(', ');
-      console.log(
-        `🎯 [TargetedWinner Queue] ${candidates.length} targeted users in Stake ${gameStake} Game #${game.id.slice(0, 8)} — Priority #1: ${rule.telegram_id}; Next in queue: ${queuedNames}`
-      );
-    }
-    const targetCartelas = realPlayers.filter((p) => String(p.telegram_id) === String(rule.telegram_id));
-    if (targetCartelas.length === 0) return null;
-
-    const opponents = players.filter((p) => String(p.telegram_id) !== String(rule.telegram_id));
-    const plan = buildTargetWinPlan(game.id, rule, targetCartelas, opponents);
-    if (plan) {
-      this.activePlans.set(game.id, plan);
-      console.log(
-        `🎯 [TargetedWinner] Activated for Game #${game.id.slice(0, 8)} | User ${rule.telegram_id} Cartela #${plan.cartelaNumber} | Pattern: ${plan.patternLabel} [${plan.targetNumbers.join(', ')}] | Target Calls: ~${plan.targetTotalCalls}`
-      );
-    }
-    return plan;
+    return null;
   }
 }
 

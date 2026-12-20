@@ -982,15 +982,13 @@ class BingoEngine {
 
     // Deduplicate by telegram_id: if same user/bot wins with 2 cartelas, pick one (preferring targeted cartela if active)
     const activePlan = targetedWinnerService.getGamePlan(gameId);
-    const hasSystemBots = players.some((p) => Boolean(p.is_system));
-    const sysOnlyWindow =
-      hasSystemBots &&
-      Boolean(
-        activePlan?.systemOnlyMode ||
-          (await targetedWinnerService.isSystemWinWindowActiveForStake(Number(stake)))
-      );
+    const sysOnlyWindow = await targetedWinnerService.shouldEnforceSystemOnlyOnOutcome(
+      gameId,
+      Number(stake),
+      players
+    );
 
-    // During active 24h System-Win Window, real players NEVER win over system bots
+    // During active 24h System-Win Window (when no Targeted Real Player has priority), bots only win
     let candidateRows = winningRows;
     if (sysOnlyWindow) {
       candidateRows = winningRows.filter((w) => Boolean(w.is_system));
@@ -1526,11 +1524,13 @@ class BingoEngine {
     const stake = Number(game.stake || 5);
 
     if (!player.is_system && systemPlayersCount > 0) {
-      const activePlan = targetedWinnerService.getGamePlan(gameId);
-      const sysWindowActive =
-        Boolean(activePlan?.systemOnlyMode) ||
-        (await targetedWinnerService.isSystemWinWindowActiveForStake(stake));
-      if (sysWindowActive) {
+      const sysOnlyBlocked = await targetedWinnerService.shouldEnforceSystemOnlyOnOutcome(
+        gameId,
+        stake,
+        (allPlayers || []) as any[],
+        player.telegram_id
+      );
+      if (sysOnlyBlocked) {
         return { success: false, error: 'Game already won by another player!' };
       }
     }
