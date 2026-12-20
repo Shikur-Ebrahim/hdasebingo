@@ -5,6 +5,11 @@ import { uploadToR2 } from '../services/r2';
 import { engine, DEFAULT_ROOM_STAKES, HDASE_OFFICIAL_ROOM_ID } from '../services/BingoEngine';
 import { getPendingRewardForUser, claimLoyaltyReward } from '../services/loyaltyService';
 import { fetchAllPaginatedRows } from '../services/financialAuditService';
+import {
+  getOnboardingStatus,
+  saveOnboardingPhone,
+  verifyOnboardingGroupJoin,
+} from '../services/onboardingService';
 
 const router = Router();
 
@@ -318,6 +323,41 @@ router.get('/public-settings', async (_req, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/player/onboarding/status — phone & official group join popup state
+router.get('/onboarding/status', validateTelegramAuth, async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+    const status = await getOnboardingStatus(telegramId);
+    res.json(status);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to check onboarding status' });
+  }
+});
+
+// POST /api/player/onboarding/phone — save player's phone number
+router.post('/onboarding/phone', validateTelegramAuth, async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+    const rawPhone = String(req.body?.phone_number || req.body?.phone || '').trim();
+    const result = await saveOnboardingPhone(telegramId, rawPhone);
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Invalid phone number' });
+  }
+});
+
+// POST /api/player/onboarding/verify-group — check group membership via Admin Bot
+router.post('/onboarding/verify-group', validateTelegramAuth, async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+    const clickedJoin = Boolean(req.body?.clicked_join);
+    const result = await verifyOnboardingGroupJoin(telegramId, clickedJoin);
+    res.json(result);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to verify group membership' });
   }
 });
 

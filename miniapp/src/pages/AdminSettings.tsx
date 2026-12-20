@@ -63,6 +63,14 @@ export default function AdminSettings() {
   const [wkPct, setWkPct]         = useState('10');
   const [savingWk, setSavingWk]   = useState(false);
 
+  // ── Onboarding Popup (Phone & Join Group) state ──────────────────────────
+  const [onbEnabled, setOnbEnabled] = useState(true);
+  const [onbTitle, setOnbTitle] = useState('Welcome to Hdase Bingo');
+  const [onbMsg, setOnbMsg] = useState(
+    'Enter your phone number for instant support & account safety, and join our official Telegram group for live winner proofs and bonus drops!'
+  );
+  const [savingOnb, setSavingOnb] = useState(false);
+
   const getHeaders = () => getAuthHeaders(true);
 
   const isInsideTelegram =
@@ -96,6 +104,11 @@ export default function AdminSettings() {
         setWkEnabled(map['weekend_bonus_enabled'] === 'true');
         try { setWkDays(JSON.parse(map['weekend_bonus_days'] || '[0,6]')); } catch { setWkDays([0, 6]); }
         setWkPct(map['weekend_bonus_pct'] || '10');
+
+        // Load onboarding popup settings
+        setOnbEnabled(map['onboarding_popup_enabled'] !== 'false');
+        if (map['onboarding_popup_title']) setOnbTitle(map['onboarding_popup_title']);
+        if (map['onboarding_popup_message']) setOnbMsg(map['onboarding_popup_message']);
       }
     } catch (err) {
       console.error(err);
@@ -173,6 +186,31 @@ export default function AdminSettings() {
       showToast('error', err.message || 'Network Error');
     } finally {
       setSaving(null);
+    }
+  };
+
+  const handleSaveOnboarding = async () => {
+    setSavingOnb(true);
+    try {
+      const updates = [
+        { key: 'onboarding_popup_enabled', value: onbEnabled ? 'true' : 'false' },
+        { key: 'onboarding_popup_title', value: onbTitle.trim() || 'Welcome to Hdase Bingo' },
+        { key: 'onboarding_popup_message', value: onbMsg.trim() },
+      ];
+      for (const upd of updates) {
+        const res = await fetch(`${API_URL}/admin/settings`, {
+          method: 'PUT',
+          headers: getHeaders(),
+          body: JSON.stringify(upd),
+        });
+        if (!res.ok) throw new Error('Failed to save onboarding popup settings');
+      }
+      showToast('success', 'Phone & Group Popup Settings Saved!');
+      if (typeof WebApp !== 'undefined') WebApp.HapticFeedback.notificationOccurred('success');
+    } catch (err: any) {
+      showToast('error', err.message || 'Network Error');
+    } finally {
+      setSavingOnb(false);
     }
   };
 
@@ -610,6 +648,75 @@ export default function AdminSettings() {
               <div className="flex-1 h-px bg-slate-200" />
               <span className="text-[9.5px] font-black text-slate-400 uppercase tracking-wider shrink-0">System Settings</span>
               <div className="flex-1 h-px bg-slate-200" />
+            </div>
+
+            {/* ── ONBOARDING POPUP (PHONE & JOIN GROUP) SECTION ────────────── */}
+            <div className="bg-white rounded-2xl shadow-sm border border-emerald-100 overflow-hidden">
+              <div className="flex items-center justify-between px-3 py-2.5 bg-gradient-to-r from-emerald-50 to-teal-50 border-b border-emerald-100">
+                <div className="flex items-center space-x-2">
+                  <div className="w-7 h-7 rounded-lg bg-emerald-100 flex items-center justify-center shrink-0">
+                    <PhoneCall size={15} className="text-emerald-700" />
+                  </div>
+                  <div>
+                    <p className="text-[12px] font-black text-slate-800 leading-none">Phone &amp; Join Group Popup</p>
+                    <p className="text-[9px] text-slate-500 leading-none mt-0.5">Shows on open until phone saved &amp; group joined</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setOnbEnabled(prev => !prev)}
+                  className={`flex items-center space-x-1 px-2 py-1 rounded-xl text-[10px] font-black transition-all active:scale-95 ${onbEnabled ? 'bg-emerald-500 text-white' : 'bg-slate-200 text-slate-500'}`}
+                >
+                  {onbEnabled ? <ToggleRight size={14} /> : <ToggleLeft size={14} />}
+                  <span>{onbEnabled ? 'ON' : 'OFF'}</span>
+                </button>
+              </div>
+
+              <div className="p-3 space-y-2.5">
+                <div>
+                  <p className="text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">Popup Title</p>
+                  <input
+                    type="text"
+                    value={onbTitle}
+                    onChange={(e) => setOnbTitle(e.target.value)}
+                    placeholder="Welcome to Hdase Bingo"
+                    className="w-full border border-emerald-200 focus:border-emerald-400 outline-none rounded-xl px-3 py-2 font-bold text-slate-800 bg-emerald-50/40 text-xs"
+                  />
+                </div>
+
+                <div>
+                  <p className="text-[10px] font-black text-slate-500 uppercase tracking-wider mb-1">Popup Message</p>
+                  <textarea
+                    value={onbMsg}
+                    onChange={(e) => setOnbMsg(e.target.value)}
+                    rows={2}
+                    placeholder="Enter your phone number (e.g. 0996598686) & join our official group!"
+                    className="w-full border border-emerald-200 focus:border-emerald-400 outline-none rounded-xl px-3 py-2 font-bold text-slate-800 bg-emerald-50/40 text-[11px] resize-none"
+                  />
+                </div>
+
+                <div className="bg-indigo-50 border border-indigo-100 rounded-xl px-3 py-2 flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold text-indigo-700 truncate">
+                    Join Group uses Official Group Link: <strong>{values['channel_link'] || 'https://t.me/HdasebingoG'}</strong>
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSaveOnboarding}
+                  disabled={savingOnb}
+                  className="w-full h-10 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 active:scale-95 disabled:opacity-50 text-white font-black text-[12px] rounded-xl flex items-center justify-center space-x-2 shadow-sm transition-all"
+                >
+                  {savingOnb ? (
+                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                  ) : (
+                    <>
+                      <Save size={14} />
+                      <span>Save Phone &amp; Group Popup</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             {/* ── WEEKEND BONUS SECTION ────────────────────────────────────── */}

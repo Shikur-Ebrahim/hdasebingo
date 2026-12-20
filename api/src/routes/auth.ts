@@ -126,16 +126,29 @@ router.post('/register', async (req, res) => {
       const updateData: any = {
         password_hash: hashPassword(safePassword),
         first_name: safeName || existingUser.first_name,
+        phone_number: existingUser.phone_number || `+251${cleanPhone}`,
         room_id: effectiveRoomId,
       };
       if (!existingUser.inviter_id && resolvedInviterUuid) updateData.inviter_id = resolvedInviterUuid;
 
-      const { data: updated, error: updateErr } = await supabase
+      let { data: updated, error: updateErr } = await supabase
         .from('users')
         .update(updateData)
         .eq('id', existingUser.id)
         .select()
         .single();
+
+      if (updateErr && updateErr.message?.includes('phone_number')) {
+        delete updateData.phone_number;
+        const fbUpd = await supabase
+          .from('users')
+          .update(updateData)
+          .eq('id', existingUser.id)
+          .select()
+          .single();
+        updated = fbUpd.data;
+        updateErr = fbUpd.error;
+      }
 
       if (updateErr) {
         res.status(500).json({ error: updateErr.message });
@@ -155,9 +168,10 @@ router.post('/register', async (req, res) => {
       .maybeSingle();
     const welcomeBonus = settingRow && !isNaN(Number(settingRow.value)) ? Number(settingRow.value) : 0;
 
-    // 7. Insert new user (phone number stored directly in telegram_id)
+    // 7. Insert new user (phone number stored in telegram_id and phone_number)
     const insertPayload: any = {
       telegram_id: telegramId,
+      phone_number: `+251${cleanPhone}`,
       password_hash: hashPassword(safePassword),
       first_name: safeName,
       username: `user_${cleanPhone}`,
@@ -178,8 +192,9 @@ router.post('/register', async (req, res) => {
       .select()
       .single();
 
-    if (insertErr && insertErr.message?.includes('social_campaign_code')) {
-      delete insertPayload.social_campaign_code;
+    if (insertErr && (insertErr.message?.includes('social_campaign_code') || insertErr.message?.includes('phone_number'))) {
+      if (insertErr.message?.includes('social_campaign_code')) delete insertPayload.social_campaign_code;
+      if (insertErr.message?.includes('phone_number')) delete insertPayload.phone_number;
       const fb = await supabase.from('users').insert(insertPayload).select().single();
       newUser = fb.data;
       insertErr = fb.error;

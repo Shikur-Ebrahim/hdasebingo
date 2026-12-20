@@ -81,6 +81,8 @@ interface GameStore {
   activeBonusDrop: ActiveBonusDrop | null;
   isAuthModalOpen: boolean;
   adminSessionExpiresAt: number | null;
+  onboardingDismissedThisSession: boolean;
+  setOnboardingDismissedThisSession: (dismissed: boolean) => void;
   setAuthModalOpen: (isOpen: boolean) => void;
   loginPwa: (user: User, token: string, sessionExpiresAt?: number | null) => void;
   logoutPwa: () => void;
@@ -122,6 +124,9 @@ export const useGameStore = create<GameStore>()(
       selectedRoomId: getInitialSelectedRoomId(),
       activeBonusDrop: null,
       isAuthModalOpen: false,
+      onboardingDismissedThisSession: false,
+      setOnboardingDismissedThisSession: (dismissed: boolean) =>
+        set({ onboardingDismissedThisSession: dismissed }),
       adminSessionExpiresAt: (() => {
         try {
           if (typeof window !== 'undefined') {
@@ -173,6 +178,9 @@ export const useGameStore = create<GameStore>()(
           loading: false,
           isBlocked: false,
           isAuthModalOpen: false,
+      onboardingDismissedThisSession: false,
+      setOnboardingDismissedThisSession: (dismissed: boolean) =>
+        set({ onboardingDismissedThisSession: dismissed }),
           adminSessionExpiresAt: computedExp,
         });
       },
@@ -185,6 +193,9 @@ export const useGameStore = create<GameStore>()(
           user: null,
           loading: false,
           isAuthModalOpen: false,
+      onboardingDismissedThisSession: false,
+      setOnboardingDismissedThisSession: (dismissed: boolean) =>
+        set({ onboardingDismissedThisSession: dismissed }),
           adminSessionExpiresAt: null,
         });
       },
@@ -377,6 +388,9 @@ export const useGameStore = create<GameStore>()(
                   loading: false,
                   isBlocked: false,
                   isAuthModalOpen: false,
+      onboardingDismissedThisSession: false,
+      setOnboardingDismissedThisSession: (dismissed: boolean) =>
+        set({ onboardingDismissedThisSession: dismissed }),
                   adminSessionExpiresAt: syncedUser?.role === 'admin' ? nextAdminExp : null,
                 });
               } else if (response.status === 403) {

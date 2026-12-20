@@ -12,6 +12,7 @@ interface User {
   telegram_id: string;
   username: string;
   first_name: string;
+  phone_number?: string | null;
   role: string;
   status: string;
   withdrawal_locked?: boolean;
@@ -431,7 +432,10 @@ export default function AdminUsers() {
                 {u.status === 'inactive' && <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700">Inactive</span>}
                 {u.withdrawal_locked && <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800">🔒 No Withdraw / Transfer</span>}
               </div>
-              <p className="text-[10px] text-slate-400 font-medium truncate">@{u.username} · ID {u.telegram_id}</p>
+              <p className="text-[10px] text-slate-400 font-medium truncate">
+                @{u.username} · ID {u.telegram_id}
+                {u.phone_number ? <span className="text-emerald-600 font-bold"> · 📞 {u.phone_number}</span> : null}
+              </p>
               <div className="flex items-center space-x-3 mt-1">
                 <span className="text-[10px] font-bold text-emerald-600">💰 {fmt(u.main_balance)} ETB</span>
                 <span className="text-[10px] font-bold text-violet-600">🎁 {fmt(u.bonus_balance)} ETB</span>
@@ -487,6 +491,9 @@ export default function AdminUsers() {
                       {selected.status === 'inactive' && <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700">Inactive</span>}
                     </div>
                     <p className="text-[11px] text-slate-400 font-medium">@{selected.username} · {selected.telegram_id}</p>
+                    {selected.phone_number && (
+                      <p className="text-[11px] font-black text-emerald-700 mt-0.5">📞 {selected.phone_number}</p>
+                    )}
                     <p className="text-[10px] text-slate-400 mt-0.5">Joined {fmtDate(selected.created_at)}</p>
                   </div>
                 </div>

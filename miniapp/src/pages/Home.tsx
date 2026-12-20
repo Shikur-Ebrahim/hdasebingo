@@ -6,6 +6,8 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
 import LoyaltyRewardModal from '../components/LoyaltyRewardModal';
+import UserOnboardingPopup, { OnboardingPopupStatus } from '../components/UserOnboardingPopup';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -30,7 +32,18 @@ const ROOM_GRADIENTS = [
 ];
 
 export default function Home() {
-  const { user, language, rooms, activeBonusDrop, fetchActiveBonusDrop, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
+  const {
+    user,
+    language,
+    rooms,
+    activeBonusDrop,
+    fetchActiveBonusDrop,
+    fetchRooms,
+    subscribeToRooms,
+    setAuthModalOpen,
+    onboardingDismissedThisSession,
+    setOnboardingDismissedThisSession,
+  } = useGameStore();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -42,6 +55,9 @@ export default function Home() {
   const [announcement, setAnnouncement] = useState<{ message: string; maxViews: number } | null>(null);
   const [showAnnouncement, setShowAnnouncement] = useState(false);
   const announcementShownRef = useRef(false);
+  const [onboardingStatus, setOnboardingStatus] = useState<OnboardingPopupStatus | null>(null);
+  const [showOnboardingModal, setShowOnboardingModal] = useState(false);
+  const pendingOnboardingRef = useRef(false);
 
   // Home Video Guide Popup state
   const [loyaltyReward, setLoyaltyReward] = useState<any>(null);
@@ -392,6 +408,44 @@ export default function Home() {
   }, []);
   // ----------------------------------
 
+  // Check for Phone + Join Group Onboarding Popup on every fresh app open until completed
+  useEffect(() => {
+    const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
+    const pwaToken = typeof window !== 'undefined'
+      ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
+      : null;
+
+    if (!initData && !pwaToken) return;
+    if (onboardingDismissedThisSession) return;
+
+    fetch(`${API_URL}/player/onboarding/status`, {
+      headers: getAuthHeaders(false),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: OnboardingPopupStatus | null) => {
+        if (!data) return;
+        setOnboardingStatus(data);
+        if (data.should_show) {
+          if (showVideoPopup || showAnnouncement) {
+            pendingOnboardingRef.current = true;
+          } else {
+            setShowOnboardingModal(true);
+          }
+        }
+      })
+      .catch(() => {});
+  }, [user?.telegram_id, onboardingDismissedThisSession]);
+
+  // Open pending onboarding popup cleanly right after video/announcement modals close
+  useEffect(() => {
+    if (!showVideoPopup && !showAnnouncement && pendingOnboardingRef.current) {
+      pendingOnboardingRef.current = false;
+      if (onboardingStatus?.should_show && !onboardingDismissedThisSession) {
+        setShowOnboardingModal(true);
+      }
+    }
+  }, [showVideoPopup, showAnnouncement, onboardingStatus, onboardingDismissedThisSession]);
+
   // Check for Pending Loyalty Reward for this player
   useEffect(() => {
     const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
@@ -563,6 +617,30 @@ export default function Home() {
           onClose={() => {
             setShowLoyaltyModal(false);
             setLoyaltyReward(null);
+          }}
+        />
+      )}
+
+      {/* PHONE & OFFICIAL GROUP ONBOARDING POPUP (shows on app open until completed) */}
+      {onboardingStatus && (
+        <UserOnboardingPopup
+          isOpen={showOnboardingModal && onboardingStatus.should_show && !onboardingDismissedThisSession}
+          status={onboardingStatus}
+          language={language}
+          onStatusUpdated={(next) => {
+            setOnboardingStatus(next);
+            if (next.phone_number && useGameStore.getState().user) {
+              useGameStore.setState((s) => ({
+                user: s.user ? { ...s.user, phone_number: next.phone_number || undefined } : s.user,
+              }));
+            }
+            if (!next.should_show) {
+              setShowOnboardingModal(false);
+            }
+          }}
+          onClose={() => {
+            setShowOnboardingModal(false);
+            setOnboardingDismissedThisSession(true);
           }}
         />
       )}

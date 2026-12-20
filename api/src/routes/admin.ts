@@ -1987,22 +1987,27 @@ router.get('/users', async (req, res) => {
   const limitNum = Math.min(50, parseInt(limit as string));
   const offset = (pageNum - 1) * limitNum;
 
-  const buildUsersQuery = (withLockCol: boolean) => {
+  const buildUsersQuery = (withLockCol: boolean, withPhoneCol: boolean) => {
+    const cols = [
+      'id', 'telegram_id', 'username', 'first_name', 'role', 'status',
+      ...(withPhoneCol ? ['phone_number'] : []),
+      ...(withLockCol ? ['withdrawal_locked'] : []),
+      'main_balance', 'bonus_balance', 'total_wins', 'created_at',
+    ].join(', ');
+
     let query = supabase
       .from('users')
-      .select(
-        withLockCol
-          ? 'id, telegram_id, username, first_name, role, status, withdrawal_locked, main_balance, bonus_balance, total_wins, created_at'
-          : 'id, telegram_id, username, first_name, role, status, main_balance, bonus_balance, total_wins, created_at',
-        { count: 'exact' }
-      );
+      .select(cols, { count: 'exact' });
 
     if (role && role !== 'all' && ['user', 'agent', 'worker', 'promoter', 'inviter', 'admin'].includes(role as string)) {
       query = query.eq('role', role);
     }
 
     if (search) {
-      query = query.or(`username.ilike.%${search}%,first_name.ilike.%${search}%,telegram_id.eq.${search}`);
+      const s = String(search).trim();
+      const orParts = [`username.ilike.%${s}%`, `first_name.ilike.%${s}%`, `telegram_id.eq.${s}`];
+      if (withPhoneCol) orParts.push(`phone_number.ilike.%${s}%`);
+      query = query.or(orParts.join(','));
     }
 
     return query
@@ -2010,9 +2015,12 @@ router.get('/users', async (req, res) => {
       .range(offset, offset + limitNum - 1);
   };
 
-  let { data, error, count } = await buildUsersQuery(true);
-  if (error && error.message?.includes('withdrawal_locked')) {
-    const fb = await buildUsersQuery(false);
+  let { data, error, count } = await buildUsersQuery(true, true);
+  if (error && (error.message?.includes('withdrawal_locked') || error.message?.includes('phone_number'))) {
+    const fb = await buildUsersQuery(
+      !error.message?.includes('withdrawal_locked'),
+      !error.message?.includes('phone_number')
+    );
     data = fb.data as any;
     error = fb.error;
     count = fb.count;
