@@ -321,9 +321,36 @@ router.get('/public-settings', async (_req, res) => {
   }
 });
 
+async function fetchSenderTransferInfo(telegramId: string) {
+  const { data, error } = await supabase
+    .from('users')
+    .select('main_balance, first_name, username, withdrawal_locked')
+    .eq('telegram_id', telegramId)
+    .maybeSingle();
+
+  if (error && error.message?.includes('withdrawal_locked')) {
+    const fb = await supabase
+      .from('users')
+      .select('main_balance, first_name, username')
+      .eq('telegram_id', telegramId)
+      .maybeSingle();
+    return fb.data ? { ...fb.data, withdrawal_locked: false } : null;
+  }
+  return data;
+}
+
 // GET /api/player/transfer/lookup — verify recipient before showing confirmation
 router.get('/transfer/lookup', validateTelegramAuth, async (req: AuthRequest, res) => {
   const senderTelegramId = req.telegramUser!.id.toString();
+  const senderInfo = await fetchSenderTransferInfo(senderTelegramId);
+  if (senderInfo && (senderInfo as any).withdrawal_locked) {
+    res.status(403).json({
+      code: 'WITHDRAWAL_LOCKED',
+      error: 'Withdrawals and balance transfers are currently locked on your account. Please contact Admin.',
+    });
+    return;
+  }
+
   const recipient_id = (req.query.recipient_id as string || '').trim();
   if (!recipient_id) {
     res.status(400).json({ error: 'Recipient Telegram ID is required.' });
@@ -368,14 +395,17 @@ router.post('/transfer', validateTelegramAuth, async (req: AuthRequest, res) => 
 
   const transferAmount = Number(amount);
 
-  // Fetch sender balance
-  const { data: sender } = await supabase
-    .from('users')
-    .select('main_balance, first_name, username')
-    .eq('telegram_id', senderTelegramId)
-    .single();
+  // Fetch sender balance and withdrawal/transfer lock status
+  const sender = await fetchSenderTransferInfo(senderTelegramId);
 
   if (!sender) { res.status(404).json({ error: 'Sender not found.' }); return; }
+  if ((sender as any).withdrawal_locked) {
+    res.status(403).json({
+      code: 'WITHDRAWAL_LOCKED',
+      error: 'Withdrawals and balance transfers are currently locked on your account. Please contact Admin.',
+    });
+    return;
+  }
   if (sender.main_balance < transferAmount) {
     res.status(400).json({ error: `Insufficient main balance. You have ${sender.main_balance} ETB.` });
     return;

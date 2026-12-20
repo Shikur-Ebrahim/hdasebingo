@@ -9,6 +9,7 @@ interface WithdrawalLockedModalProps {
   onClose: () => void;
   supportUsername?: string;
   language?: 'en' | 'am';
+  mode?: 'withdraw' | 'transfer';
 }
 
 export default function WithdrawalLockedModal({
@@ -16,6 +17,7 @@ export default function WithdrawalLockedModal({
   onClose,
   supportUsername,
   language = 'en',
+  mode = 'withdraw',
 }: WithdrawalLockedModalProps) {
   const [resolvedSupport, setResolvedSupport] = useState(supportUsername || 'hdasebingo_admin');
 
@@ -83,15 +85,23 @@ export default function WithdrawalLockedModal({
 
           <div className="space-y-1.5">
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/50 text-rose-700 dark:text-rose-300 text-[10px] font-black uppercase tracking-wider">
-              {isAm ? 'የአድሚን ፍቃድ ያስፈልጋል' : 'Withdrawal Restricted'}
+              {mode === 'transfer'
+                ? (isAm ? 'የአድሚን ፍቃድ ያስፈልጋል' : 'Withdrawal & Transfer Restricted')
+                : (isAm ? 'የአድሚን ፍቃድ ያስፈልጋል' : 'Withdrawal Restricted')}
             </span>
             <h3 className="text-xl font-black text-slate-900 dark:text-slate-100 tracking-tight">
-              {isAm ? 'ገንዘብ ማውጣት ታግዷል' : 'Withdrawals Locked'}
+              {mode === 'transfer'
+                ? (isAm ? 'ገንዘብ ማውጣት እና ማስተላለፍ ታግዷል' : 'Withdrawals & Transfers Locked')
+                : (isAm ? 'ገንዘብ ማውጣት ታግዷል' : 'Withdrawals Locked')}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 font-medium leading-relaxed">
-              {isAm
-                ? 'በመለያዎ ላይ ገንዘብ የማውጣት አገልግሎት በአድሚኑ ተዘግቷል። አገልግሎቱን ለማስከፈት እባክዎ አድሚኑን ያነጋግሩ።'
-                : 'Your withdrawal access is currently locked by the Administrator. Please contact our Admin / Support team to unlock withdrawals on your account.'}
+              {mode === 'transfer'
+                ? (isAm
+                    ? 'በመለያዎ ላይ ገንዘብ የማውጣት እና ወደ ሌላ መለያ የማስተላለፍ አገልግሎት በአድሚኑ ተዘግቷል። አገልግሎቱን ለማስከፈት እባክዎ አድሚኑን ያነጋግሩ።'
+                    : 'Your withdrawal and balance transfer access is currently locked by the Administrator. Please contact our Admin / Support team to unlock your account.')
+                : (isAm
+                    ? 'በመለያዎ ላይ ገንዘብ የማውጣት አገልግሎት በአድሚኑ ተዘግቷል። አገልግሎቱን ለማስከፈት እባክዎ አድሚኑን ያነጋግሩ።'
+                    : 'Your withdrawal access is currently locked by the Administrator. Please contact our Admin / Support team to unlock withdrawals on your account.')}
             </p>
           </div>
 

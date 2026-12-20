@@ -429,7 +429,7 @@ export default function AdminUsers() {
                 <span className="font-black text-[13px] text-slate-800 truncate">{u.first_name}</span>
                 <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-full ${ROLE_COLORS[u.role] || ROLE_COLORS['user']}`}>{u.role}</span>
                 {u.status === 'inactive' && <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700">Inactive</span>}
-                {u.withdrawal_locked && <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800">🔒 No Withdraw</span>}
+                {u.withdrawal_locked && <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800">🔒 No Withdraw / Transfer</span>}
               </div>
               <p className="text-[10px] text-slate-400 font-medium truncate">@{u.username} · ID {u.telegram_id}</p>
               <div className="flex items-center space-x-3 mt-1">
@@ -638,10 +638,10 @@ export default function AdminUsers() {
                   </div>
                 </div>
 
-                {/* ─── WITHDRAWAL LOCK CONTROL (Default: ON) ─── */}
+                {/* ─── WITHDRAWAL & TRANSFER LOCK CONTROL (Default: ON) ─── */}
                 <div className="bg-white border border-slate-200 rounded-2xl p-3 mb-3">
                   <div className="flex items-center justify-between mb-2">
-                    <p className="text-[11px] font-black text-slate-700">💸 Withdrawal Access</p>
+                    <p className="text-[11px] font-black text-slate-700">💸 Withdrawal & Transfer Access</p>
                     <span className={`text-[9px] font-black px-2 py-0.5 rounded-full border ${
                       selected.withdrawal_locked
                         ? 'bg-rose-50 text-rose-700 border-rose-200'
@@ -661,7 +661,7 @@ export default function AdminUsers() {
                           : 'bg-white text-slate-600 border-slate-200 active:scale-95'
                       }`}
                     >
-                      ✅ Withdrawal ON
+                      ✅ Allow Both (ON)
                     </button>
                     <button
                       type="button"
@@ -673,7 +673,7 @@ export default function AdminUsers() {
                           : 'bg-white text-slate-600 border-slate-200 active:scale-95'
                       }`}
                     >
-                      🔒 Lock Withdraw (OFF)
+                      🔒 Lock Both (OFF)
                     </button>
                   </div>
                 </div>

@@ -1,12 +1,13 @@
 import { useState, useEffect, useRef } from 'react';
 import {
   ArrowLeft, ArrowRightLeft, CheckCircle2, AlertCircle, Send, User, ShieldCheck,
-  Play, ChevronLeft, ChevronRight, X, Sparkles, Volume2, VolumeX,
+  Play, ChevronLeft, ChevronRight, X, Sparkles, Volume2, VolumeX, Lock,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useGameStore } from '../store/gameStore';
 import { t } from '../lib/translations';
 import WebApp from '@twa-dev/sdk';
+import WithdrawalLockedModal from '../components/WithdrawalLockedModal';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -31,7 +32,20 @@ export default function Transfer() {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [withdrawalLocked, setWithdrawalLocked] = useState(Boolean(user?.withdrawal_locked));
+  const [showLockModal, setShowLockModal] = useState(Boolean(user?.withdrawal_locked));
   const navigate = useNavigate();
+
+  useEffect(() => {
+    setWithdrawalLocked(Boolean(user?.withdrawal_locked));
+    if (user?.withdrawal_locked) {
+      setShowLockModal(true);
+    }
+  }, [user?.withdrawal_locked]);
+
+  useEffect(() => {
+    fetchUser().catch(() => {});
+  }, [fetchUser]);
 
   // Transfer guidance video state
   const [transferVideos, setTransferVideos] = useState<SupportVideo[]>([]);
@@ -236,6 +250,10 @@ export default function Transfer() {
 
   // Step 1: Validate input & lookup recipient, then show confirmation screen
   const handleInitiate = async () => {
+    if (withdrawalLocked) {
+      setShowLockModal(true);
+      return;
+    }
     const amt = Number(amount);
     if (!recipientId.trim()) {
       setErrorMsg(language === 'am' ? 'እባክዎ የተጠቃሚ መለያ (ID) ያስገቡ።' : 'Please enter a Telegram ID.');
@@ -272,7 +290,13 @@ export default function Transfer() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setErrorMsg(data.error || (language === 'am' ? 'ተቀባይ አልተገኘም። እባክዎ መለያውን ያረጋግጡ።' : 'Recipient not found. Please check the ID.'));
+        if (res.status === 403 && data?.code === 'WITHDRAWAL_LOCKED') {
+          setWithdrawalLocked(true);
+          setShowLockModal(true);
+          setErrorMsg(data.error || (language === 'am' ? 'ገንዘብ ማስተላለፍ ታግዷል። እባክዎ አድሚኑን ያነጋግሩ።' : 'Withdrawals & Transfers are currently locked on your account. Please contact Admin.'));
+        } else {
+          setErrorMsg(data.error || (language === 'am' ? 'ተቀባይ አልተገኘም። እባክዎ መለያውን ያረጋግጡ።' : 'Recipient not found. Please check the ID.'));
+        }
       } else {
         setRecipientName(data.first_name);
         setRecipientUsername(data.username || '');
@@ -315,6 +339,10 @@ export default function Transfer() {
       }
 
       if (!res.ok) {
+        if (res.status === 403 && data?.code === 'WITHDRAWAL_LOCKED') {
+          setWithdrawalLocked(true);
+          setShowLockModal(true);
+        }
         setErrorMsg(data.error || 'Transfer failed.');
         setStep('form');
       } else {
@@ -589,6 +617,31 @@ export default function Transfer() {
 
       <div className="px-4 py-5 flex flex-col space-y-4">
 
+        {withdrawalLocked && (
+          <button
+            type="button"
+            onClick={() => setShowLockModal(true)}
+            className="w-full text-left bg-gradient-to-r from-rose-50 to-amber-50 dark:from-rose-950/50 dark:to-amber-950/30 border border-rose-200 dark:border-rose-800/60 rounded-2xl p-3.5 flex items-center justify-between gap-3 shadow-xs active:scale-[0.99] transition-all"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-rose-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+                <Lock size={16} />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-black text-rose-800 dark:text-rose-200 truncate">
+                  {language === 'am' ? 'ገንዘብ ማስተላለፍ እና ማውጣት ታግዷል' : 'Withdrawals & Transfers Locked'}
+                </p>
+                <p className="text-[11px] font-semibold text-rose-600/90 dark:text-rose-300/80 truncate">
+                  {language === 'am' ? 'ለማስከፈት አድሚኑን ያነጋግሩ' : 'Tap to contact Admin to unlock your account'}
+                </p>
+              </div>
+            </div>
+            <span className="shrink-0 px-2.5 py-1 rounded-xl bg-rose-600 text-white text-[10px] font-black">
+              {language === 'am' ? 'አድሚን' : 'Contact'}
+            </span>
+          </button>
+        )}
+
         {/* BALANCE CARD */}
         <div className="bg-slate-900 rounded-[1.5rem] p-5 flex justify-between items-center shadow-sm">
           <div>
@@ -663,6 +716,13 @@ export default function Transfer() {
           ⚠️ {t[language].transfer.cannotTransferSelf}
         </p>
       </div>
+
+      <WithdrawalLockedModal
+        isOpen={showLockModal}
+        onClose={() => setShowLockModal(false)}
+        language={language}
+        mode="transfer"
+      />
     </div>
   );
 }
