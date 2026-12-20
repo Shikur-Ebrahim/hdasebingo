@@ -1113,6 +1113,42 @@ router.delete('/deposits/:id/reject', async (req, res) => {
   res.json({ success: true });
 });
 
+// List deposit methods for Direct Deposit (prioritizes calling worker's own methods first)
+router.get('/worker-deposits/methods', async (req: AuthRequest, res: Response) => {
+  try {
+    const workerTgId = String((req as any).callerTelegramId || req.telegramUser?.id || '');
+    let { data: methods, error } = await supabase
+      .from('deposit_methods')
+      .select('*')
+      .eq('is_active', true)
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+
+    if (!methods || methods.length === 0) {
+      const fb = await supabase
+        .from('deposit_methods')
+        .select('*')
+        .order('created_at', { ascending: true });
+      methods = fb.data || [];
+    }
+
+    const enriched = await enrichDepositMethodsWithWorkers(methods);
+    enriched.sort((a: any, b: any) => {
+      const aMine = String(a?.worker_telegram_id || '') === workerTgId ? 0 : 1;
+      const bMine = String(b?.worker_telegram_id || '') === workerTgId ? 0 : 1;
+      return aMine - bMine;
+    });
+
+    res.json({ methods: enriched });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to load deposit methods' });
+  }
+});
+
 // Search users for manual deposit credit (name, username, telegram ID, or phone)
 router.get('/worker-deposits/search-users', async (req: AuthRequest, res: Response) => {
   try {
@@ -1285,24 +1321,60 @@ router.post('/worker-deposits/create-and-approve', async (req: AuthRequest, res:
       console.error('Weekend bonus calculation error:', err);
     }
 
-    // 3. Insert deposit into deposits table with status = 'approved' & stamp worker attribution
+    // 3. Resolve payment method & stamp worker attribution
     const workerName = req.telegramUser?.first_name || 'Worker';
     const workerTgId = String((req as any).callerTelegramId || req.telegramUser?.id || '');
     const callerDisplayName = String((req as any).callerDisplayName || workerName);
 
     let assignedWorkerId = workerTgId;
     let assignedWorkerName = callerDisplayName;
-    if (method_id && typeof method_id === 'string' && method_id.trim()) {
+    let resolvedMethodId: string | null =
+      method_id && typeof method_id === 'string' && method_id.trim() ? method_id.trim() : null;
+
+    if (resolvedMethodId) {
       const { data: rawMethod } = await supabase
         .from('deposit_methods')
         .select('*')
-        .eq('id', method_id.trim())
+        .eq('id', resolvedMethodId)
         .maybeSingle();
       if (rawMethod) {
         const [enrichedM] = await enrichDepositMethodsWithWorkers([rawMethod]);
         if (enrichedM?.worker_telegram_id) {
           assignedWorkerId = String(enrichedM.worker_telegram_id).trim();
           assignedWorkerName = enrichedM.worker_name || assignedWorkerId;
+        }
+      } else {
+        resolvedMethodId = null;
+      }
+    }
+
+    // Ensure deposits.method_id NOT NULL constraint is always satisfied even if client omitted method_id
+    if (!resolvedMethodId) {
+      let { data: candidateMethods } = await supabase
+        .from('deposit_methods')
+        .select('*')
+        .eq('is_active', true)
+        .order('created_at', { ascending: true });
+
+      if (!candidateMethods || candidateMethods.length === 0) {
+        const anyRes = await supabase
+          .from('deposit_methods')
+          .select('*')
+          .order('created_at', { ascending: true })
+          .limit(20);
+        candidateMethods = anyRes.data || [];
+      }
+
+      if (candidateMethods && candidateMethods.length > 0) {
+        const enrichedCandidates = await enrichDepositMethodsWithWorkers(candidateMethods);
+        const ownMethod = enrichedCandidates.find(
+          (m: any) => String(m?.worker_telegram_id || '').trim() === workerTgId
+        );
+        const chosen = ownMethod || enrichedCandidates[0];
+        resolvedMethodId = chosen?.id || null;
+        if (ownMethod) {
+          assignedWorkerId = workerTgId;
+          assignedWorkerName = callerDisplayName;
         }
       }
     }
@@ -1321,8 +1393,8 @@ router.post('/worker-deposits/create-and-approve', async (req: AuthRequest, res:
       updated_at: new Date().toISOString()
     };
 
-    if (method_id && typeof method_id === 'string' && method_id.trim()) {
-      insertPayload.method_id = method_id.trim();
+    if (resolvedMethodId) {
+      insertPayload.method_id = resolvedMethodId;
     }
 
     let { data: newDep, error: insertErr } = await supabase
@@ -1331,9 +1403,13 @@ router.post('/worker-deposits/create-and-approve', async (req: AuthRequest, res:
       .select()
       .single();
 
-    // Handle missing optional columns if schema differs
+    // Handle missing optional columns if schema differs (never strip method_id unless column missing)
     let needRoutingFallback = false;
-    if (insertErr && (insertErr.message.includes('transaction_ref') || insertErr.message.includes('method_id') || isMissingRoutingColumnError(insertErr))) {
+    const isMethodColumnMissing = Boolean(
+      insertErr?.message?.includes('method_id') &&
+      (insertErr.message.includes('does not exist') || insertErr.message.includes('schema cache'))
+    );
+    if (insertErr && (insertErr.message.includes('transaction_ref') || isMethodColumnMissing || isMissingRoutingColumnError(insertErr))) {
       const fallbackPayload: any = {
         telegram_id: String(telegram_id),
         amount: depAmount,
@@ -1345,8 +1421,8 @@ router.post('/worker-deposits/create-and-approve', async (req: AuthRequest, res:
       if (!insertErr.message.includes('transaction_ref') && cleanTxRef) {
         fallbackPayload.transaction_ref = cleanTxRef;
       }
-      if (!insertErr.message.includes('method_id') && method_id) {
-        fallbackPayload.method_id = method_id;
+      if (!isMethodColumnMissing && resolvedMethodId) {
+        fallbackPayload.method_id = resolvedMethodId;
       }
       if (isMissingRoutingColumnError(insertErr)) {
         needRoutingFallback = true;

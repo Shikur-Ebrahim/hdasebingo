@@ -9,6 +9,7 @@ import {
   Scan, PlusCircle, UserCheck, FileText, Sparkles, User
 } from 'lucide-react';
 import WebApp from '@twa-dev/sdk';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -19,6 +20,8 @@ interface DepositMethod {
   account_number?: string;
   logo_url?: string;
   min_deposit?: number;
+  worker_name?: string | null;
+  worker_telegram_id?: string | null;
 }
 
 interface ChartDay {
@@ -423,15 +426,20 @@ export default function Worker() {
 
   const fetchDepositMethods = async () => {
     try {
-      const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-      const res = await fetch(`${API_URL}/deposit/methods`, {
-        headers: { 'x-telegram-init-data': initData }
+      let res = await fetch(`${API_URL}/admin/worker-deposits/methods`, {
+        headers: getAuthHeaders(false),
       });
+      if (!res.ok) {
+        res = await fetch(`${API_URL}/deposit/methods`, {
+          headers: getAuthHeaders(false),
+        });
+      }
       if (res.ok) {
         const data = await res.json();
-        setDepositMethods(data || []);
-        if (data && data.length > 0 && !manualMethodId) {
-          setManualMethodId(data[0].id);
+        const list: DepositMethod[] = Array.isArray(data) ? data : (data?.methods || []);
+        setDepositMethods(list);
+        if (list.length > 0 && (!manualMethodId || !list.some(m => m.id === manualMethodId))) {
+          setManualMethodId(list[0].id);
         }
       }
     } catch (e) {
@@ -518,9 +526,7 @@ export default function Worker() {
   };
 
   const uploadManualScreenshot = async (fileToUpload: File): Promise<string> => {
-    const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-    const authHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (initData) authHeaders['x-telegram-init-data'] = initData;
+    const authHeaders = getAuthHeaders(true) as Record<string, string>;
 
     const { blob, base64 } = await compressManualImage(fileToUpload).catch(() => ({ blob: fileToUpload, base64: '' }));
 
@@ -599,17 +605,13 @@ export default function Worker() {
         uploadedUrl = await uploadManualScreenshot(manualScreenshotFile);
       }
 
-      const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
       const res = await fetch(`${API_URL}/admin/worker-deposits/create-and-approve`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-telegram-init-data': initData,
-        },
+        headers: getAuthHeaders(true),
         body: JSON.stringify({
           telegram_id: selectedUser.telegram_id,
           amount: amt,
-          method_id: manualMethodId || undefined,
+          method_id: manualMethodId || depositMethods[0]?.id || undefined,
           screenshot_url: uploadedUrl || undefined,
           ft_number: cleanFt || undefined,
           note: manualNote.trim() || undefined,
@@ -2389,13 +2391,18 @@ export default function Worker() {
                           <div className="w-2.5 h-2.5 rounded-full border-2 border-emerald-600 flex items-center justify-center shrink-0">
                             {isSel && <div className="w-1.5 h-1.5 bg-emerald-600 rounded-full" />}
                           </div>
-                          <span className="text-xs truncate">{m.name}</span>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs truncate">{m.name}</p>
+                            {m.worker_name && (
+                              <p className="text-[9px] font-semibold text-slate-400 truncate">{m.worker_name}</p>
+                            )}
+                          </div>
                         </button>
                       );
                     })
                   ) : (
                     <div className="col-span-2 text-xs text-slate-400 font-semibold p-2 bg-slate-50 rounded-xl">
-                      Standard Bank / Telebirr Transfer
+                      Auto-assigning active payment method
                     </div>
                   )}
                 </div>
