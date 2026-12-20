@@ -259,10 +259,10 @@ export default function AdminTargetedWinners() {
     end_hour: 20,
     stakes: [],
     stake_windows: {
-      '5': { enabled: true, start_hour: 14, end_hour: 20 },
-      '10': { enabled: true, start_hour: 14, end_hour: 20 },
-      '20': { enabled: true, start_hour: 14, end_hour: 20 },
-      '50': { enabled: true, start_hour: 6, end_hour: 24 },
+      '5': { enabled: false, start_hour: 14, end_hour: 20 },
+      '10': { enabled: false, start_hour: 14, end_hour: 20 },
+      '20': { enabled: false, start_hour: 14, end_hour: 20 },
+      '50': { enabled: false, start_hour: 6, end_hour: 24 },
     },
     known_stakes: [5, 10, 20, 50],
     active_stakes_now: [],
@@ -430,7 +430,7 @@ export default function AdminTargetedWinners() {
     };
   }, [showDepositorsSheet, depThreshold, depOp, depWinFilter, depWdOp, depWdThreshold, depSearch, fetchZeroWinDepositors]);
 
-  const saveSystemWindow = async (nextState?: SystemWinWindowState) => {
+  const saveSystemWindow = async (nextState?: SystemWinWindowState, customToast?: string) => {
     const target = nextState || sysWindow;
     setSavingSysWindow(true);
     try {
@@ -450,9 +450,10 @@ export default function AdminTargetedWinners() {
       if (data.systemWindow) setSysWindow(data.systemWindow);
       showToast(
         'success',
-        target.enabled
-          ? 'Daily System-Win Schedule saved & active!'
-          : 'Daily System-Win Schedule turned OFF'
+        customToast ||
+          (target.enabled
+            ? 'Daily System-Win Schedule saved!'
+            : 'All stakes set to Normal Game (OFF)')
       );
       if (typeof WebApp !== 'undefined' && WebApp.HapticFeedback) {
         WebApp.HapticFeedback.notificationOccurred('success');
@@ -464,14 +465,88 @@ export default function AdminTargetedWinners() {
     }
   };
 
+  const toggleSingleStakeWindow = async (stakeVal: number, idx: number) => {
+    const ordered = sysWindow.known_stakes.length > 0 ? sysWindow.known_stakes : [5, 10, 20, 50];
+    const key = String(stakeVal);
+    const currentlyActive =
+      sysWindow.enabled && Boolean(sysWindow.stake_windows[key]?.enabled);
+    const nextEnabled = !currentlyActive;
+
+    const nextWindows: Record<string, StakeSystemWindowRule> = {};
+    ordered.forEach((s, i) => {
+      const k = String(s);
+      const is4th = i === 3;
+      const existing = sysWindow.stake_windows[k] || {
+        enabled: false,
+        start_hour: is4th ? 6 : 14,
+        end_hour: is4th ? 24 : 20,
+      };
+      // If master was previously OFF, keep all OTHER stakes OFF (Normal Game) unless already explicitly active
+      nextWindows[k] = {
+        ...existing,
+        enabled: k === key ? nextEnabled : sysWindow.enabled ? existing.enabled : false,
+      };
+    });
+
+    const anyStakeOn = Object.values(nextWindows).some((r) => r.enabled);
+    const nextState: SystemWinWindowState = {
+      ...sysWindow,
+      enabled: anyStakeOn,
+      stake_windows: nextWindows,
+    };
+    setSysWindow(nextState);
+    const rule = nextWindows[key];
+    await saveSystemWindow(
+      nextState,
+      nextEnabled
+        ? `${stakeVal} ETB set to System Only (${String(rule.start_hour).padStart(2, '0')}:00–${String(rule.end_hour).padStart(2, '0')}:00)`
+        : `${stakeVal} ETB released to Normal Game`
+    );
+  };
+
+  const toggleAllStakesMaster = async () => {
+    const ordered = sysWindow.known_stakes.length > 0 ? sysWindow.known_stakes : [5, 10, 20, 50];
+    const activeCount = ordered.filter(
+      (s) => sysWindow.enabled && sysWindow.stake_windows[String(s)]?.enabled
+    ).length;
+    const turnAllOn = activeCount === 0;
+
+    const nextWindows: Record<string, StakeSystemWindowRule> = {};
+    ordered.forEach((s, i) => {
+      const k = String(s);
+      const is4th = i === 3;
+      const existing = sysWindow.stake_windows[k] || {
+        enabled: false,
+        start_hour: is4th ? 6 : 14,
+        end_hour: is4th ? 24 : 20,
+      };
+      nextWindows[k] = { ...existing, enabled: turnAllOn };
+    });
+
+    const nextState: SystemWinWindowState = {
+      ...sysWindow,
+      enabled: turnAllOn,
+      stake_windows: nextWindows,
+    };
+    setSysWindow(nextState);
+    await saveSystemWindow(
+      nextState,
+      turnAllOn
+        ? 'All stakes ON for scheduled System-Only hours!'
+        : 'All stakes turned OFF (Normal Game)'
+    );
+  };
+
   const resetSystemWindowDefaults = () => {
     const ordered = sysWindow.known_stakes.length > 0 ? sysWindow.known_stakes : [5, 10, 20, 50];
     const nextWindows: Record<string, StakeSystemWindowRule> = {};
     ordered.forEach((sVal, idx) => {
-      nextWindows[String(sVal)] =
+      const k = String(sVal);
+      const keepOn = sysWindow.enabled && Boolean(sysWindow.stake_windows[k]?.enabled);
+      nextWindows[k] =
         idx === 3
-          ? { enabled: true, start_hour: 6, end_hour: 24 }
-          : { enabled: true, start_hour: 14, end_hour: 20 };
+          ? { enabled: keepOn, start_hour: 6, end_hour: 24 }
+          : { enabled: keepOn, start_hour: 14, end_hour: 20 };
     });
     setSysWindow((prev) => ({
       ...prev,
@@ -487,7 +562,7 @@ export default function AdminTargetedWinners() {
     ordered.forEach((sVal) => {
       const k = String(sVal);
       nextWindows[k] = {
-        enabled: nextWindows[k]?.enabled ?? true,
+        enabled: nextWindows[k]?.enabled ?? false,
         start_hour: startH,
         end_hour: endH,
       };
@@ -830,11 +905,7 @@ export default function AdminTargetedWinners() {
             <button
               type="button"
               disabled={savingSysWindow}
-              onClick={() => {
-                const next = { ...sysWindow, enabled: !sysWindow.enabled };
-                setSysWindow(next);
-                saveSystemWindow(next);
-              }}
+              onClick={toggleAllStakesMaster}
               className={`shrink-0 px-3 py-1.5 rounded-2xl text-[11px] font-black flex items-center gap-1.5 transition-all active:scale-95 border ${
                 sysWindow.enabled
                   ? 'bg-emerald-500 hover:bg-emerald-600 text-white border-emerald-400 shadow-sm'
@@ -842,7 +913,7 @@ export default function AdminTargetedWinners() {
               }`}
             >
               <Power size={12} />
-              <span>{sysWindow.enabled ? 'ON' : 'OFF'}</span>
+              <span>{sysWindow.enabled ? 'ALL OFF' : 'ALL ON'}</span>
             </button>
           </div>
 
@@ -853,7 +924,7 @@ export default function AdminTargetedWinners() {
                 <div className="flex items-center gap-1.5 min-w-0">
                   <ShieldCheck size={14} className="text-rose-600 shrink-0" />
                   <p className="text-[10.5px] font-bold text-slate-600 leading-tight truncate">
-                    Per-stake daily EAT hours (repeats until OFF)
+                    ON = System Only • OFF = Normal (Real + Bot)
                   </p>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
@@ -882,13 +953,13 @@ export default function AdminTargetedWinners() {
                   const key = String(sVal);
                   const isFourth = idx === 3;
                   const rule = sysWindow.stake_windows[key] || {
-                    enabled: true,
+                    enabled: false,
                     start_hour: isFourth ? 6 : 14,
                     end_hour: isFourth ? 24 : 20,
                   };
+                  const isStakeOn = sysWindow.enabled && rule.enabled;
                   const liveForStake =
-                    sysWindow.enabled &&
-                    rule.enabled &&
+                    isStakeOn &&
                     isHourInWindowLocal(sysWindow.current_eat_hour, rule.start_hour, rule.end_hour);
 
                   return (
@@ -897,46 +968,47 @@ export default function AdminTargetedWinners() {
                       className={`rounded-2xl border p-2.5 transition-all ${
                         liveForStake
                           ? 'bg-rose-50/70 border-rose-300'
-                          : rule.enabled
-                          ? 'bg-slate-50/80 border-slate-200'
-                          : 'bg-slate-50/40 border-slate-100 opacity-75'
+                          : isStakeOn
+                          ? 'bg-emerald-50/40 border-emerald-200'
+                          : 'bg-slate-50/70 border-slate-200/80'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 mb-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                           <span className="px-2.5 py-0.5 rounded-xl bg-slate-900 text-white text-[11px] font-black">
                             {sVal} ETB
                           </span>
                           {isFourth && (
                             <span className="px-1.5 py-0.5 rounded-lg bg-amber-100 text-amber-800 text-[9px] font-black">
-                              4th Stake • Default 6–24
+                              4th • 6–24
                             </span>
                           )}
-                          {liveForStake && (
-                            <span className="px-1.5 py-0.5 rounded-lg bg-rose-600 text-white text-[9px] font-black">
+                          {liveForStake ? (
+                            <span className="px-1.5 py-0.5 rounded-lg bg-rose-600 text-white text-[9px] font-black animate-pulse">
                               BOT ONLY NOW
+                            </span>
+                          ) : !isStakeOn ? (
+                            <span className="px-1.5 py-0.5 rounded-lg bg-slate-200/80 text-slate-600 text-[9px] font-bold">
+                              Normal Game
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-[9px] font-bold">
+                              Scheduled
                             </span>
                           )}
                         </div>
 
                         <button
                           type="button"
-                          onClick={() =>
-                            setSysWindow((prev) => ({
-                              ...prev,
-                              stake_windows: {
-                                ...prev.stake_windows,
-                                [key]: { ...rule, enabled: !rule.enabled },
-                              },
-                            }))
-                          }
-                          className={`px-2.5 py-1 rounded-xl text-[10px] font-black border transition-all active:scale-95 ${
-                            rule.enabled
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-slate-100 text-slate-500 border-slate-200'
+                          disabled={savingSysWindow}
+                          onClick={() => toggleSingleStakeWindow(sVal, idx)}
+                          className={`px-2.5 py-1 rounded-xl text-[10px] font-black border transition-all active:scale-95 shrink-0 ${
+                            isStakeOn
+                              ? 'bg-rose-600 text-white border-rose-500 shadow-xs'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
                           }`}
                         >
-                          {rule.enabled ? 'Enabled' : 'Paused'}
+                          {isStakeOn ? '🤖 System ON' : '🎮 Normal OFF'}
                         </button>
                       </div>
 

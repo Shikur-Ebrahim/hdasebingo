@@ -121,7 +121,10 @@ export const SYSTEM_WIN_WINDOW_KEY = 'targeted_system_win_window';
 export const EAT_OFFSET_MS = 3 * 60 * 60 * 1000;
 export const DEFAULT_SYSTEM_WINDOW_STAKES = [5, 10, 20, 50];
 
-export function buildDefaultStakeWindows(knownStakes: number[] = DEFAULT_SYSTEM_WINDOW_STAKES): Record<string, StakeSystemWindowRule> {
+export function buildDefaultStakeWindows(
+  knownStakes: number[] = DEFAULT_SYSTEM_WINDOW_STAKES,
+  defaultEnabled = false
+): Record<string, StakeSystemWindowRule> {
   const ordered = Array.from(
     new Set((knownStakes.length > 0 ? knownStakes : DEFAULT_SYSTEM_WINDOW_STAKES).map(Number).filter((n) => Number.isFinite(n) && n > 0))
   ).sort((a, b) => a - b);
@@ -130,8 +133,8 @@ export function buildDefaultStakeWindows(knownStakes: number[] = DEFAULT_SYSTEM_
   ordered.forEach((stakeVal, idx) => {
     const isFourthStake = idx === 3;
     map[String(stakeVal)] = isFourthStake
-      ? { enabled: true, start_hour: 6, end_hour: 24 }
-      : { enabled: true, start_hour: 14, end_hour: 20 };
+      ? { enabled: defaultEnabled, start_hour: 6, end_hour: 24 }
+      : { enabled: defaultEnabled, start_hour: 14, end_hour: 20 };
   });
   return map;
 }
@@ -142,7 +145,7 @@ export function getDefaultSystemWinWindow(knownStakes: number[] = DEFAULT_SYSTEM
     start_hour: 14,
     end_hour: 20,
     stakes: [],
-    stake_windows: buildDefaultStakeWindows(knownStakes),
+    stake_windows: buildDefaultStakeWindows(knownStakes, false),
     updated_at: null,
     updated_by: null,
   };
