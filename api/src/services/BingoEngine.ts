@@ -982,13 +982,30 @@ class BingoEngine {
 
     // Deduplicate by telegram_id: if same user/bot wins with 2 cartelas, pick one (preferring targeted cartela if active)
     const activePlan = targetedWinnerService.getGamePlan(gameId);
+    const hasSystemBots = players.some((p) => Boolean(p.is_system));
+    const sysOnlyWindow =
+      hasSystemBots &&
+      Boolean(
+        activePlan?.systemOnlyMode ||
+          (await targetedWinnerService.isSystemWinWindowActiveForStake(Number(stake)))
+      );
+
+    // During active 24h System-Win Window, real players NEVER win over system bots
+    let candidateRows = winningRows;
+    if (sysOnlyWindow) {
+      candidateRows = winningRows.filter((w) => Boolean(w.is_system));
+      if (candidateRows.length === 0) {
+        return;
+      }
+    }
+
     const orderedRows = activePlan
-      ? [...winningRows].sort((a, b) => {
+      ? [...candidateRows].sort((a, b) => {
           const aMatch = String(a.telegram_id) === activePlan.telegramId && Number(a.cartela_number) === activePlan.cartelaNumber ? 0 : 1;
           const bMatch = String(b.telegram_id) === activePlan.telegramId && Number(b.cartela_number) === activePlan.cartelaNumber ? 0 : 1;
           return aMatch - bMatch;
         })
-      : winningRows;
+      : candidateRows;
 
     const seenTelegramIds = new Set<string>();
     let winners: typeof winningRows = [];
@@ -1507,6 +1524,16 @@ class BingoEngine {
     const totalCartelasCount = (allPlayers || []).length;
     const cfg = await getSettings();
     const stake = Number(game.stake || 5);
+
+    if (!player.is_system && systemPlayersCount > 0) {
+      const activePlan = targetedWinnerService.getGamePlan(gameId);
+      const sysWindowActive =
+        Boolean(activePlan?.systemOnlyMode) ||
+        (await targetedWinnerService.isSystemWinWindowActiveForStake(stake));
+      if (sysWindowActive) {
+        return { success: false, error: 'Game already won by another player!' };
+      }
+    }
     const prizePercent = totalUniqueCount >= 3 ? Number(cfg.prize_percent || 80) : 100;
     const computedDerash = Math.floor((totalCartelasCount * stake * prizePercent) / 100);
     const prize = Math.max(Number(game.prize_pool || 0), computedDerash);

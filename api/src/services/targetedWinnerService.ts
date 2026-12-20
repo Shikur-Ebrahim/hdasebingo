@@ -90,6 +90,186 @@ export interface TargetWinPlan {
   targetNumbers: number[];
   targetTotalCalls: number;
   allTargetPatternSets: number[][];
+  systemOnlyMode?: boolean;
+}
+
+export interface StakeSystemWindowRule {
+  enabled: boolean;
+  start_hour: number; // 0..23 EAT (UTC+3)
+  end_hour: number;   // 0..24 EAT (24 = 24:00 midnight)
+}
+
+export interface SystemWinWindowConfig {
+  enabled: boolean; // Master daily recurring switch (runs every day until turned OFF)
+  start_hour: number; // Default interval start (14 = 14:00 EAT)
+  end_hour: number;   // Default interval end (20 = 20:00 EAT)
+  stakes: number[];   // Legacy/fallback stake list (empty [] = all stakes)
+  stake_windows: Record<string, StakeSystemWindowRule>; // Per-stake 24h schedule e.g. "5", "10", "20", "50"
+  updated_at?: string | null;
+  updated_by?: string | null;
+}
+
+export interface SystemWinWindowStatus extends SystemWinWindowConfig {
+  is_active_now: boolean;
+  active_stakes_now: number[];
+  known_stakes: number[];
+  current_eat_hour: number;
+  current_eat_time: string;
+}
+
+export const SYSTEM_WIN_WINDOW_KEY = 'targeted_system_win_window';
+export const EAT_OFFSET_MS = 3 * 60 * 60 * 1000;
+export const DEFAULT_SYSTEM_WINDOW_STAKES = [5, 10, 20, 50];
+
+export function buildDefaultStakeWindows(knownStakes: number[] = DEFAULT_SYSTEM_WINDOW_STAKES): Record<string, StakeSystemWindowRule> {
+  const ordered = Array.from(
+    new Set((knownStakes.length > 0 ? knownStakes : DEFAULT_SYSTEM_WINDOW_STAKES).map(Number).filter((n) => Number.isFinite(n) && n > 0))
+  ).sort((a, b) => a - b);
+
+  const map: Record<string, StakeSystemWindowRule> = {};
+  ordered.forEach((stakeVal, idx) => {
+    const isFourthStake = idx === 3;
+    map[String(stakeVal)] = isFourthStake
+      ? { enabled: true, start_hour: 6, end_hour: 24 }
+      : { enabled: true, start_hour: 14, end_hour: 20 };
+  });
+  return map;
+}
+
+export function getDefaultSystemWinWindow(knownStakes: number[] = DEFAULT_SYSTEM_WINDOW_STAKES): SystemWinWindowConfig {
+  return {
+    enabled: false,
+    start_hour: 14,
+    end_hour: 20,
+    stakes: [],
+    stake_windows: buildDefaultStakeWindows(knownStakes),
+    updated_at: null,
+    updated_by: null,
+  };
+}
+
+function parseWindowHour(val: any, fallback: number, maxVal: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(maxVal, Math.floor(n)));
+}
+
+export function normalizeSystemWinWindow(
+  raw: any,
+  knownStakes: number[] = DEFAULT_SYSTEM_WINDOW_STAKES
+): SystemWinWindowConfig {
+  const def = getDefaultSystemWinWindow(knownStakes);
+  if (!raw || typeof raw !== 'object') return def;
+
+  const startHour = parseWindowHour(raw.start_hour, def.start_hour, 23);
+  let endHour = parseWindowHour(raw.end_hour, def.end_hour, 24);
+  if (raw.end_hour === 0 || raw.end_hour === '0') {
+    endHour = startHour === 0 ? 0 : 0;
+  }
+
+  const stakes: number[] = Array.isArray(raw.stakes)
+    ? Array.from(
+        new Set<number>(
+          raw.stakes
+            .map((s: any) => Number(s))
+            .filter((n: number) => Number.isFinite(n) && n > 0)
+        )
+      ).sort((a, b) => a - b)
+    : [];
+
+  const stakeWindows: Record<string, StakeSystemWindowRule> = { ...def.stake_windows };
+
+  // Legacy support: if stakes[] was previously set without stake_windows, seed matching rules from startHour..endHour
+  if (!raw.stake_windows && stakes.length > 0) {
+    for (const k of Object.keys(stakeWindows)) {
+      const numK = Number(k);
+      stakeWindows[k] = {
+        enabled: stakes.includes(numK),
+        start_hour: startHour,
+        end_hour: endHour,
+      };
+    }
+  }
+
+  if (raw.stake_windows && typeof raw.stake_windows === 'object') {
+    for (const [rawKey, val] of Object.entries(raw.stake_windows)) {
+      const numKey = Number(rawKey);
+      if (!Number.isFinite(numKey) || numKey <= 0 || !val || typeof val !== 'object') continue;
+      const key = String(numKey);
+      const fallbackRule = stakeWindows[key] || { enabled: true, start_hour: startHour, end_hour: endHour };
+      const rObj = val as any;
+      const rStart = parseWindowHour(rObj.start_hour, fallbackRule.start_hour, 23);
+      const rEnd =
+        rObj.end_hour === 0 || rObj.end_hour === '0'
+          ? 0
+          : parseWindowHour(rObj.end_hour, fallbackRule.end_hour, 24);
+      stakeWindows[key] = {
+        enabled: rObj.enabled !== undefined ? Boolean(rObj.enabled) : fallbackRule.enabled,
+        start_hour: rStart,
+        end_hour: rEnd,
+      };
+    }
+  }
+
+  return {
+    enabled: Boolean(raw.enabled),
+    start_hour: startHour,
+    end_hour: endHour,
+    stakes,
+    stake_windows: stakeWindows,
+    updated_at: raw.updated_at ? String(raw.updated_at) : null,
+    updated_by: raw.updated_by ? String(raw.updated_by) : null,
+  };
+}
+
+export function getEatClockInfo(nowMs: number = Date.now()) {
+  const eatDate = new Date(nowMs + EAT_OFFSET_MS);
+  const hour = eatDate.getUTCHours();
+  const minute = eatDate.getUTCMinutes();
+  return {
+    hour,
+    minute,
+    label: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} EAT`,
+  };
+}
+
+export function isHourInDailyInterval(hour: number, startHour: number, endHour: number): boolean {
+  if (startHour === endHour) return true; // e.g. 0..0 or 14..14 => full 24h day
+  if (startHour < endHour) {
+    // e.g. 14..20 => 14:00..19:59 EAT; 6..24 => 06:00..23:59 EAT
+    return hour >= startHour && hour < endHour;
+  }
+  // Overnight wrap-around e.g. 22..06 => 22..23 and 00..05 EAT
+  return hour >= startHour || hour < endHour;
+}
+
+export function isSystemWinWindowActive(
+  config: SystemWinWindowConfig,
+  stake?: number,
+  nowMs: number = Date.now()
+): boolean {
+  if (!config || !config.enabled) return false;
+  const { hour } = getEatClockInfo(nowMs);
+
+  if (stake !== undefined) {
+    const key = String(Number(stake));
+    const perStake = config.stake_windows?.[key];
+    if (perStake) {
+      if (!perStake.enabled) return false;
+      return isHourInDailyInterval(hour, perStake.start_hour, perStake.end_hour);
+    }
+    if (Array.isArray(config.stakes) && config.stakes.length > 0 && !config.stakes.includes(Number(stake))) {
+      return false;
+    }
+    return isHourInDailyInterval(hour, config.start_hour, config.end_hour);
+  }
+
+  // No specific stake provided: true if ANY configured stake (or default window) is currently active
+  const entries = Object.values(config.stake_windows || {});
+  if (entries.length > 0) {
+    return entries.some((r) => r.enabled && isHourInDailyInterval(hour, r.start_hour, r.end_hour));
+  }
+  return isHourInDailyInterval(hour, config.start_hour, config.end_hour);
 }
 
 export interface GamePlayerLite {
@@ -231,10 +411,143 @@ function normalizeRule(row: any): TargetedWinnerRule {
 class TargetedWinnerService {
   private activePlans = new Map<string, TargetWinPlan>();
   private rulesCache: { loadedAt: number; rules: TargetedWinnerRule[] } | null = null;
+  private systemWindowCache: { loadedAt: number; config: SystemWinWindowConfig; knownStakes: number[] } | null = null;
   private readonly CACHE_TTL_MS = 2000;
 
   public invalidateCache() {
     this.rulesCache = null;
+  }
+
+  public invalidateSystemWindowCache() {
+    this.systemWindowCache = null;
+  }
+
+  private async resolveKnownRoomStakes(): Promise<number[]> {
+    try {
+      const { data: rooms } = await supabase
+        .from('rooms')
+        .select('stakes, is_pinned')
+        .eq('status', 'active')
+        .order('is_pinned', { ascending: false });
+
+      if (rooms && rooms.length > 0) {
+        // Prefer the official/pinned room stakes list if present so its 4th stake aligns cleanly,
+        // then union any extra active room stakes sorted ascending.
+        const pinned = rooms.find((r: any) => r.is_pinned && Array.isArray(r.stakes) && r.stakes.length > 0);
+        const set = new Set<number>(
+          pinned && Array.isArray(pinned.stakes) ? pinned.stakes.map(Number) : []
+        );
+        for (const r of rooms) {
+          if (Array.isArray(r.stakes)) {
+            r.stakes.forEach((s: any) => {
+              const n = Number(s);
+              if (Number.isFinite(n) && n > 0) set.add(n);
+            });
+          }
+        }
+        const sorted = Array.from(set).filter((n) => Number.isFinite(n) && n > 0).sort((a, b) => a - b);
+        if (sorted.length > 0) return sorted;
+      }
+    } catch {
+      // fallback to default stakes
+    }
+    return [...DEFAULT_SYSTEM_WINDOW_STAKES];
+  }
+
+  public async getSystemWinWindowConfig(): Promise<SystemWinWindowConfig> {
+    const now = Date.now();
+    if (this.systemWindowCache && now - this.systemWindowCache.loadedAt < this.CACHE_TTL_MS) {
+      return this.systemWindowCache.config;
+    }
+
+    const knownStakes = await this.resolveKnownRoomStakes();
+
+    try {
+      const { data } = await supabase
+        .from('settings')
+        .select('value')
+        .eq('key', SYSTEM_WIN_WINDOW_KEY)
+        .maybeSingle();
+
+      let parsed: any = null;
+      if (data?.value) {
+        try {
+          parsed = JSON.parse(data.value);
+        } catch {
+          parsed = null;
+        }
+      }
+      const config = normalizeSystemWinWindow(parsed, knownStakes);
+      this.systemWindowCache = { loadedAt: now, config, knownStakes };
+      return config;
+    } catch (err) {
+      console.error('[TargetedWinnerService] Error loading system win window:', err);
+      return getDefaultSystemWinWindow(knownStakes);
+    }
+  }
+
+  public async getSystemWinWindowStatus(nowMs: number = Date.now()): Promise<SystemWinWindowStatus> {
+    const config = await this.getSystemWinWindowConfig();
+    const knownStakes =
+      this.systemWindowCache?.knownStakes ||
+      Array.from(new Set(Object.keys(config.stake_windows || {}).map(Number))).sort((a, b) => a - b);
+    const clock = getEatClockInfo(nowMs);
+    const activeStakesNow = knownStakes.filter((s) => isSystemWinWindowActive(config, s, nowMs));
+    return {
+      ...config,
+      known_stakes: knownStakes,
+      active_stakes_now: activeStakesNow,
+      is_active_now: config.enabled && (activeStakesNow.length > 0 || isSystemWinWindowActive(config, undefined, nowMs)),
+      current_eat_hour: clock.hour,
+      current_eat_time: clock.label,
+    };
+  }
+
+  public async updateSystemWinWindow(
+    input: Partial<SystemWinWindowConfig>,
+    updatedBy?: string | null
+  ): Promise<SystemWinWindowStatus> {
+    const current = await this.getSystemWinWindowConfig();
+    const knownStakes = this.systemWindowCache?.knownStakes || (await this.resolveKnownRoomStakes());
+    const normalized = normalizeSystemWinWindow(
+      {
+        ...current,
+        ...input,
+        stake_windows:
+          input.stake_windows !== undefined ? input.stake_windows : current.stake_windows,
+        updated_at: new Date().toISOString(),
+        updated_by: updatedBy || current.updated_by || null,
+      },
+      knownStakes
+    );
+
+    const { error } = await supabase.from('settings').upsert({
+      key: SYSTEM_WIN_WINDOW_KEY,
+      value: JSON.stringify(normalized),
+      updated_at: new Date().toISOString(),
+    });
+
+    if (error) {
+      throw new Error(error.message || 'Failed to save system win schedule');
+    }
+
+    this.systemWindowCache = { loadedAt: Date.now(), config: normalized, knownStakes };
+    const clock = getEatClockInfo();
+    const activeStakesNow = knownStakes.filter((s) => isSystemWinWindowActive(normalized, s));
+    return {
+      ...normalized,
+      known_stakes: knownStakes,
+      active_stakes_now: activeStakesNow,
+      is_active_now:
+        normalized.enabled && (activeStakesNow.length > 0 || isSystemWinWindowActive(normalized)),
+      current_eat_hour: clock.hour,
+      current_eat_time: clock.label,
+    };
+  }
+
+  public async isSystemWinWindowActiveForStake(stake: number, nowMs: number = Date.now()): Promise<boolean> {
+    const config = await this.getSystemWinWindowConfig();
+    return isSystemWinWindowActive(config, stake, nowMs);
   }
 
   public clearGamePlan(gameId: string) {
@@ -657,11 +970,40 @@ class TargetedWinnerService {
     if (alreadyCalledCount > 0) return null;
     if (!players || players.length === 0) return null;
 
+    const gameStake = Number(game.stake);
+    const systemPlayers = players.filter((p) => Boolean(p.is_system));
+    const realPlayers = players.filter((p) => !p.is_system);
+
+    // 1. Check 24-hour Recurring Daily System-Player-Only Win Window FIRST
+    // When enabled & within the configured EAT interval + matching stake (or All Stakes),
+    // ONLY a System Player can win while real players never beat the system bot.
+    const sysWindowActive = await this.isSystemWinWindowActiveForStake(gameStake);
+    if (sysWindowActive && systemPlayers.length > 0 && realPlayers.length > 0) {
+      // Sample up to 30 distinct bot cartelas randomly so bot winners stay varied & have minimum real-player overlap
+      const shuffledBots = [...systemPlayers].sort(() => Math.random() - 0.5).slice(0, 30);
+      const sysPseudoRule: Pick<TargetedWinnerRule, 'id' | 'telegram_id' | 'pattern_preference'> = {
+        id: 'syswin_daily_window',
+        telegram_id: String(shuffledBots[0].telegram_id),
+        pattern_preference: 'random',
+      };
+      const plan = buildTargetWinPlan(game.id, sysPseudoRule, shuffledBots, realPlayers);
+      if (plan) {
+        const chosenBot = shuffledBots.find((b) => Number(b.cartela_number) === plan.cartelaNumber);
+        if (chosenBot) {
+          plan.telegramId = String(chosenBot.telegram_id);
+        }
+        plan.systemOnlyMode = true;
+        this.activePlans.set(game.id, plan);
+        console.log(
+          `🤖 [SystemWinWindow] Active for Stake ${gameStake} Game #${game.id.slice(0, 8)} | Assigned Bot ${plan.telegramId} Cartela #${plan.cartelaNumber} | Pattern: ${plan.patternLabel} | Target Calls: ~${plan.targetTotalCalls}`
+        );
+        return plan;
+      }
+    }
+
     const activeRules = await this.loadActiveRulesCached();
     if (activeRules.length === 0) return null;
 
-    const gameStake = Number(game.stake);
-    const realPlayers = players.filter((p) => !p.is_system);
     if (realPlayers.length === 0) return null;
 
     const realTids = new Set(realPlayers.map((p) => String(p.telegram_id)));
@@ -843,7 +1185,9 @@ export function selectTargetedNextNumber(
   }
   if (uncalled.length === 0) return 1;
 
-  const opponents = players.filter((p) => String(p.telegram_id) !== String(plan.telegramId));
+  const opponents = plan.systemOnlyMode
+    ? players.filter((p) => !p.is_system)
+    : players.filter((p) => String(p.telegram_id) !== String(plan.telegramId));
   const remPattern = plan.targetNumbers.filter((n) => !calledSet.has(n));
 
   // Evaluate opponent threat counts across all 1..75 uncalled balls:

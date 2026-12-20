@@ -27,22 +27,55 @@ router.use(requireAdmin);
 router.get('/', async (req, res) => {
   try {
     const statusFilter = typeof req.query.status === 'string' ? req.query.status : 'all';
-    const [{ rules, stats }, roomsRes] = await Promise.all([
+    const [{ rules, stats }, roomsRes, systemWindow] = await Promise.all([
       targetedWinnerService.listRulesAdmin(statusFilter),
       supabase
         .from('rooms')
         .select('id, room_name, stakes, status, is_pinned')
         .eq('status', 'active')
         .order('is_pinned', { ascending: false }),
+      targetedWinnerService.getSystemWinWindowStatus(),
     ]);
 
     res.json({
       rules,
       stats,
       rooms: roomsRes.data || [],
+      systemWindow,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to load targeted winner rules' });
+  }
+});
+
+// ── GET /api/admin/targeted-winners/system-window ────────────────────────────
+router.get('/system-window', async (_req, res) => {
+  try {
+    const systemWindow = await targetedWinnerService.getSystemWinWindowStatus();
+    res.json({ systemWindow });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to load system win schedule' });
+  }
+});
+
+// ── PUT /api/admin/targeted-winners/system-window ────────────────────────────
+router.put('/system-window', async (req: AuthRequest, res) => {
+  try {
+    const { enabled, start_hour, end_hour, stakes, stake_windows } = req.body || {};
+    const updatedBy = req.telegramUser?.id ? String(req.telegramUser.id) : null;
+    const systemWindow = await targetedWinnerService.updateSystemWinWindow(
+      {
+        ...(enabled !== undefined ? { enabled: Boolean(enabled) } : {}),
+        ...(start_hour !== undefined ? { start_hour: Number(start_hour) } : {}),
+        ...(end_hour !== undefined ? { end_hour: Number(end_hour) } : {}),
+        ...(stakes !== undefined ? { stakes: Array.isArray(stakes) ? stakes.map(Number) : [] } : {}),
+        ...(stake_windows !== undefined && typeof stake_windows === 'object' ? { stake_windows } : {}),
+      },
+      updatedBy
+    );
+    res.json({ success: true, systemWindow });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to update system win schedule' });
   }
 });
 

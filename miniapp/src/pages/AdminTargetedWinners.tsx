@@ -31,6 +31,10 @@ import {
   Users,
   Copy,
   TrendingUp,
+  Bot,
+  ShieldCheck,
+  Power,
+  RotateCcw,
 } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
 import { getAuthHeaders } from '../lib/api';
@@ -109,6 +113,41 @@ interface Stats {
   totalWinsTarget: number;
   totalWinsDelivered: number;
   inCooldownCount: number;
+}
+
+interface StakeSystemWindowRule {
+  enabled: boolean;
+  start_hour: number;
+  end_hour: number;
+}
+
+interface SystemWinWindowState {
+  enabled: boolean;
+  start_hour: number;
+  end_hour: number;
+  stakes: number[];
+  stake_windows: Record<string, StakeSystemWindowRule>;
+  known_stakes: number[];
+  active_stakes_now: number[];
+  is_active_now: boolean;
+  current_eat_hour: number;
+  current_eat_time: string;
+}
+
+const HOUR_OPTIONS_START = Array.from({ length: 24 }, (_, h) => ({
+  value: h,
+  label: `${String(h).padStart(2, '0')}:00`,
+}));
+
+const HOUR_OPTIONS_END = Array.from({ length: 25 }, (_, h) => ({
+  value: h,
+  label: h === 24 ? '24:00' : `${String(h).padStart(2, '0')}:00`,
+})).slice(1); // 01:00 .. 24:00
+
+function isHourInWindowLocal(hour: number, startHour: number, endHour: number): boolean {
+  if (startHour === endHour) return true;
+  if (startHour < endHour) return hour >= startHour && hour < endHour;
+  return hour >= startHour || hour < endHour;
 }
 
 const DURATION_PRESETS = [
@@ -213,6 +252,27 @@ export default function AdminTargetedWinners() {
   const [actingId, setActingId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
 
+  // Daily 24h System-Player-Only Win Window state
+  const [sysWindow, setSysWindow] = useState<SystemWinWindowState>({
+    enabled: false,
+    start_hour: 14,
+    end_hour: 20,
+    stakes: [],
+    stake_windows: {
+      '5': { enabled: true, start_hour: 14, end_hour: 20 },
+      '10': { enabled: true, start_hour: 14, end_hour: 20 },
+      '20': { enabled: true, start_hour: 14, end_hour: 20 },
+      '50': { enabled: true, start_hour: 6, end_hour: 24 },
+    },
+    known_stakes: [5, 10, 20, 50],
+    active_stakes_now: [],
+    is_active_now: false,
+    current_eat_hour: new Date(Date.now() + 3 * 3600 * 1000).getUTCHours(),
+    current_eat_time: '--:-- EAT',
+  });
+  const [savingSysWindow, setSavingSysWindow] = useState(false);
+  const [sysPanelExpanded, setSysPanelExpanded] = useState(true);
+
   // Zero-Win Depositors Analysis Modal state (read-only lookup & ID copy, fast 10-per-page loading)
   const [showDepositorsSheet, setShowDepositorsSheet] = useState(false);
   const [depThreshold, setDepThreshold] = useState<string>('500');
@@ -251,6 +311,7 @@ export default function AdminTargetedWinners() {
       setRules(data.rules || []);
       if (data.stats) setStats(data.stats);
       if (Array.isArray(data.rooms)) setRooms(data.rooms);
+      if (data.systemWindow) setSysWindow(data.systemWindow);
     } catch (err: any) {
       showToast('error', err.message || 'Failed to load data');
     } finally {
@@ -368,6 +429,76 @@ export default function AdminTargetedWinners() {
       if (depFetchTimerRef.current) clearTimeout(depFetchTimerRef.current);
     };
   }, [showDepositorsSheet, depThreshold, depOp, depWinFilter, depWdOp, depWdThreshold, depSearch, fetchZeroWinDepositors]);
+
+  const saveSystemWindow = async (nextState?: SystemWinWindowState) => {
+    const target = nextState || sysWindow;
+    setSavingSysWindow(true);
+    try {
+      const res = await fetch(`${API_URL}/admin/targeted-winners/system-window`, {
+        method: 'PUT',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({
+          enabled: target.enabled,
+          start_hour: target.start_hour,
+          end_hour: target.end_hour,
+          stakes: target.stakes,
+          stake_windows: target.stake_windows,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save system schedule');
+      if (data.systemWindow) setSysWindow(data.systemWindow);
+      showToast(
+        'success',
+        target.enabled
+          ? 'Daily System-Win Schedule saved & active!'
+          : 'Daily System-Win Schedule turned OFF'
+      );
+      if (typeof WebApp !== 'undefined' && WebApp.HapticFeedback) {
+        WebApp.HapticFeedback.notificationOccurred('success');
+      }
+    } catch (err: any) {
+      showToast('error', err.message || 'Failed to update schedule');
+    } finally {
+      setSavingSysWindow(false);
+    }
+  };
+
+  const resetSystemWindowDefaults = () => {
+    const ordered = sysWindow.known_stakes.length > 0 ? sysWindow.known_stakes : [5, 10, 20, 50];
+    const nextWindows: Record<string, StakeSystemWindowRule> = {};
+    ordered.forEach((sVal, idx) => {
+      nextWindows[String(sVal)] =
+        idx === 3
+          ? { enabled: true, start_hour: 6, end_hour: 24 }
+          : { enabled: true, start_hour: 14, end_hour: 20 };
+    });
+    setSysWindow((prev) => ({
+      ...prev,
+      start_hour: 14,
+      end_hour: 20,
+      stake_windows: nextWindows,
+    }));
+  };
+
+  const applyIntervalToAllStakes = (startH: number, endH: number) => {
+    const ordered = sysWindow.known_stakes.length > 0 ? sysWindow.known_stakes : [5, 10, 20, 50];
+    const nextWindows: Record<string, StakeSystemWindowRule> = { ...sysWindow.stake_windows };
+    ordered.forEach((sVal) => {
+      const k = String(sVal);
+      nextWindows[k] = {
+        enabled: nextWindows[k]?.enabled ?? true,
+        start_hour: startH,
+        end_hour: endH,
+      };
+    });
+    setSysWindow((prev) => ({
+      ...prev,
+      start_hour: startH,
+      end_hour: endH,
+      stake_windows: nextWindows,
+    }));
+  };
 
   const handleCopyDepositorId = async (tid: string) => {
     try {
@@ -662,6 +793,220 @@ export default function AdminTargetedWinners() {
             <p className="text-xl font-black text-indigo-600 leading-tight mt-0.5">{stats.completedCount}</p>
             <p className="text-[9px] text-slate-400 font-bold truncate">{stats.expiredCount} expired</p>
           </div>
+        </div>
+
+        {/* Daily 24h System-Player-Only Win Schedule Card */}
+        <div className="bg-white rounded-3xl border border-rose-200/90 shadow-sm overflow-hidden">
+          <div className="px-4 py-3 bg-gradient-to-r from-slate-900 via-slate-800 to-rose-950 text-white flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setSysPanelExpanded((v) => !v)}
+              className="flex items-center gap-2.5 min-w-0 text-left flex-1"
+            >
+              <div className={`w-8 h-8 rounded-2xl flex items-center justify-center shrink-0 shadow-xs ${
+                sysWindow.enabled ? 'bg-rose-500 text-white' : 'bg-white/15 text-slate-300'
+              }`}>
+                <Bot size={16} />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <p className="text-[12.5px] font-black leading-tight truncate">
+                    Daily System-Win (24h Loop)
+                  </p>
+                  {sysWindow.enabled && sysWindow.is_active_now && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-[9px] font-black uppercase animate-pulse shrink-0">
+                      LIVE
+                    </span>
+                  )}
+                </div>
+                <p className="text-[10px] text-slate-300 font-semibold truncate mt-0.5">
+                  {sysWindow.enabled
+                    ? `Active daily (${sysWindow.current_eat_time}) • Real players never win`
+                    : `Currently OFF • Clock: ${sysWindow.current_eat_time}`}
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              disabled={savingSysWindow}
+              onClick={() => {
+                const next = { ...sysWindow, enabled: !sysWindow.enabled };
+                setSysWindow(next);
+                saveSystemWindow(next);
+              }}
+              className={`shrink-0 px-3 py-1.5 rounded-2xl text-[11px] font-black flex items-center gap-1.5 transition-all active:scale-95 border ${
+                sysWindow.enabled
+                  ? 'bg-emerald-500 hover:bg-emerald-600 text-white border-emerald-400 shadow-sm'
+                  : 'bg-white/10 hover:bg-white/20 text-slate-200 border-white/20'
+              }`}
+            >
+              <Power size={12} />
+              <span>{sysWindow.enabled ? 'ON' : 'OFF'}</span>
+            </button>
+          </div>
+
+          {sysPanelExpanded && (
+            <div className="p-3.5 space-y-3">
+              {/* Quick explanation & Reset / Apply-All pills */}
+              <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-2xl px-3 py-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <ShieldCheck size={14} className="text-rose-600 shrink-0" />
+                  <p className="text-[10.5px] font-bold text-slate-600 leading-tight truncate">
+                    Per-stake daily EAT hours (repeats until OFF)
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => applyIntervalToAllStakes(14, 20)}
+                    className="px-2 py-1 rounded-xl bg-white border border-slate-200 text-[9.5px] font-black text-slate-700 hover:bg-slate-100 active:scale-95"
+                  >
+                    All 14–20
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetSystemWindowDefaults}
+                    title="Reset Defaults (1-3: 14-20, 4th: 6-24)"
+                    className="px-2 py-1 rounded-xl bg-amber-50 border border-amber-200 text-[9.5px] font-black text-amber-800 hover:bg-amber-100 active:scale-95 flex items-center gap-1"
+                  >
+                    <RotateCcw size={10} />
+                    <span>Default</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Per-Stake 24h Schedule Rows */}
+              <div className="space-y-2">
+                {(sysWindow.known_stakes.length > 0 ? sysWindow.known_stakes : [5, 10, 20, 50]).map((sVal, idx) => {
+                  const key = String(sVal);
+                  const isFourth = idx === 3;
+                  const rule = sysWindow.stake_windows[key] || {
+                    enabled: true,
+                    start_hour: isFourth ? 6 : 14,
+                    end_hour: isFourth ? 24 : 20,
+                  };
+                  const liveForStake =
+                    sysWindow.enabled &&
+                    rule.enabled &&
+                    isHourInWindowLocal(sysWindow.current_eat_hour, rule.start_hour, rule.end_hour);
+
+                  return (
+                    <div
+                      key={key}
+                      className={`rounded-2xl border p-2.5 transition-all ${
+                        liveForStake
+                          ? 'bg-rose-50/70 border-rose-300'
+                          : rule.enabled
+                          ? 'bg-slate-50/80 border-slate-200'
+                          : 'bg-slate-50/40 border-slate-100 opacity-75'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="px-2.5 py-0.5 rounded-xl bg-slate-900 text-white text-[11px] font-black">
+                            {sVal} ETB
+                          </span>
+                          {isFourth && (
+                            <span className="px-1.5 py-0.5 rounded-lg bg-amber-100 text-amber-800 text-[9px] font-black">
+                              4th Stake • Default 6–24
+                            </span>
+                          )}
+                          {liveForStake && (
+                            <span className="px-1.5 py-0.5 rounded-lg bg-rose-600 text-white text-[9px] font-black">
+                              BOT ONLY NOW
+                            </span>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSysWindow((prev) => ({
+                              ...prev,
+                              stake_windows: {
+                                ...prev.stake_windows,
+                                [key]: { ...rule, enabled: !rule.enabled },
+                              },
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-xl text-[10px] font-black border transition-all active:scale-95 ${
+                            rule.enabled
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-slate-100 text-slate-500 border-slate-200'
+                          }`}
+                        >
+                          {rule.enabled ? 'Enabled' : 'Paused'}
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[9px] font-black text-slate-400 uppercase mb-0.5">
+                            From (Start EAT)
+                          </label>
+                          <select
+                            value={rule.start_hour}
+                            onChange={(e) =>
+                              setSysWindow((prev) => ({
+                                ...prev,
+                                stake_windows: {
+                                  ...prev.stake_windows,
+                                  [key]: { ...rule, start_hour: Number(e.target.value) },
+                                },
+                              }))
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-black text-slate-800 outline-none focus:border-rose-400"
+                          >
+                            {HOUR_OPTIONS_START.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label} ({opt.value}h)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[9px] font-black text-slate-400 uppercase mb-0.5">
+                            To (End EAT)
+                          </label>
+                          <select
+                            value={rule.end_hour}
+                            onChange={(e) =>
+                              setSysWindow((prev) => ({
+                                ...prev,
+                                stake_windows: {
+                                  ...prev.stake_windows,
+                                  [key]: { ...rule, end_hour: Number(e.target.value) },
+                                },
+                              }))
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-black text-slate-800 outline-none focus:border-rose-400"
+                          >
+                            {HOUR_OPTIONS_END.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label} ({opt.value}h)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                disabled={savingSysWindow}
+                onClick={() => saveSystemWindow()}
+                className="w-full py-2.5 rounded-2xl bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-700 hover:to-amber-700 text-white font-black text-xs shadow-sm active:scale-[0.99] transition-all flex items-center justify-center gap-1.5 disabled:opacity-60"
+              >
+                <Clock size={14} />
+                <span>{savingSysWindow ? 'Saving Schedule...' : 'Save Daily System Schedule'}</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Create Form Card */}
