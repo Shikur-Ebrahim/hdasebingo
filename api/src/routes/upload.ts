@@ -107,6 +107,48 @@ router.post('/', validateTelegramAuth, handleDirectUpload);
 router.post('/direct', validateTelegramAuth, handleDirectUpload);
 
 /**
+ * POST /api/upload/fast
+ * Ultra-lightweight binary upload (0% base64 overhead) optimized for weak 2G/3G mobile networks.
+ */
+router.post(
+  '/fast',
+  validateTelegramAuth,
+  express.raw({ type: ['image/*', 'application/octet-stream'], limit: '10mb' }),
+  async (req: AuthRequest, res) => {
+    try {
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        res.status(400).json({ error: 'Binary image body is required' });
+        return;
+      }
+
+      const rawFilename = String(req.query.filename || 'receipt.jpg');
+      const media = resolveAllowedMediaType(
+        rawFilename,
+        String(req.query.contentType || req.headers['content-type'] || 'image/jpeg')
+      );
+      const ext = media?.ext || 'jpg';
+      const contentType = media?.kind === 'image' ? media.contentType : 'image/jpeg';
+
+      const telegramId = req.telegramUser?.id?.toString() || 'anonymous';
+      const uniqueId = crypto.randomBytes(8).toString('hex');
+      const key = `users/${telegramId}/${uniqueId}.${ext}`;
+
+      const publicUrl = await uploadToR2(key, req.body, contentType);
+      res.json({
+        success: true,
+        url: publicUrl,
+        publicUrl,
+        key,
+        size: req.body.length,
+      });
+    } catch (err: any) {
+      console.error('[Upload Fast] Error:', err);
+      res.status(500).json({ error: err.message || 'Fast upload failed' });
+    }
+  }
+);
+
+/**
  * POST /api/upload/presign
  * Returns a pre-signed R2 URL so the Mini App can upload images or videos directly.
  * Body: { filename: "photo.jpg", contentType: "image/jpeg", fileSize?: 123456 }

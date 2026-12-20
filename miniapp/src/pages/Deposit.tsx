@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
-import { ArrowLeft, ChevronRight, CheckCircle2, UploadCloud, X, Clock, AlertCircle, Copy, Check, MessageCircle, Play, ChevronLeft, Video as VideoIcon, Sparkles, Volume2, VolumeX, FileText, UserCheck } from 'lucide-react';
+import { ArrowLeft, ChevronRight, CheckCircle2, UploadCloud, X, Clock, AlertCircle, Copy, Check, MessageCircle, Play, ChevronLeft, Video as VideoIcon, Sparkles, Volume2, VolumeX, FileText, UserCheck, Loader2, RefreshCw } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
 import { t } from '../lib/translations';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -94,11 +95,18 @@ export default function Deposit() {
   // Form state
   const [amount, setAmount] = useState('');
   const [file, setFile] = useState<File | null>(null);
+  const [filePreviewUrl, setFilePreviewUrl] = useState<string | null>(null);
+  const [preUploadedUrl, setPreUploadedUrl] = useState<string | null>(null);
+  const [uploadPhase, setUploadPhase] = useState<'idle' | 'compressing' | 'uploading' | 'ready' | 'error'>('idle');
+  const [compressedKb, setCompressedKb] = useState<number | null>(null);
   const [transactionRef, setTransactionRef] = useState('');
   const [uploadStatus, setUploadStatus] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
+
+  const uploadTokenRef = useRef(0);
+  const activeUploadPromiseRef = useRef<Promise<string> | null>(null);
 
   // Priority per-user assigned worker session lock & display timer
   const [sessionDeadlineMs, setSessionDeadlineMs] = useState<number | null>(null);
@@ -417,146 +425,254 @@ export default function Deposit() {
     };
   }, [step, fetchUser, refreshBalance, navigate]);
 
+  const clearAttachment = () => {
+    uploadTokenRef.current += 1;
+    activeUploadPromiseRef.current = null;
+    if (filePreviewUrl) {
+      try { URL.revokeObjectURL(filePreviewUrl); } catch {}
+    }
+    setFile(null);
+    setFilePreviewUrl(null);
+    setPreUploadedUrl(null);
+    setUploadPhase('idle');
+    setCompressedKb(null);
+    setUploadStatus('');
+  };
+
+  useEffect(() => {
+    return () => {
+      if (filePreviewUrl) {
+        try { URL.revokeObjectURL(filePreviewUrl); } catch {}
+      }
+    };
+  }, [filePreviewUrl]);
+
   const selectMethod = (method: DepositMethod) => {
     trackMethodOpen(method.id);
     setSelected(method);
     setAmount('');
-    setFile(null);
+    clearAttachment();
     setTransactionRef('');
-    setUploadStatus('');
     setError('');
     setStep('form');
   };
 
-  // Client-side image compression: reduces 5MB-10MB mobile phone images down to ~80KB-120KB
-  // Ensures lightning-fast uploads even on slow 2G/3G/4G connections in Ethiopia
+  const fetchWithTimeout = async (url: string, init: RequestInit, timeoutMs = 12000): Promise<Response> => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...init, signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const blobToDataUrl = (b: Blob): Promise<string> =>
+    new Promise((resolve) => {
+      const r = new FileReader();
+      r.onload = () => resolve(typeof r.result === 'string' ? r.result : '');
+      r.onerror = () => resolve('');
+      r.readAsDataURL(b);
+    });
+
+  // Ultra-fast adaptive compression: shrinks 3-10MB phone screenshots to ~35-85KB JPEG
+  // while keeping bank FT codes & amounts crystal clear for 2G/weak 3G connections.
   const compressImage = async (fileToCompress: File): Promise<{ blob: Blob; base64: string }> => {
     if (!fileToCompress.type.startsWith('image/')) {
-      return new Promise((resolve) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve({ blob: fileToCompress, base64: reader.result as string });
-        reader.readAsDataURL(fileToCompress);
-      });
+      const base64 = await blobToDataUrl(fileToCompress);
+      return { blob: fileToCompress, base64 };
     }
 
-    return new Promise((resolve, reject) => {
-      const img = new Image();
-      const objectUrl = URL.createObjectURL(fileToCompress);
-
-      img.onload = () => {
-        URL.revokeObjectURL(objectUrl);
-        const maxDim = 1200; // Optimal resolution: all receipt details and FT digits crystal clear
-        let width = img.width;
-        let height = img.height;
-
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
+    const encodeCanvas = (
+      source: ImageBitmap | HTMLImageElement,
+      srcW: number,
+      srcH: number,
+      maxDim: number,
+      quality: number
+    ): Promise<Blob | null> =>
+      new Promise((resolve) => {
+        let w = srcW;
+        let h = srcH;
+        if (w > maxDim || h > maxDim) {
+          if (w > h) {
+            h = Math.max(1, Math.round((h * maxDim) / w));
+            w = maxDim;
           } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
+            w = Math.max(1, Math.round((w * maxDim) / h));
+            h = maxDim;
           }
         }
-
         const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
+        canvas.width = w;
+        canvas.height = h;
         const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          const reader = new FileReader();
-          reader.onload = () => resolve({ blob: fileToCompress, base64: reader.result as string });
-          reader.readAsDataURL(fileToCompress);
-          return;
-        }
-
+        if (!ctx) { resolve(null); return; }
         ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(source, 0, 0, w, h);
+        canvas.toBlob((b) => resolve(b), 'image/jpeg', quality);
+      });
 
-        const quality = 0.78;
-        const base64 = canvas.toDataURL('image/jpeg', quality);
+    try {
+      if (typeof createImageBitmap === 'function') {
+        const bitmap = await createImageBitmap(fileToCompress);
+        try {
+          let blob = await encodeCanvas(bitmap, bitmap.width, bitmap.height, 960, 0.65);
+          if (blob && blob.size > 95 * 1024) {
+            const smaller = await encodeCanvas(bitmap, bitmap.width, bitmap.height, 960, 0.48);
+            if (smaller && smaller.size < blob.size) blob = smaller;
+          }
+          if (blob && blob.size > 110 * 1024) {
+            const compact = await encodeCanvas(bitmap, bitmap.width, bitmap.height, 760, 0.42);
+            if (compact && compact.size < blob.size) blob = compact;
+          }
+          if (blob && blob.size > 0) {
+            const finalBlob = blob.size < fileToCompress.size ? blob : fileToCompress;
+            const base64 = await blobToDataUrl(finalBlob);
+            return { blob: finalBlob, base64 };
+          }
+        } finally {
+          bitmap.close?.();
+        }
+      }
+    } catch {
+      // Fall through to HTMLImageElement path
+    }
 
-        canvas.toBlob(
-          (blob) => {
-            if (blob) {
-              resolve({ blob, base64 });
-            } else {
-              resolve({ blob: fileToCompress, base64 });
-            }
-          },
-          'image/jpeg',
-          quality
-        );
-      };
-
-      img.onerror = () => {
+    return new Promise((resolve) => {
+      const img = new Image();
+      const objectUrl = URL.createObjectURL(fileToCompress);
+      img.onload = async () => {
         URL.revokeObjectURL(objectUrl);
-        const reader = new FileReader();
-        reader.onload = () => resolve({ blob: fileToCompress, base64: reader.result as string });
-        reader.readAsDataURL(fileToCompress);
+        let blob = await encodeCanvas(img, img.width, img.height, 960, 0.65);
+        if (blob && blob.size > 95 * 1024) {
+          const smaller = await encodeCanvas(img, img.width, img.height, 800, 0.45);
+          if (smaller && smaller.size < blob.size) blob = smaller;
+        }
+        const finalBlob = blob && blob.size > 0 && blob.size < fileToCompress.size ? blob : fileToCompress;
+        const base64 = await blobToDataUrl(finalBlob);
+        resolve({ blob: finalBlob, base64 });
       };
-
+      img.onerror = async () => {
+        URL.revokeObjectURL(objectUrl);
+        const base64 = await blobToDataUrl(fileToCompress);
+        resolve({ blob: fileToCompress, base64 });
+      };
       img.src = objectUrl;
     });
   };
 
-  // Ultra-reliable dual-path upload: Direct backend upload first (bypasses R2 CORS & carrier proxy blocks)
-  // + Presigned URL fallback
-  const uploadScreenshot = async (fileToUpload: File): Promise<string> => {
-    const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-    const pwaToken = typeof window !== 'undefined' ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token')) : null;
-    const authHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (initData) authHeaders['x-telegram-init-data'] = initData;
-    if (pwaToken) {
-      authHeaders['x-pwa-token'] = pwaToken;
-      authHeaders['x-pwa-auth'] = pwaToken;
-      authHeaders['Authorization'] = `Bearer ${pwaToken}`;
+  // 3-tier resilient upload with per-attempt timeouts & auto-retries for weak connections:
+  // Path 1: Raw binary POST /api/upload/fast (0% base64 bloat, 1 round-trip, CORS-safe)
+  // Path 2: Compressed base64 POST /api/upload/direct
+  // Path 3: Direct R2 Presigned PUT fallback
+  const uploadScreenshot = async (fileToUpload: File, tokenAtStart?: number): Promise<string> => {
+    const isStale = () => tokenAtStart !== undefined && uploadTokenRef.current !== tokenAtStart;
+    const rawHeaders = getAuthHeaders(false) as Record<string, string>;
+    const authOnlyHeaders: Record<string, string> = {};
+    if (rawHeaders['x-telegram-init-data']) authOnlyHeaders['x-telegram-init-data'] = rawHeaders['x-telegram-init-data'];
+    if (rawHeaders['x-pwa-auth']) authOnlyHeaders['x-pwa-auth'] = rawHeaders['x-pwa-auth'];
+    if (rawHeaders['Authorization']) authOnlyHeaders['Authorization'] = rawHeaders['Authorization'];
+
+    if (!isStale()) {
+      setUploadPhase('compressing');
+      setUploadStatus(language === 'am' ? 'ምስሉን በማሳነስ ላይ...' : 'Optimizing photo...');
     }
 
-    setUploadStatus(language === 'am' ? 'ምስሉን እያዘጋጀን ነው...' : 'Compressing screenshot...');
-    const { blob, base64 } = await compressImage(fileToUpload).catch(() => ({ blob: fileToUpload, base64: '' }));
+    const { blob, base64 } = await compressImage(fileToUpload).catch(async () => ({
+      blob: fileToUpload as Blob,
+      base64: await blobToDataUrl(fileToUpload),
+    }));
 
-    // Path 1: Direct backend upload with compressed base64 (~80-120KB)
-    // Server handles R2 upload directly with server credentials — immune to client CORS or proxy blocks!
-    try {
-      setUploadStatus(language === 'am' ? 'ደረሰኙን በመጫን ላይ...' : 'Uploading receipt...');
-      if (base64) {
-        const directRes = await fetch(`${API_URL}/upload/direct`, {
-          method: 'POST',
-          headers: authHeaders,
-          body: JSON.stringify({
-            filename: fileToUpload.name.replace(/\.[^/.]+$/, '') + '.jpg',
-            contentType: 'image/jpeg',
-            fileBase64: base64,
-          }),
-        });
+    if (isStale()) throw new Error('Cancelled');
+    const sizeKb = Math.max(1, Math.round(blob.size / 1024));
+    setCompressedKb(sizeKb);
+    setUploadPhase('uploading');
+    setUploadStatus(
+      language === 'am' ? `በመጫን ላይ (${sizeKb} KB)...` : `Uploading (${sizeKb} KB)...`
+    );
 
-        if (directRes.ok) {
-          const dData = await directRes.json();
-          if (dData.publicUrl || dData.url) {
-            return dData.publicUrl || dData.url;
+    const safeName = (fileToUpload.name || 'receipt').replace(/\.[^/.]+$/, '') + '.jpg';
+
+    // Path 1: Raw binary POST /api/upload/fast (up to 2 attempts, 12s timeout each)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (isStale()) throw new Error('Cancelled');
+      try {
+        const fastRes = await fetchWithTimeout(
+          `${API_URL}/upload/fast?filename=${encodeURIComponent(safeName)}&contentType=image%2Fjpeg`,
+          {
+            method: 'POST',
+            headers: { ...authOnlyHeaders, 'Content-Type': 'application/octet-stream' },
+            body: blob,
+          },
+          12000
+        );
+        if (fastRes.ok) {
+          const fData = await fastRes.json();
+          if (fData?.publicUrl || fData?.url) {
+            return fData.publicUrl || fData.url;
           }
         }
+      } catch (err) {
+        console.warn(`Fast binary upload attempt ${attempt + 1} failed:`, err);
       }
-    } catch (directErr) {
-      console.warn('Direct upload failed, falling back to presigned upload...', directErr);
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
     }
 
-    // Path 2: Presigned upload fallback
+    // Path 2: Base64 POST /api/upload/direct (up to 2 attempts)
+    if (base64) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (isStale()) throw new Error('Cancelled');
+        try {
+          const directRes = await fetchWithTimeout(
+            `${API_URL}/upload/direct`,
+            {
+              method: 'POST',
+              headers: { ...authOnlyHeaders, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                filename: safeName,
+                contentType: 'image/jpeg',
+                fileBase64: base64,
+              }),
+            },
+            14000
+          );
+          if (directRes.ok) {
+            const dData = await directRes.json();
+            if (dData?.publicUrl || dData?.url) {
+              return dData.publicUrl || dData.url;
+            }
+          }
+        } catch (directErr) {
+          console.warn(`Direct base64 upload attempt ${attempt + 1} failed:`, directErr);
+        }
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 400));
+      }
+    }
+
+    // Path 3: Presigned direct-to-R2 PUT fallback
     try {
-      const res = await fetch(`${API_URL}/upload/presign`, {
-        method: 'POST',
-        headers: authHeaders,
-        body: JSON.stringify({ filename: fileToUpload.name, contentType: blob.type || 'image/jpeg' }),
-      });
+      if (isStale()) throw new Error('Cancelled');
+      const res = await fetchWithTimeout(
+        `${API_URL}/upload/presign`,
+        {
+          method: 'POST',
+          headers: { ...authOnlyHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filename: safeName, contentType: blob.type || 'image/jpeg', fileSize: blob.size }),
+        },
+        10000
+      );
       if (res.ok) {
-        const { uploadUrl, publicUrl } = await res.json();
-        const uploadRes = await fetch(uploadUrl, {
-          method: 'PUT',
-          headers: { 'Content-Type': blob.type || 'image/jpeg' },
-          body: blob,
-        });
+        const { uploadUrl, publicUrl, resolvedContentType } = await res.json();
+        const uploadRes = await fetchWithTimeout(
+          uploadUrl,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': resolvedContentType || blob.type || 'image/jpeg' },
+            body: blob,
+          },
+          15000
+        );
         if (uploadRes.ok) return publicUrl;
       }
     } catch (presignErr) {
@@ -565,9 +681,55 @@ export default function Deposit() {
 
     throw new Error(
       language === 'am'
-        ? 'ስክሪንሾት መጫን አልተሳካም። እባክዎ ኢንተርኔትዎን ይፈትሹ ወይም የ FT ቁጥር / SMS ጽሁፍ አማራጭ ይጠቀሙ።'
-        : 'Screenshot upload failed. Please check your connection or use the FT Number / SMS option.'
+        ? 'ስክሪንሾት መጫን አልተሳካም። Retry ይንኩ ወይም የ FT ቁጥር / SMS ጽሁፍ አማራጭ ይጠቀሙ።'
+        : 'Weak network prevented screenshot upload. Tap Retry or paste the SMS / FT text.'
     );
+  };
+
+  // Start background compression + upload the instant user picks a screenshot!
+  const startBackgroundUpload = (pickedFile: File) => {
+    const token = ++uploadTokenRef.current;
+    setPreUploadedUrl(null);
+    setUploadPhase('compressing');
+    setCompressedKb(null);
+
+    const p = uploadScreenshot(pickedFile, token)
+      .then((url) => {
+        if (uploadTokenRef.current === token) {
+          setPreUploadedUrl(url);
+          setUploadPhase('ready');
+          setUploadStatus('');
+        }
+        return url;
+      })
+      .catch((err) => {
+        if (uploadTokenRef.current === token) {
+          setUploadPhase('error');
+          setUploadStatus('');
+        }
+        throw err;
+      })
+      .finally(() => {
+        if (uploadTokenRef.current === token) {
+          activeUploadPromiseRef.current = null;
+        }
+      });
+
+    activeUploadPromiseRef.current = p;
+    return p;
+  };
+
+  const handleFilePicked = (picked: File | null) => {
+    clearAttachment();
+    setError('');
+    if (!picked) return;
+    setFile(picked);
+    try {
+      setFilePreviewUrl(URL.createObjectURL(picked));
+    } catch {
+      setFilePreviewUrl(null);
+    }
+    startBackgroundUpload(picked).catch(() => {});
   };
 
   const handleSubmit = async () => {
@@ -600,31 +762,49 @@ export default function Deposit() {
     try {
       let screenshotUrl: string | undefined = undefined;
       if (file) {
-        screenshotUrl = await uploadScreenshot(file);
+        if (preUploadedUrl) {
+          screenshotUrl = preUploadedUrl;
+        } else if (activeUploadPromiseRef.current) {
+          setUploadStatus(language === 'am' ? 'ደረሰኙን በመጫን ላይ...' : 'Finishing upload...');
+          screenshotUrl = await activeUploadPromiseRef.current;
+        } else {
+          screenshotUrl = await startBackgroundUpload(file);
+        }
       }
 
       setUploadStatus(language === 'am' ? 'ጥያቄዎን በመላክ ላይ...' : 'Submitting deposit request...');
-      const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-      const pwaToken = typeof window !== 'undefined' ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token')) : null;
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (initData) headers['x-telegram-init-data'] = initData;
-      if (pwaToken) {
-        headers['x-pwa-token'] = pwaToken;
-        headers['x-pwa-auth'] = pwaToken;
-        headers['Authorization'] = `Bearer ${pwaToken}`;
+      const headers = getAuthHeaders(true);
+      const requestBody = JSON.stringify({
+        method_id: selected.id,
+        amount: numAmount,
+        screenshot_url: screenshotUrl,
+        transaction_ref: cleanRef || undefined,
+        ft_number: cleanRef || undefined,
+      });
+
+      let res: Response | null = null;
+      let lastNetErr: any = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          res = await fetchWithTimeout(
+            `${API_URL}/deposit/request`,
+            {
+              method: 'POST',
+              headers,
+              body: requestBody,
+            },
+            18000
+          );
+          break;
+        } catch (netErr) {
+          lastNetErr = netErr;
+          if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
+        }
       }
 
-      const res = await fetch(`${API_URL}/deposit/request`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          method_id: selected.id,
-          amount: numAmount,
-          screenshot_url: screenshotUrl,
-          transaction_ref: cleanRef || undefined,
-          ft_number: cleanRef || undefined,
-        }),
-      });
+      if (!res) {
+        throw lastNetErr || new Error('Network timeout while submitting deposit.');
+      }
 
       if (res.ok) {
         setStep('success');
@@ -1032,24 +1212,82 @@ export default function Deposit() {
             {/* SECONDARY OPTION: Optional Screenshot Button */}
             <div>
               {file ? (
-                <div className="h-12 bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 rounded-xl px-2.5 flex items-center justify-between">
+                <div className={`min-h-12 rounded-xl px-2.5 py-1.5 flex items-center justify-between border transition-colors ${
+                  uploadPhase === 'error'
+                    ? 'bg-rose-50/90 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60'
+                    : 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/50'
+                }`}>
                   <div className="flex items-center space-x-2 overflow-hidden">
-                    <img src={URL.createObjectURL(file)} alt="Receipt" className="w-8 h-8 object-cover rounded-lg border border-emerald-300 flex-shrink-0" />
+                    {filePreviewUrl ? (
+                      <img src={filePreviewUrl} alt="Receipt" className="w-8 h-8 object-cover rounded-lg border border-emerald-300 flex-shrink-0" />
+                    ) : (
+                      <div className="w-8 h-8 rounded-lg bg-emerald-100 flex items-center justify-center flex-shrink-0">
+                        <UploadCloud size={14} className="text-emerald-600" />
+                      </div>
+                    )}
                     <div className="min-w-0">
-                      <p className="text-[11px] font-black text-emerald-800 dark:text-emerald-200 truncate">{file.name}</p>
-                      <p className="text-[9.5px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center space-x-1">
-                        <Check size={10} strokeWidth={3} />
-                        <span>{language === 'am' ? 'ስክሪንሾት ተያይዟል' : 'Screenshot Attached'}</span>
+                      <p className="text-[11px] font-black text-slate-800 dark:text-emerald-100 truncate">{file.name}</p>
+                      <p className={`text-[9.5px] font-bold flex items-center space-x-1 ${
+                        uploadPhase === 'error'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : uploadPhase === 'ready'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}>
+                        {(uploadPhase === 'compressing' || uploadPhase === 'uploading') && (
+                          <>
+                            <Loader2 size={10} className="animate-spin shrink-0" />
+                            <span>
+                              {uploadPhase === 'compressing'
+                                ? (language === 'am' ? 'በማዘጋጀት ላይ...' : 'Optimizing...')
+                                : (language === 'am' ? `በመጫን ላይ${compressedKb ? ` (${compressedKb} KB)` : ''}...` : `Uploading${compressedKb ? ` (${compressedKb} KB)` : ''}...`)}
+                            </span>
+                          </>
+                        )}
+                        {uploadPhase === 'ready' && (
+                          <>
+                            <Check size={10} strokeWidth={3} />
+                            <span>
+                              {language === 'am'
+                                ? `ተጭኗል • ዝግጁ ነው${compressedKb ? ` (${compressedKb} KB)` : ''}`
+                                : `Uploaded • Ready${compressedKb ? ` (${compressedKb} KB)` : ''}`}
+                            </span>
+                          </>
+                        )}
+                        {uploadPhase === 'error' && (
+                          <>
+                            <AlertCircle size={10} className="shrink-0" />
+                            <span>{language === 'am' ? 'መጫን ተቋርጧል' : 'Network dropped'}</span>
+                          </>
+                        )}
+                        {uploadPhase === 'idle' && (
+                          <>
+                            <Check size={10} strokeWidth={3} />
+                            <span>{language === 'am' ? 'ስክሪንሾት ተያይዟል' : 'Screenshot Attached'}</span>
+                          </>
+                        )}
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setFile(null)}
-                    className="w-6 h-6 rounded-full bg-rose-100 hover:bg-rose-200 text-rose-600 flex items-center justify-center flex-shrink-0 ml-2 cursor-pointer"
-                  >
-                    <X size={12} strokeWidth={2.5} />
-                  </button>
+                  <div className="flex items-center space-x-1.5 flex-shrink-0 ml-2">
+                    {uploadPhase === 'error' && (
+                      <button
+                        type="button"
+                        onClick={() => { setError(''); startBackgroundUpload(file).catch(() => {}); }}
+                        className="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black flex items-center space-x-1 active:scale-95 cursor-pointer"
+                      >
+                        <RefreshCw size={10} />
+                        <span>{language === 'am' ? 'እንደገና' : 'Retry'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => { clearAttachment(); setError(''); }}
+                      className="w-6 h-6 rounded-full bg-rose-100 hover:bg-rose-200 text-rose-600 flex items-center justify-center flex-shrink-0 cursor-pointer"
+                    >
+                      <X size={12} strokeWidth={2.5} />
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <label className="w-full py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between cursor-pointer active:scale-[0.99] transition-all">
@@ -1066,7 +1304,7 @@ export default function Deposit() {
                   <span className="text-[10px] font-black text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 px-2 py-0.5 rounded-lg shadow-2xs shrink-0">
                     {language === 'am' ? 'ምረጥ' : 'Upload'}
                   </span>
-                  <input type="file" accept="image/*" className="hidden" onChange={(e) => { setFile(e.target.files?.[0] || null); setError(''); }} />
+                  <input type="file" accept="image/*" className="hidden" onChange={(e) => handleFilePicked(e.target.files?.[0] || null)} />
                 </label>
               )}
             </div>
