@@ -24,7 +24,7 @@ export const r2Client = new S3Client({
 const BUCKET = process.env.R2_BUCKET_NAME || process.env.R2_BUCKET || 'hdasebingo';
 export const PUBLIC_URL = process.env.R2_PUBLIC_URL || 'https://pub-44e6a703661947efa8e5748167d79a4d.r2.dev';
 
-export const MAX_IMAGE_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
+export const MAX_IMAGE_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
 export const MAX_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
 export const MULTIPART_CHUNK_SIZE = 6 * 1024 * 1024; // 6 MB (>= 5 MiB S3/R2 minimum part size)
 
@@ -34,6 +34,9 @@ const IMAGE_MIME_MAP: Record<string, string> = {
   'image/png': 'png',
   'image/webp': 'webp',
   'image/gif': 'gif',
+  'image/heic': 'heic',
+  'image/heif': 'heif',
+  'image/bmp': 'bmp',
 };
 
 const VIDEO_MIME_MAP: Record<string, string> = {
@@ -54,6 +57,9 @@ const EXT_TO_MIME: Record<string, { kind: 'image' | 'video'; contentType: string
   png: { kind: 'image', contentType: 'image/png', ext: 'png' },
   webp: { kind: 'image', contentType: 'image/webp', ext: 'webp' },
   gif: { kind: 'image', contentType: 'image/gif', ext: 'gif' },
+  heic: { kind: 'image', contentType: 'image/heic', ext: 'heic' },
+  heif: { kind: 'image', contentType: 'image/heif', ext: 'heif' },
+  bmp: { kind: 'image', contentType: 'image/bmp', ext: 'bmp' },
   mp4: { kind: 'video', contentType: 'video/mp4', ext: 'mp4' },
   m4v: { kind: 'video', contentType: 'video/mp4', ext: 'mp4' },
   mov: { kind: 'video', contentType: 'video/quicktime', ext: 'mov' },
@@ -102,6 +108,14 @@ export function resolveAllowedMediaType(
       kind: 'video',
       contentType: normalizedType,
       ext: extFromName || 'mp4',
+    };
+  }
+
+  if (normalizedType.startsWith('image/')) {
+    return {
+      kind: 'image',
+      contentType: normalizedType,
+      ext: extFromName || 'jpg',
     };
   }
 

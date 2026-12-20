@@ -22,16 +22,40 @@ import {
   Sparkles,
   Users,
   Megaphone,
+  ChevronLeft,
+  ChevronRight,
+  Zap,
 } from 'lucide-react';
 import WebApp from '@twa-dev/sdk';
 import { getAuthHeaders } from '../lib/api';
+import { fastUploadMediaFile, inferMediaMimeType, MAX_UPLOAD_BYTES } from '../lib/fastMediaUpload';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
+const MAX_BROADCAST_IMAGES = 5;
 
 type SendTo = 'bot' | 'channel' | 'both';
 type PostStatus = 'draft' | 'scheduled' | 'sending' | 'sent' | 'failed';
 type MediaType = 'image' | 'video' | null;
 type FilterTab = 'all' | 'sent' | 'scheduled' | 'draft' | 'failed';
+
+interface BroadcastMediaItem {
+  url: string;
+  key: string | null;
+  type: 'image' | 'video';
+}
+
+interface MediaAttachment {
+  localId: string;
+  previewUrl: string;
+  url: string | null;
+  key: string | null;
+  type: 'image' | 'video';
+  uploading: boolean;
+  progress: number;
+  speedBps?: number;
+  fileSize?: number;
+  error?: string | null;
+}
 
 interface BroadcastPost {
   id: string;
@@ -40,6 +64,7 @@ interface BroadcastPost {
   media_url: string | null;
   media_key: string | null;
   media_type: MediaType;
+  media_items?: BroadcastMediaItem[];
   send_to: SendTo;
   channel_id: string | null;
   status: PostStatus;
@@ -83,17 +108,16 @@ export default function AdminBroadcast() {
   const [channelId, setChannelId] = useState('@hdasebingo');
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [scheduledAt, setScheduledAt] = useState('');
-  const [mediaPreview, setMediaPreview] = useState<string | null>(null);
-  const [mediaType, setMediaType] = useState<MediaType>(null);
-  const [uploadedMediaUrl, setUploadedMediaUrl] = useState<string | null>(null);
-  const [uploadedMediaKey, setUploadedMediaKey] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
+  const [mediaItems, setMediaItems] = useState<MediaAttachment[]>([]);
   const [saving, setSaving] = useState(false);
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [error, setError] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadAbortRefs = useRef<Record<string, { cancelled: boolean; abortFn?: () => void }>>({});
+
+  const isAnyUploading = mediaItems.some((m) => m.uploading);
+  const activeMediaType: MediaType = mediaItems[0]?.type ?? null;
 
   const fetchPosts = async () => {
     setLoading(true);
@@ -151,18 +175,23 @@ export default function AdminBroadcast() {
     };
   }, [posts]);
 
+  const cancelAllActiveUploads = () => {
+    Object.values(uploadAbortRefs.current).forEach((ctrl) => {
+      ctrl.cancelled = true;
+      ctrl.abortFn?.();
+    });
+    uploadAbortRefs.current = {};
+  };
+
   const resetForm = () => {
+    cancelAllActiveUploads();
     setTitle('');
     setBody('');
     setSendTo('both');
     setChannelId(defaultChannel || '@hdasebingo');
     setScheduleEnabled(false);
     setScheduledAt('');
-    setMediaPreview(null);
-    setMediaType(null);
-    setUploadedMediaUrl(null);
-    setUploadedMediaKey(null);
-    setUploadProgress(0);
+    setMediaItems([]);
     setError('');
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -174,6 +203,7 @@ export default function AdminBroadcast() {
   };
 
   const openEditForm = (post: BroadcastPost) => {
+    cancelAllActiveUploads();
     setEditPost(post);
     setTitle(post.title || '');
     setBody(post.body);
@@ -181,79 +211,202 @@ export default function AdminBroadcast() {
     setChannelId(post.channel_id || defaultChannel || '@hdasebingo');
     setScheduleEnabled(Boolean(post.scheduled_at));
     setScheduledAt(post.scheduled_at ? post.scheduled_at.slice(0, 16) : '');
-    setMediaPreview(post.media_url || null);
-    setMediaType(post.media_type || null);
-    setUploadedMediaUrl(post.media_url || null);
-    setUploadedMediaKey(post.media_key || null);
-    setUploadProgress(0);
+    const hydrated: BroadcastMediaItem[] =
+      post.media_items && post.media_items.length > 0
+        ? post.media_items
+        : post.media_url
+        ? [{ url: post.media_url, key: post.media_key || null, type: post.media_type === 'video' ? 'video' : 'image' }]
+        : [];
+    setMediaItems(
+      hydrated.map((m, idx) => ({
+        localId: `existing-${idx}-${Date.now()}`,
+        previewUrl: m.url,
+        url: m.url,
+        key: m.key || null,
+        type: m.type,
+        uploading: false,
+        progress: 100,
+        error: null,
+      }))
+    );
     setError('');
     setShowForm(true);
   };
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const selectedFiles = Array.from(e.target.files || []);
+    if (e.target) e.target.value = '';
+    if (selectedFiles.length === 0) return;
 
-    const isVideo = file.type.startsWith('video/');
-    const isImage = file.type.startsWith('image/');
-    if (!isVideo && !isImage) {
-      setError('Please choose an image (JPG, PNG) or video (MP4)');
-      return;
-    }
-
-    setMediaPreview(URL.createObjectURL(file));
-    setMediaType(isVideo ? 'video' : 'image');
-    setUploading(true);
-    setUploadProgress(0);
     setError('');
+    const currentImages = mediaItems.filter((m) => m.type === 'image');
+    const currentHasVideo = mediaItems.some((m) => m.type === 'video');
 
-    try {
-      const pr = await fetch(`${API_URL}/broadcast/presign`, {
-        method: 'POST',
-        headers: getAuthHeaders(true),
-        body: JSON.stringify({ filename: file.name, contentType: file.type }),
-      });
-      if (!pr.ok) {
-        const d = await pr.json();
-        throw new Error(d.error || 'Failed to prepare upload');
+    const acceptedTasks: Array<{ file: File; attachment: MediaAttachment }> = [];
+    const warnings: string[] = [];
+
+    for (const file of selectedFiles) {
+      const mime = inferMediaMimeType(file);
+      const isVideo = mime.startsWith('video/');
+      const isImage = mime.startsWith('image/');
+
+      if (!isVideo && !isImage) {
+        warnings.push(`"${file.name}" is not a supported image or video.`);
+        continue;
       }
-      const { uploadUrl, publicUrl, key } = await pr.json();
 
-      await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open('PUT', uploadUrl);
-        xhr.setRequestHeader('Content-Type', file.type);
-        xhr.upload.onprogress = (ev) => {
-          if (ev.lengthComputable) {
-            setUploadProgress(Math.round((ev.loaded / ev.total) * 100));
-          }
-        };
-        xhr.onload = () => {
-          if (xhr.status >= 200 && xhr.status < 300) resolve();
-          else reject(new Error(`Upload failed (${xhr.status})`));
-        };
-        xhr.onerror = () => reject(new Error('Network error during upload'));
-        xhr.send(file);
-      });
+      if (file.size > MAX_UPLOAD_BYTES) {
+        warnings.push(`"${file.name}" is ${(file.size / (1024 * 1024)).toFixed(1)} MB (max 100 MB).`);
+        continue;
+      }
 
-      setUploadedMediaUrl(publicUrl);
-      setUploadedMediaKey(key);
-      setUploadProgress(100);
-    } catch (err: any) {
-      setError('Upload failed: ' + err.message);
-      setMediaPreview(null);
-      setMediaType(null);
-    } finally {
-      setUploading(false);
+      if (isVideo) {
+        if (currentImages.length > 0 || acceptedTasks.some((t) => t.attachment.type === 'image')) {
+          warnings.push('Cannot mix video with images. Clear images first to attach a video.');
+          continue;
+        }
+        if (currentHasVideo || acceptedTasks.some((t) => t.attachment.type === 'video')) {
+          warnings.push('Only 1 video can be attached per broadcast.');
+          continue;
+        }
+        const localId = `vid-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        acceptedTasks.push({
+          file,
+          attachment: {
+            localId,
+            previewUrl: URL.createObjectURL(file),
+            url: null,
+            key: null,
+            type: 'video',
+            uploading: true,
+            progress: 0,
+            fileSize: file.size,
+            error: null,
+          },
+        });
+      } else {
+        if (currentHasVideo) {
+          warnings.push('Remove the video first to attach images.');
+          continue;
+        }
+        const totalAfter = currentImages.length + acceptedTasks.length;
+        if (totalAfter >= MAX_BROADCAST_IMAGES) {
+          warnings.push(`Maximum ${MAX_BROADCAST_IMAGES} images can be attached to one post.`);
+          break;
+        }
+        const localId = `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        acceptedTasks.push({
+          file,
+          attachment: {
+            localId,
+            previewUrl: URL.createObjectURL(file),
+            url: null,
+            key: null,
+            type: 'image',
+            uploading: true,
+            progress: 0,
+            fileSize: file.size,
+            error: null,
+          },
+        });
+      }
     }
+
+    if (warnings.length > 0) {
+      setError(warnings[0]);
+    }
+    if (acceptedTasks.length === 0) return;
+
+    setMediaItems((prev) => [...prev, ...acceptedTasks.map((t) => t.attachment)]);
+
+    // Upload all selected files concurrently for fast multi-image posting
+    await Promise.all(
+      acceptedTasks.map(async ({ file, attachment }) => {
+        const ctrl: { cancelled: boolean; abortFn?: () => void } = { cancelled: false };
+        uploadAbortRefs.current[attachment.localId] = ctrl;
+
+        try {
+          const uploaded = await fastUploadMediaFile(file, {
+            scope: 'broadcast',
+            optimizeLargeImage: true,
+            abortController: {
+              get cancelled() {
+                return ctrl.cancelled;
+              },
+              registerAbort: (fn) => {
+                ctrl.abortFn = fn;
+              },
+            },
+            onProgress: (info) => {
+              setMediaItems((prev) =>
+                prev.map((m) =>
+                  m.localId === attachment.localId
+                    ? { ...m, progress: info.percent, speedBps: info.speedBps }
+                    : m
+                )
+              );
+            },
+          });
+
+          if (!ctrl.cancelled) {
+            setMediaItems((prev) =>
+              prev.map((m) =>
+                m.localId === attachment.localId
+                  ? {
+                      ...m,
+                      url: uploaded.url,
+                      key: uploaded.key,
+                      type: uploaded.type,
+                      uploading: false,
+                      progress: 100,
+                      error: null,
+                    }
+                  : m
+              )
+            );
+          }
+        } catch (err: any) {
+          if (!ctrl.cancelled) {
+            setMediaItems((prev) =>
+              prev.map((m) =>
+                m.localId === attachment.localId
+                  ? { ...m, uploading: false, error: err?.message || 'Upload failed' }
+                  : m
+              )
+            );
+            setError((prevErr) => prevErr || `Upload failed: ${err?.message || 'Network error'}`);
+          }
+        } finally {
+          delete uploadAbortRefs.current[attachment.localId];
+        }
+      })
+    );
   };
 
-  const removeMedia = () => {
-    setMediaPreview(null);
-    setMediaType(null);
-    setUploadedMediaUrl(null);
-    setUploadedMediaKey(null);
-    setUploadProgress(0);
+  const removeMediaItem = (localId: string) => {
+    const ctrl = uploadAbortRefs.current[localId];
+    if (ctrl) {
+      ctrl.cancelled = true;
+      ctrl.abortFn?.();
+      delete uploadAbortRefs.current[localId];
+    }
+    setMediaItems((prev) => prev.filter((m) => m.localId !== localId));
+  };
+
+  const moveMediaItem = (idx: number, direction: -1 | 1) => {
+    setMediaItems((prev) => {
+      const target = idx + direction;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(target, 0, moved);
+      return copy;
+    });
+  };
+
+  const removeAllMedia = () => {
+    cancelAllActiveUploads();
+    setMediaItems([]);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -262,8 +415,13 @@ export default function AdminBroadcast() {
       setError('Message text is required');
       return;
     }
-    if (uploading) {
-      setError('Please wait for the media upload to finish');
+    if (isAnyUploading) {
+      setError('Please wait for all media uploads to finish');
+      return;
+    }
+    const failedItem = mediaItems.find((m) => m.error || !m.url);
+    if (failedItem) {
+      setError('Remove failed attachments before saving or sending');
       return;
     }
     if (scheduleEnabled && !scheduledAt && !autoSendImmediately) {
@@ -279,12 +437,21 @@ export default function AdminBroadcast() {
         ? (channelId.trim() || defaultChannel || '@hdasebingo')
         : null;
 
+      const readyMedia: BroadcastMediaItem[] = mediaItems
+        .filter((m) => Boolean(m.url))
+        .map((m) => ({
+          url: m.url!,
+          key: m.key || null,
+          type: m.type,
+        }));
+
       const payload = {
         title: title.trim(),
         body: body.trim(),
-        media_url: uploadedMediaUrl,
-        media_key: uploadedMediaKey,
-        media_type: mediaType,
+        media_items: readyMedia,
+        media_url: readyMedia[0]?.url || null,
+        media_key: readyMedia[0]?.key || null,
+        media_type: readyMedia[0]?.type || null,
         send_to: sendTo,
         channel_id: targetChannel,
         scheduled_at: (scheduleEnabled && !autoSendImmediately) ? new Date(scheduledAt).toISOString() : null,
@@ -371,9 +538,10 @@ export default function AdminBroadcast() {
 
   // ── FORM VIEW (Mobile First) ───────────────────────────────────────────────
   if (showForm) {
-    const isMedia = Boolean(mediaPreview);
+    const isMedia = mediaItems.length > 0;
     const maxChars = isMedia ? 1024 : 4096;
     const isOverLimit = body.length > maxChars;
+    const canAddMoreImages = activeMediaType !== 'video' && mediaItems.length < MAX_BROADCAST_IMAGES;
 
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col justify-between">
@@ -464,27 +632,34 @@ export default function AdminBroadcast() {
               )}
             </div>
 
-            {/* Media Upload Area */}
-            <div className="bg-white rounded-2xl p-3.5 border border-slate-100 shadow-sm space-y-2">
+            {/* Media Upload Area (Up to 5 Images or 1 Video, Max 100 MB each) */}
+            <div className="bg-white rounded-2xl p-3.5 border border-slate-100 shadow-sm space-y-2.5">
               <div className="flex items-center justify-between">
-                <label className="text-[11px] font-bold text-slate-500">Image or Video Attachment</label>
-                {mediaPreview && (
+                <div className="flex items-center space-x-2">
+                  <label className="text-[11px] font-bold text-slate-600">Photos or Video</label>
+                  <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200/70">
+                    {activeMediaType === 'video'
+                      ? '1 Video'
+                      : `${mediaItems.length} / ${MAX_BROADCAST_IMAGES} Images`}
+                  </span>
+                </div>
+                {mediaItems.length > 0 && (
                   <button
                     type="button"
-                    onClick={removeMedia}
+                    onClick={removeAllMedia}
                     className="text-[10px] font-bold text-rose-600 flex items-center space-x-1"
                   >
                     <Trash2 size={12} />
-                    <span>Remove</span>
+                    <span>Clear All</span>
                   </button>
                 )}
               </div>
 
-              {mediaPreview ? (
-                <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-900">
-                  {mediaType === 'video' ? (
-                    <div className="relative w-full h-40 flex items-center justify-center">
-                      <video src={mediaPreview} className="h-full w-full object-cover" muted playsInline />
+              {mediaItems.length > 0 ? (
+                activeMediaType === 'video' ? (
+                  <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-900">
+                    <div className="relative w-full h-44 flex items-center justify-center">
+                      <video src={mediaItems[0].previewUrl} className="h-full w-full object-cover" muted playsInline />
                       <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
                         <div className="bg-black/60 rounded-full p-2.5">
                           <Film size={22} className="text-white" />
@@ -493,30 +668,134 @@ export default function AdminBroadcast() {
                       <span className="absolute bottom-2 left-2 text-[10px] font-bold px-2 py-0.5 rounded-md bg-purple-600 text-white shadow">
                         Video
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => removeMediaItem(mediaItems[0].localId)}
+                        className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/70 text-white flex items-center justify-center"
+                      >
+                        <X size={14} />
+                      </button>
                     </div>
-                  ) : (
-                    <div className="relative w-full h-40">
-                      <img src={mediaPreview} alt="preview" className="w-full h-full object-cover" />
-                      <span className="absolute bottom-2 left-2 text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-600 text-white shadow">
-                        Image
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Uploading progress bar */}
-                  {uploading && (
-                    <div className="absolute inset-0 bg-black/60 flex flex-col items-center justify-center space-y-2 p-4">
-                      <Loader2 size={24} className="text-white animate-spin" />
-                      <span className="text-white text-xs font-bold">{uploadProgress}% uploading...</span>
-                      <div className="w-full max-w-[200px] h-1.5 bg-white/30 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-amber-400 rounded-full transition-all"
-                          style={{ width: `${uploadProgress}%` }}
-                        />
+                    {mediaItems[0].uploading && (
+                      <div className="absolute inset-0 bg-black/65 flex flex-col items-center justify-center space-y-2 p-4">
+                        <Loader2 size={24} className="text-white animate-spin" />
+                        <span className="text-white text-xs font-bold">
+                          {mediaItems[0].progress}% uploading
+                          {mediaItems[0].speedBps ? ` • ${(mediaItems[0].speedBps / (1024 * 1024)).toFixed(1)} MB/s` : '...'}
+                        </span>
+                        <div className="w-full max-w-[200px] h-1.5 bg-white/30 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-amber-400 rounded-full transition-all"
+                            style={{ width: `${mediaItems[0].progress}%` }}
+                          />
+                        </div>
                       </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {mediaItems.map((item, idx) => (
+                        <div
+                          key={item.localId}
+                          className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-100 aspect-square"
+                        >
+                          <img src={item.previewUrl} alt={`upload-${idx + 1}`} className="w-full h-full object-cover" />
+
+                          {/* Order badge (#1 gets Telegram caption) */}
+                          <span className="absolute top-1.5 left-1.5 text-[9px] font-black px-1.5 py-0.5 rounded-md bg-black/70 text-white">
+                            {idx === 0 && mediaItems.length > 1 ? '#1 Cover' : `#${idx + 1}`}
+                          </span>
+
+                          {/* Remove button */}
+                          <button
+                            type="button"
+                            onClick={() => removeMediaItem(item.localId)}
+                            className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/70 hover:bg-rose-600 text-white flex items-center justify-center active:scale-90 transition-all"
+                            aria-label="Remove image"
+                          >
+                            <X size={12} />
+                          </button>
+
+                          {/* Reorder arrows when multiple photos */}
+                          {mediaItems.length > 1 && !item.uploading && (
+                            <div className="absolute bottom-1.5 left-1.5 flex items-center space-x-1">
+                              {idx > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => moveMediaItem(idx, -1)}
+                                  className="w-6 h-6 rounded-lg bg-black/65 text-white flex items-center justify-center active:scale-90"
+                                  aria-label="Move left"
+                                >
+                                  <ChevronLeft size={12} />
+                                </button>
+                              )}
+                              {idx < mediaItems.length - 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => moveMediaItem(idx, 1)}
+                                  className="w-6 h-6 rounded-lg bg-black/65 text-white flex items-center justify-center active:scale-90"
+                                  aria-label="Move right"
+                                >
+                                  <ChevronRight size={12} />
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Uploading overlay */}
+                          {item.uploading && (
+                            <div className="absolute inset-0 bg-black/65 flex flex-col items-center justify-center p-2 text-center">
+                              <Loader2 size={18} className="text-white animate-spin mb-1" />
+                              <span className="text-[10px] font-black text-white">{item.progress}%</span>
+                              {item.speedBps ? (
+                                <span className="text-[9px] font-semibold text-amber-300">
+                                  {(item.speedBps / (1024 * 1024)).toFixed(1)} MB/s
+                                </span>
+                              ) : null}
+                              <div className="w-full h-1 bg-white/30 rounded-full overflow-hidden mt-1.5">
+                                <div
+                                  className="h-full bg-amber-400 rounded-full transition-all"
+                                  style={{ width: `${item.progress}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Error overlay */}
+                          {item.error && !item.uploading && (
+                            <div className="absolute inset-0 bg-rose-950/80 flex flex-col items-center justify-center p-2 text-center">
+                              <AlertCircle size={16} className="text-rose-300 mb-1" />
+                              <span className="text-[9px] font-bold text-white line-clamp-2">{item.error}</span>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+
+                      {canAddMoreImages && (
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="aspect-square rounded-xl border-2 border-dashed border-amber-300 bg-amber-50/40 hover:bg-amber-50 flex flex-col items-center justify-center text-amber-700 active:scale-95 transition-all p-2"
+                        >
+                          <Plus size={20} className="mb-1" />
+                          <span className="text-[11px] font-extrabold text-center leading-tight">Add Photo</span>
+                          <span className="text-[9px] font-semibold text-amber-600/80 mt-0.5">
+                            {MAX_BROADCAST_IMAGES - mediaItems.length} left
+                          </span>
+                        </button>
+                      )}
                     </div>
-                  )}
-                </div>
+
+                    <div className="flex items-center justify-between text-[10px] text-slate-400 pt-0.5">
+                      <span className="flex items-center space-x-1">
+                        <Zap size={11} className="text-amber-500" />
+                        <span>Fast upload up to 100 MB each</span>
+                      </span>
+                      {mediaItems.length > 1 && <span>Sent together as 1 album</span>}
+                    </div>
+                  </div>
+                )
               ) : (
                 <button
                   type="button"
@@ -527,14 +806,17 @@ export default function AdminBroadcast() {
                     <ImageIcon size={20} />
                     <Video size={20} />
                   </div>
-                  <span className="text-xs font-bold text-slate-700">Tap to upload Photo or Video</span>
-                  <span className="text-[10px] text-slate-400 mt-0.5">JPG, PNG, GIF, MP4</span>
+                  <span className="text-xs font-bold text-slate-700">Tap to upload up to 5 Photos or 1 Video</span>
+                  <span className="text-[10px] text-slate-400 mt-0.5">
+                    Select multiple images (max 5) • Fast upload up to 100 MB each
+                  </span>
                 </button>
               )}
 
               <input
                 ref={fileInputRef}
                 type="file"
+                multiple
                 accept="image/*,video/*"
                 className="hidden"
                 onChange={handleFileSelect}
@@ -674,7 +956,7 @@ export default function AdminBroadcast() {
             <button
               type="button"
               onClick={() => handleSave(false)}
-              disabled={saving || uploading}
+              disabled={saving || isAnyUploading}
               className="flex-1 py-3 px-3 rounded-xl bg-slate-900 text-white font-bold text-xs flex items-center justify-center space-x-1.5 disabled:opacity-60 active:scale-[0.98] transition-all shadow-sm"
             >
               {saving && <Loader2 size={13} className="animate-spin" />}
@@ -683,7 +965,7 @@ export default function AdminBroadcast() {
             <button
               type="button"
               onClick={() => handleSave(true)}
-              disabled={saving || uploading}
+              disabled={saving || isAnyUploading}
               className="flex-1 py-3 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs flex items-center justify-center space-x-1.5 disabled:opacity-60 active:scale-[0.98] transition-all shadow-sm"
             >
               <Send size={13} />
@@ -798,12 +1080,25 @@ export default function AdminBroadcast() {
                   key={post.id}
                   className="bg-white rounded-2xl border border-slate-100 shadow-sm overflow-hidden flex flex-col"
                 >
-                  {/* Media Banner preview if any */}
-                  {post.media_url && post.media_type === 'image' && (
+                  {/* Media Banner preview (Multi-image album, single image, or video) */}
+                  {post.media_items && post.media_items.length > 1 ? (
+                    <div className="relative bg-slate-100 p-1">
+                      <div className={`grid gap-1 ${post.media_items.length === 2 ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                        {post.media_items.slice(0, 5).map((m, idx) => (
+                          <div key={idx} className="h-24 rounded-lg overflow-hidden bg-slate-200">
+                            <img src={m.url} alt={`broadcast-${idx + 1}`} className="w-full h-full object-cover" />
+                          </div>
+                        ))}
+                      </div>
+                      <span className="absolute bottom-2.5 left-2.5 text-[10px] font-bold px-2 py-0.5 rounded-md bg-black/70 text-white shadow">
+                        📷 {post.media_items.length} Images
+                      </span>
+                    </div>
+                  ) : post.media_url && post.media_type === 'image' ? (
                     <div className="w-full h-36 bg-slate-100 overflow-hidden">
                       <img src={post.media_url} alt="broadcast" className="w-full h-full object-cover" />
                     </div>
-                  )}
+                  ) : null}
                   {post.media_url && post.media_type === 'video' && (
                     <div className="relative w-full h-36 bg-slate-900 flex items-center justify-center overflow-hidden">
                       <video src={post.media_url} className="h-full w-full object-cover" muted playsInline />

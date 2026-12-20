@@ -15,13 +15,135 @@
 import { Router, Response, NextFunction } from 'express';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
-import { getPresignedUploadUrl, deleteFromR2 } from '../services/r2';
+import {
+  getPresignedUploadUrl,
+  deleteFromR2,
+  PUBLIC_URL,
+  MAX_IMAGE_UPLOAD_BYTES,
+  MAX_VIDEO_UPLOAD_BYTES,
+  resolveAllowedMediaType,
+} from '../services/r2';
 import crypto from 'crypto';
 
 const router = Router();
 
-// Default Telegram Channel
 export const DEFAULT_CHANNEL = '@hdasebingo';
+export const MAX_BROADCAST_IMAGES = 5;
+
+export interface BroadcastMediaItem {
+  url: string;
+  key?: string | null;
+  type: 'image' | 'video';
+}
+
+export function extractBroadcastMediaItems(row: any): BroadcastMediaItem[] {
+  if (!row) return [];
+  if (Array.isArray(row.media_items) && row.media_items.length > 0) {
+    return row.media_items
+      .filter((m: any) => m && typeof m.url === 'string' && m.url.trim())
+      .map((m: any) => ({
+        url: String(m.url).trim(),
+        key: m.key ? String(m.key) : null,
+        type: m.type === 'video' ? ('video' as const) : ('image' as const),
+      }));
+  }
+
+  if (typeof row.media_url === 'string' && row.media_url.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(row.media_url);
+      if (parsed?.__multi && Array.isArray(parsed.items)) {
+        return parsed.items
+          .filter((m: any) => m && typeof m.url === 'string' && m.url.trim())
+          .map((m: any) => ({
+            url: String(m.url).trim(),
+            key: m.key ? String(m.key) : null,
+            type: m.type === 'video' ? ('video' as const) : ('image' as const),
+          }));
+      }
+    } catch {
+      // fall through to single media_url
+    }
+  }
+
+  if (typeof row.media_url === 'string' && row.media_url.trim()) {
+    return [
+      {
+        url: row.media_url.trim(),
+        key: row.media_key ? String(row.media_key) : null,
+        type: row.media_type === 'video' ? 'video' : 'image',
+      },
+    ];
+  }
+
+  return [];
+}
+
+export function hydrateBroadcastPost(row: any) {
+  if (!row) return row;
+  const items = extractBroadcastMediaItems(row);
+  return {
+    ...row,
+    media_items: items,
+    media_url: items[0]?.url || null,
+    media_key: items[0]?.key || null,
+    media_type: items[0]?.type || null,
+  };
+}
+
+export function normalizeMediaInput(input: any):
+  | {
+      items: BroadcastMediaItem[];
+      media_url: string | null;
+      media_key: string | null;
+      media_type: 'image' | 'video' | null;
+    }
+  | { error: string } {
+  let items: BroadcastMediaItem[] = [];
+
+  if (Array.isArray(input?.media_items) && input.media_items.length > 0) {
+    items = input.media_items
+      .filter((m: any) => m && typeof m.url === 'string' && m.url.trim())
+      .map((m: any) => ({
+        url: String(m.url).trim(),
+        key: m.key ? String(m.key) : null,
+        type: m.type === 'video' ? ('video' as const) : ('image' as const),
+      }));
+  } else if (typeof input?.media_url === 'string' && input.media_url.trim()) {
+    items = [
+      {
+        url: input.media_url.trim(),
+        key: input.media_key ? String(input.media_key) : null,
+        type: input.media_type === 'video' ? 'video' : 'image',
+      },
+    ];
+  }
+
+  const hasVideo = items.some((m) => m.type === 'video');
+  if (hasVideo && items.length > 1) {
+    return { error: 'Only 1 video or up to 5 images can be attached to a broadcast post.' };
+  }
+  if (!hasVideo && items.length > MAX_BROADCAST_IMAGES) {
+    return { error: `Maximum ${MAX_BROADCAST_IMAGES} images can be attached to one broadcast post.` };
+  }
+
+  return {
+    items,
+    media_url: items[0]?.url || null,
+    media_key: items[0]?.key || null,
+    media_type: items[0]?.type || null,
+  };
+}
+
+function collectMediaKeys(items: BroadcastMediaItem[], legacyKey?: string | null): string[] {
+  const keys = new Set<string>();
+  for (const item of items) {
+    if (item.key) keys.add(item.key);
+  }
+  if (legacyKey && !legacyKey.startsWith('[')) {
+    keys.add(legacyKey);
+  }
+  return Array.from(keys);
+}
 
 // ── Middleware: admin only ────────────────────────────────────────────────────
 const requireAdmin = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
@@ -136,12 +258,21 @@ async function sendTelegramRequest(
       }
 
       // If Markdown parse failed (bad entity / formatting), retry without Markdown
+      const hasAlbumMarkdown =
+        Array.isArray(payload.media) && payload.media.some((m: any) => Boolean(m?.parse_mode));
       if (
-        payload.parse_mode &&
+        (payload.parse_mode || hasAlbumMarkdown) &&
         (desc.includes('parse') || desc.includes('entity') || desc.includes('can\'t parse'))
       ) {
         const plainPayload = { ...payload };
         delete plainPayload.parse_mode;
+        if (Array.isArray(plainPayload.media)) {
+          plainPayload.media = plainPayload.media.map((m: any) => {
+            const copy = { ...m };
+            delete copy.parse_mode;
+            return copy;
+          });
+        }
         const retryR = await fetch(`${base}/${endpoint}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -161,36 +292,73 @@ async function sendTelegramRequest(
   }
 }
 
-// ── Helper: send media / message to a user or channel ─────────────────────────
-async function sendTelegramMessage(
+// ── Helper: send media / album / message to a user or channel ────────────────
+export async function sendTelegramMessage(
   botToken: string,
   chatId: string,
   body: string,
   mediaUrl?: string | null,
   mediaType?: string | null,
-  replyMarkup?: any
+  replyMarkup?: any,
+  mediaItems?: BroadcastMediaItem[]
 ): Promise<{ ok: boolean; error?: string }> {
   const base = `https://api.telegram.org/bot${botToken}`;
 
+  const resolvedItems: BroadcastMediaItem[] =
+    mediaItems && mediaItems.length > 0
+      ? mediaItems
+      : mediaUrl
+      ? [{ url: mediaUrl, type: mediaType === 'video' ? 'video' : 'image' }]
+      : [];
+
+  const hasMedia = resolvedItems.length > 0;
+  const isAlbum = resolvedItems.length > 1 && resolvedItems.every((m) => m.type === 'image');
+
   // Telegram photo/video caption limit is 1024 chars
-  const isCaptionTooLong = mediaUrl && body.length > 1020;
+  const isCaptionTooLong = hasMedia && body.length > 1020;
   const caption = isCaptionTooLong ? body.slice(0, 1017) + '...' : body;
 
   let result: { ok: boolean; error?: string };
 
-  if (mediaUrl && mediaType === 'video') {
+  if (isAlbum) {
+    const albumMedia = resolvedItems.slice(0, MAX_BROADCAST_IMAGES).map((item, idx) => ({
+      type: 'photo',
+      media: item.url,
+      ...(idx === 0 && caption ? { caption, parse_mode: 'Markdown' } : {}),
+    }));
+
+    result = await sendTelegramRequest(base, 'sendMediaGroup', {
+      chat_id: chatId,
+      media: albumMedia,
+    });
+
+    // Telegram sendMediaGroup does not support inline_keyboard directly;
+    // send a follow-up Play button (or full text if caption exceeded 1020 chars).
+    if (result.ok && (isCaptionTooLong || replyMarkup)) {
+      await sendTelegramRequest(base, 'sendMessage', {
+        chat_id: chatId,
+        text: isCaptionTooLong ? body : '🎮 *አሁኑኑ ይጫወቱ • Tap below to play!*',
+        parse_mode: 'Markdown',
+        reply_markup: replyMarkup || undefined,
+      });
+    }
+    return result;
+  }
+
+  const primary = resolvedItems[0];
+  if (primary && primary.type === 'video') {
     result = await sendTelegramRequest(base, 'sendVideo', {
       chat_id: chatId,
-      video: mediaUrl,
+      video: primary.url,
       caption: caption || undefined,
       parse_mode: 'Markdown',
       supports_streaming: true,
       reply_markup: replyMarkup || undefined,
     });
-  } else if (mediaUrl && mediaType === 'image') {
+  } else if (primary && primary.type === 'image') {
     result = await sendTelegramRequest(base, 'sendPhoto', {
       chat_id: chatId,
-      photo: mediaUrl,
+      photo: primary.url,
       caption: caption || undefined,
       parse_mode: 'Markdown',
       reply_markup: replyMarkup || undefined,
@@ -248,8 +416,10 @@ async function executeBroadcast(postId: string): Promise<void> {
   let failedCount = 0;
   let lastError = '';
 
-  const mediaUrl = post.media_url || null;
-  const mediaType = post.media_type || null;
+  const hydrated = hydrateBroadcastPost(post);
+  const mediaItems: BroadcastMediaItem[] = hydrated.media_items || [];
+  const mediaUrl = hydrated.media_url || null;
+  const mediaType = hydrated.media_type || null;
 
   const botUsername = process.env.BOT_USERNAME || 'Hdasebingo_bot';
   const miniAppUrl = process.env.MINI_APP_URL || 'https://hdasebingo-44kc.vercel.app';
@@ -292,7 +462,15 @@ async function executeBroadcast(postId: string): Promise<void> {
   if (sendToChannel) {
     const channelId = await resolveChannelId(post.channel_id);
     console.log(`[Broadcast] Sending to Telegram channel: ${channelId} (post.id: ${postId})`);
-    const res = await sendTelegramMessage(botToken, channelId, messageText, mediaUrl, mediaType, channelKeyboard);
+    const res = await sendTelegramMessage(
+      botToken,
+      channelId,
+      messageText,
+      mediaUrl,
+      mediaType,
+      channelKeyboard,
+      mediaItems
+    );
     if (res.ok) {
       sentCount++;
       console.log(`[Broadcast] ✅ Successfully posted to channel ${channelId}`);
@@ -342,7 +520,15 @@ async function executeBroadcast(postId: string): Promise<void> {
 
       for (const u of eligible) {
         await new Promise(r => setTimeout(r, 35)); // ~28 msg/sec Telegram rate limit
-        const res = await sendTelegramMessage(botToken, u.telegram_id, messageText, mediaUrl, mediaType, botUserKeyboard);
+        const res = await sendTelegramMessage(
+          botToken,
+          u.telegram_id,
+          messageText,
+          mediaUrl,
+          mediaType,
+          botUserKeyboard,
+          mediaItems
+        );
         if (res.ok) {
           sentCount++;
         } else {
@@ -413,32 +599,48 @@ router.get('/', validateTelegramAuth, requireAdmin, async (_req, res) => {
     .limit(100);
 
   if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json({ posts: data || [] });
+  res.json({ posts: (data || []).map(hydrateBroadcastPost) });
 });
 
 // ── POST /api/broadcast/presign ───────────────────────────────────────────────
 router.post('/presign', validateTelegramAuth, requireAdmin, async (req: AuthRequest, res) => {
-  const { filename, contentType } = req.body;
-  if (!filename || !contentType) {
+  const { filename, contentType, fileSize } = req.body;
+  if (!filename && !contentType) {
     res.status(400).json({ error: 'filename and contentType required' }); return;
   }
-  const allowedImages = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
-  const allowedVideos = ['video/mp4', 'video/quicktime', 'video/x-msvideo', 'video/webm'];
-  const allowed = [...allowedImages, ...allowedVideos];
 
-  if (!allowed.includes(contentType)) {
+  const media = resolveAllowedMediaType(filename, contentType);
+  if (!media) {
     res.status(400).json({ error: 'Only image/video files allowed' }); return;
   }
 
-  const isVideo = allowedVideos.includes(contentType);
-  const ext = filename.split('.').pop() || (isVideo ? 'mp4' : 'jpg');
+  if (fileSize !== undefined && fileSize !== null) {
+    const numericSize = Number(fileSize);
+    const maxBytes = media.kind === 'video' ? MAX_VIDEO_UPLOAD_BYTES : MAX_IMAGE_UPLOAD_BYTES;
+    if (Number.isFinite(numericSize) && numericSize > maxBytes) {
+      res.status(400).json({
+        error: `File is too large. Maximum allowed size is ${Math.round(maxBytes / (1024 * 1024))} MB.`,
+      });
+      return;
+    }
+  }
+
+  const isVideo = media.kind === 'video';
   const folder = isVideo ? 'post-videos' : 'post-images';
-  const key = `${folder}/${crypto.randomBytes(10).toString('hex')}.${ext}`;
+  const key = `${folder}/${crypto.randomBytes(10).toString('hex')}.${media.ext}`;
 
   try {
-    const uploadUrl = await getPresignedUploadUrl(key, contentType, 600); // 10-minute window
-    const publicUrl = `${process.env.R2_PUBLIC_URL}/${key}`;
-    res.json({ uploadUrl, publicUrl, key, mediaType: isVideo ? 'video' : 'image' });
+    const uploadUrl = await getPresignedUploadUrl(key, media.contentType, 1800);
+    const publicUrl = `${PUBLIC_URL}/${key}`;
+    res.json({
+      uploadUrl,
+      publicUrl,
+      key,
+      mediaType: media.kind,
+      resolvedContentType: media.contentType,
+      maxImageBytes: MAX_IMAGE_UPLOAD_BYTES,
+      maxVideoBytes: MAX_VIDEO_UPLOAD_BYTES,
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -447,51 +649,96 @@ router.post('/presign', validateTelegramAuth, requireAdmin, async (req: AuthRequ
 // ── POST /api/broadcast ───────────────────────────────────────────────────────
 router.post('/', validateTelegramAuth, requireAdmin, async (req: AuthRequest, res) => {
   const telegramId = req.telegramUser!.id.toString();
-  const { title, body, media_url, media_key, media_type, send_to, channel_id, scheduled_at } = req.body;
+  const { title, body, send_to, channel_id, scheduled_at } = req.body;
 
   if (!body || !body.trim()) {
     res.status(400).json({ error: 'Post body is required' }); return;
   }
+  const normalizedMedia = normalizeMediaInput(req.body);
+  if ('error' in normalizedMedia) {
+    res.status(400).json({ error: normalizedMedia.error }); return;
+  }
+
   const sendTo = ['bot', 'channel', 'both'].includes(send_to) ? send_to : 'bot';
   const status = scheduled_at ? 'scheduled' : 'draft';
   const resolvedChannel = (sendTo === 'channel' || sendTo === 'both')
     ? normalizeTelegramChannel(channel_id)
     : null;
 
-  const { data, error } = await supabase
+  const baseRow = {
+    title: title || '',
+    body: body.trim(),
+    media_url: normalizedMedia.media_url,
+    media_key: normalizedMedia.media_key,
+    media_type: normalizedMedia.media_type,
+    send_to: sendTo,
+    channel_id: resolvedChannel,
+    status,
+    scheduled_at: scheduled_at || null,
+    created_by: telegramId,
+  };
+
+  let { data, error } = await supabase
     .from('broadcast_posts')
-    .insert({
-      title: title || '',
-      body: body.trim(),
-      media_url: media_url || null,
-      media_key: media_key || null,
-      media_type: media_type || null,
-      send_to: sendTo,
-      channel_id: resolvedChannel,
-      status,
-      scheduled_at: scheduled_at || null,
-      created_by: telegramId,
-    })
+    .insert({ ...baseRow, media_items: normalizedMedia.items })
     .select()
     .single();
 
+  if (error && error.message?.includes('media_items')) {
+    const fallbackUrl =
+      normalizedMedia.items.length > 1
+        ? JSON.stringify({ __multi: true, items: normalizedMedia.items })
+        : normalizedMedia.media_url;
+    const fb = await supabase
+      .from('broadcast_posts')
+      .insert({ ...baseRow, media_url: fallbackUrl })
+      .select()
+      .single();
+    data = fb.data;
+    error = fb.error;
+  }
+
   if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json({ post: data });
+  res.json({ post: hydrateBroadcastPost(data) });
 });
 
 // ── PUT /api/broadcast/:id ────────────────────────────────────────────────────
 router.put('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
   const { id } = req.params;
-  const { title, body, media_url, media_key, media_type, send_to, channel_id, scheduled_at } = req.body;
+  const { title, body, send_to, channel_id, scheduled_at } = req.body;
 
-  const { data: existing } = await supabase.from('broadcast_posts').select('status, media_key').eq('id', id).single();
+  let { data: existing, error: exErr } = await supabase
+    .from('broadcast_posts')
+    .select('status, media_url, media_key, media_type, media_items')
+    .eq('id', id)
+    .single();
+
+  if (exErr && exErr.message?.includes('media_items')) {
+    const fb = await supabase
+      .from('broadcast_posts')
+      .select('status, media_url, media_key, media_type')
+      .eq('id', id)
+      .single();
+    existing = fb.data as any;
+  }
+
   if (!existing) { res.status(404).json({ error: 'Post not found' }); return; }
   if (existing.status === 'sent' || existing.status === 'sending') {
     res.status(400).json({ error: 'Cannot edit a post that is already sent or sending' }); return;
   }
 
-  if (media_key && existing.media_key && media_key !== existing.media_key) {
-    deleteFromR2(existing.media_key).catch(() => {});
+  const normalizedMedia = normalizeMediaInput(req.body);
+  if ('error' in normalizedMedia) {
+    res.status(400).json({ error: normalizedMedia.error }); return;
+  }
+
+  const prevItems = extractBroadcastMediaItems(existing);
+  const oldKeys = collectMediaKeys(prevItems, existing.media_key);
+  const nextKeys = new Set(collectMediaKeys(normalizedMedia.items));
+  for (const oldKey of oldKeys) {
+    if (!nextKeys.has(oldKey)) {
+      deleteFromR2(oldKey).catch(() => {});
+    }
   }
 
   const sendTo = ['bot', 'channel', 'both'].includes(send_to) ? send_to : 'bot';
@@ -500,36 +747,68 @@ router.put('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
     ? normalizeTelegramChannel(channel_id)
     : null;
 
-  const { data, error } = await supabase
+  const baseUpdate = {
+    title: title || '',
+    body: body?.trim(),
+    media_url: normalizedMedia.media_url,
+    media_key: normalizedMedia.media_key,
+    media_type: normalizedMedia.media_type,
+    send_to: sendTo,
+    channel_id: resolvedChannel,
+    status,
+    scheduled_at: scheduled_at || null,
+    updated_at: new Date().toISOString(),
+  };
+
+  let { data, error } = await supabase
     .from('broadcast_posts')
-    .update({
-      title: title || '',
-      body: body?.trim(),
-      media_url: media_url || null,
-      media_key: media_key || null,
-      media_type: media_type || null,
-      send_to: sendTo,
-      channel_id: resolvedChannel,
-      status,
-      scheduled_at: scheduled_at || null,
-      updated_at: new Date().toISOString(),
-    })
+    .update({ ...baseUpdate, media_items: normalizedMedia.items })
     .eq('id', id)
     .select()
     .single();
 
+  if (error && error.message?.includes('media_items')) {
+    const fallbackUrl =
+      normalizedMedia.items.length > 1
+        ? JSON.stringify({ __multi: true, items: normalizedMedia.items })
+        : normalizedMedia.media_url;
+    const fb = await supabase
+      .from('broadcast_posts')
+      .update({ ...baseUpdate, media_url: fallbackUrl })
+      .eq('id', id)
+      .select()
+      .single();
+    data = fb.data;
+    error = fb.error;
+  }
+
   if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json({ post: data });
+  res.json({ post: hydrateBroadcastPost(data) });
 });
 
 // ── DELETE /api/broadcast/:id ─────────────────────────────────────────────────
 router.delete('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
   const { id } = req.params;
-  const { data: existing } = await supabase.from('broadcast_posts').select('media_key').eq('id', id).single();
+  let { data: existing, error: exErr } = await supabase
+    .from('broadcast_posts')
+    .select('media_url, media_key, media_type, media_items')
+    .eq('id', id)
+    .single();
+
+  if (exErr && exErr.message?.includes('media_items')) {
+    const fb = await supabase
+      .from('broadcast_posts')
+      .select('media_url, media_key, media_type')
+      .eq('id', id)
+      .single();
+    existing = fb.data as any;
+  }
+
   if (!existing) { res.status(404).json({ error: 'Not found' }); return; }
 
-  if (existing.media_key) {
-    deleteFromR2(existing.media_key).catch(() => {});
+  const keys = collectMediaKeys(extractBroadcastMediaItems(existing), existing.media_key);
+  for (const k of keys) {
+    deleteFromR2(k).catch(() => {});
   }
 
   const { error } = await supabase.from('broadcast_posts').delete().eq('id', id);

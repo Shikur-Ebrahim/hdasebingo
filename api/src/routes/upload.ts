@@ -20,14 +20,23 @@ const router = Router();
 
 const isAllowedUploadKey = (key: unknown): key is string =>
   typeof key === 'string' &&
-  (key.startsWith('videos/') || key.startsWith('users/')) &&
+  (key.startsWith('videos/') ||
+    key.startsWith('users/') ||
+    key.startsWith('post-images/') ||
+    key.startsWith('post-videos/')) &&
   !key.includes('..');
 
 const buildUploadKey = (
   telegramId: string,
-  media: { kind: 'image' | 'video'; ext: string }
+  media: { kind: 'image' | 'video'; ext: string },
+  scope?: unknown
 ): string => {
-  const uniqueId = crypto.randomBytes(8).toString('hex');
+  const uniqueId = crypto.randomBytes(10).toString('hex');
+  if (scope === 'broadcast') {
+    return media.kind === 'video'
+      ? `post-videos/${uniqueId}.${media.ext}`
+      : `post-images/${uniqueId}.${media.ext}`;
+  }
   return media.kind === 'video'
     ? `videos/${uniqueId}.${media.ext}`
     : `users/${telegramId}/${uniqueId}.${media.ext}`;
@@ -103,7 +112,7 @@ router.post('/direct', validateTelegramAuth, handleDirectUpload);
  * Body: { filename: "photo.jpg", contentType: "image/jpeg", fileSize?: 123456 }
  */
 router.post('/presign', validateTelegramAuth, async (req: AuthRequest, res) => {
-  const { filename, contentType, fileSize } = req.body;
+  const { filename, contentType, fileSize, scope } = req.body;
 
   if (!filename && !contentType) {
     res.status(400).json({ error: 'filename or contentType is required' });
@@ -117,7 +126,7 @@ router.post('/presign', validateTelegramAuth, async (req: AuthRequest, res) => {
   }
 
   const telegramId = req.telegramUser!.id.toString();
-  const key = buildUploadKey(telegramId, check.media);
+  const key = buildUploadKey(telegramId, check.media, scope);
 
   try {
     const expiresIn = check.media.kind === 'video' ? 1800 : 600;
@@ -128,7 +137,9 @@ router.post('/presign', validateTelegramAuth, async (req: AuthRequest, res) => {
       uploadUrl,
       publicUrl,
       key,
+      mediaType: check.media.kind,
       resolvedContentType: check.media.contentType,
+      maxImageBytes: MAX_IMAGE_UPLOAD_BYTES,
       maxVideoBytes: MAX_VIDEO_UPLOAD_BYTES,
     });
   } catch (err: any) {
@@ -137,12 +148,41 @@ router.post('/presign', validateTelegramAuth, async (req: AuthRequest, res) => {
 });
 
 /**
+ * PUT /api/upload/put-proxy
+ * Binary proxy upload fallback for single-PUT files (< 8 MB) if direct R2 CORS fails.
+ */
+router.put(
+  '/put-proxy',
+  validateTelegramAuth,
+  express.raw({ type: 'application/octet-stream', limit: '10mb' }),
+  async (req: AuthRequest, res) => {
+    const key = req.query.key as string;
+    const contentType = (req.query.contentType as string) || 'application/octet-stream';
+    if (!isAllowedUploadKey(key)) {
+      res.status(400).json({ error: 'Valid upload key is required' });
+      return;
+    }
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      res.status(400).json({ error: 'Binary upload body is required' });
+      return;
+    }
+    try {
+      const publicUrl = await uploadToR2(key, req.body, contentType);
+      res.json({ success: true, publicUrl, key });
+    } catch (err: any) {
+      console.error('[Upload PutProxy] Error:', err);
+      res.status(500).json({ error: err.message || 'Proxy upload failed' });
+    }
+  }
+);
+
+/**
  * POST /api/upload/multipart/init
- * Starts a parallel R2 multipart upload (6 MB chunks) for large videos up to 100 MB
+ * Starts a parallel R2 multipart upload (6 MB chunks) for large media up to 100 MB
  * and returns pre-signed UploadPart URLs for all parts in one round-trip.
  */
 router.post('/multipart/init', validateTelegramAuth, async (req: AuthRequest, res) => {
-  const { filename, contentType, fileSize } = req.body;
+  const { filename, contentType, fileSize, scope } = req.body;
   const numericSize = Number(fileSize);
 
   if (!numericSize || !Number.isFinite(numericSize) || numericSize <= 0) {
@@ -159,7 +199,7 @@ router.post('/multipart/init', validateTelegramAuth, async (req: AuthRequest, re
   const chunkSize = MULTIPART_CHUNK_SIZE;
   const partCount = Math.max(1, Math.ceil(numericSize / chunkSize));
   const telegramId = req.telegramUser!.id.toString();
-  const key = buildUploadKey(telegramId, check.media);
+  const key = buildUploadKey(telegramId, check.media, scope);
 
   try {
     const uploadId = await createMultipartUpload(key, check.media.contentType);
@@ -173,6 +213,7 @@ router.post('/multipart/init', validateTelegramAuth, async (req: AuthRequest, re
       chunkSize,
       partCount,
       parts,
+      mediaType: check.media.kind,
       resolvedContentType: check.media.contentType,
     });
   } catch (err: any) {
