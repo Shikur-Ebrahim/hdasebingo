@@ -6,7 +6,7 @@ import {
   Search, Fingerprint, X, Minus, ChevronDown, ChevronUp, ChevronRight, 
   Send, Copy, Check, UploadCloud, ArrowLeft, Building2, Eye, Clock, CheckCircle2, XCircle,
   Landmark, Smartphone, BarChart3, Activity, ArrowUpRight, ArrowDownRight, Wallet, Table, Layers,
-  Scan, PlusCircle, UserCheck, FileText, Sparkles, User, Loader2
+  Scan, PlusCircle, UserCheck, FileText, Sparkles, User, Loader2, Lock, KeyRound, LogOut
 } from 'lucide-react';
 import WebApp from '@twa-dev/sdk';
 import { getAuthHeaders } from '../lib/api';
@@ -104,7 +104,9 @@ function toDateStr(d: Date) {
 }
 
 export default function Worker() {
-  const { user } = useGameStore();
+  const { user, lockStaffScreen, setStaffSecurityModalOpen, logoutPwa } = useGameStore();
+  const isInsideTelegram =
+    typeof WebApp !== 'undefined' && Boolean(WebApp.initData && WebApp.initData.trim() !== '');
   const [activePreset, setActivePreset] = useState('Today');
   const [stats, setStats] = useState<WorkerProfitStats>({ totalDeposits: 0, totalWithdrawals: 0, totalFees: 0, netProfit: 0 });
   const [chartData, setChartData] = useState<ChartDay[]>([]);
@@ -210,7 +212,6 @@ export default function Worker() {
   const fetchReport = useCallback(async (opts: { preset?: string; dateFrom?: string; dateTo?: string; fromIso?: string; toIso?: string } = {}) => {
     setLoading(true);
     try {
-      const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
       const params = new URLSearchParams();
       if (opts.preset) params.append('preset', opts.preset);
       if (opts.dateFrom) params.append('dateFrom', opts.dateFrom);
@@ -219,7 +220,7 @@ export default function Worker() {
       if (opts.toIso) params.append('to', opts.toIso);
 
       const res = await fetch(`${API_URL}/admin/profit-report?${params}`, {
-        headers: { 'x-telegram-init-data': initData }
+        headers: getAuthHeaders(false),
       });
       if (res.ok) {
         const data = await res.json();
@@ -302,9 +303,8 @@ export default function Worker() {
 
   const fetchPendingCounts = useCallback(async () => {
     try {
-      const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
       const res = await fetch(`${API_URL}/admin/pending-counts`, {
-        headers: { 'x-telegram-init-data': initData }
+        headers: getAuthHeaders(false),
       });
       if (res.ok) {
         const data = await res.json();
@@ -321,10 +321,9 @@ export default function Worker() {
     setShowTransferForm(false);
     setBalanceLoading(true);
     try {
-      const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
       const [balRes, accRes] = await Promise.all([
-        fetch(`${API_URL}/admin/audit/worker-balance`, { headers: { 'x-telegram-init-data': initData } }),
-        fetch(`${API_URL}/admin/manager-accounts`, { headers: { 'x-telegram-init-data': initData } }),
+        fetch(`${API_URL}/admin/audit/worker-balance`, { headers: getAuthHeaders(false) }),
+        fetch(`${API_URL}/admin/manager-accounts`, { headers: getAuthHeaders(false) }),
       ]);
       if (balRes.ok) setBalanceData(await balRes.json());
       if (accRes.ok) {
@@ -381,12 +380,11 @@ export default function Worker() {
 
     setUploadingTransfer(true);
     try {
-      const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
       const screenshotUrl = await uploadScreenshot(screenshotFile);
 
       const res = await fetch(`${API_URL}/admin/worker-transfers`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-telegram-init-data': initData },
+        headers: getAuthHeaders(true),
         body: JSON.stringify({
           manager_account_id: selectedAccountId,
           amount: amt,
@@ -671,9 +669,9 @@ export default function Worker() {
           ? 'bg-gradient-to-br from-rose-600 via-red-600 to-rose-700'
           : 'bg-orange-600'
       }`}>
-        <div className="flex justify-between items-start mb-4">
-          <div>
-            <div className="flex items-center gap-2">
+        <div className="flex justify-between items-start gap-2 mb-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-2xl font-black">Worker Profile</h1>
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wide bg-black/25 border border-white/20 text-white">
                 {workerMode === 'deposit_only'
@@ -683,9 +681,39 @@ export default function Worker() {
                   : 'Deposits & Withdrawals'}
               </span>
             </div>
-            <p className="text-white/85 text-sm font-medium mt-1">
-              Welcome back, {user.first_name}
+            <p className="text-white/85 text-sm font-medium mt-1 truncate">
+              Welcome back, {user.first_name} • ID: <span className="font-mono font-bold">{user.telegram_id}</span>
             </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={lockStaffScreen}
+              title="Lock screen (Pattern / PIN / Phone Lock)"
+              className="h-9 px-2.5 rounded-xl bg-black/30 hover:bg-black/45 border border-white/25 text-white font-black text-xs flex items-center gap-1 active:scale-95 transition-all"
+            >
+              <Lock size={14} className="text-amber-300" />
+              <span>Lock</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setStaffSecurityModalOpen(true)}
+              title="Set PWA Password & Pattern / PIN Lock"
+              className="h-9 px-2.5 rounded-xl bg-white/20 hover:bg-white/30 border border-white/25 text-white font-black text-xs flex items-center gap-1 active:scale-95 transition-all"
+            >
+              <KeyRound size={14} />
+              <span>PWA</span>
+            </button>
+            {!isInsideTelegram && (
+              <button
+                type="button"
+                onClick={logoutPwa}
+                title="Sign out of PWA"
+                className="h-9 w-9 rounded-xl bg-rose-500/80 hover:bg-rose-600 border border-white/20 text-white flex items-center justify-center active:scale-95 transition-all"
+              >
+                <LogOut size={14} />
+              </button>
+            )}
           </div>
         </div>
 

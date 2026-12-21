@@ -4,6 +4,15 @@ import { User } from '../types';
 import WebApp from '@twa-dev/sdk';
 import { createClient } from '@supabase/supabase-js';
 import { getOrCreateDeviceId } from '../lib/api';
+import {
+  StaffLockConfig,
+  fetchStaffLockConfig,
+  getCachedStaffLockConfig,
+  getPersistedStaffLocked,
+  hasPhoneBiometricEnabled,
+  setCachedStaffLockConfig,
+  setPersistedStaffLocked,
+} from '../lib/staffLock';
 
 const supabase = createClient(
   import.meta.env.VITE_SUPABASE_URL,
@@ -81,10 +90,18 @@ interface GameStore {
   activeBonusDrop: ActiveBonusDrop | null;
   isAuthModalOpen: boolean;
   adminSessionExpiresAt: number | null;
+  isStaffLocked: boolean;
+  staffLockConfig: StaffLockConfig | null;
+  isStaffSecurityModalOpen: boolean;
   onboardingDismissedThisSession: boolean;
   setOnboardingDismissedThisSession: (dismissed: boolean) => void;
   setAuthModalOpen: (isOpen: boolean) => void;
-  loginPwa: (user: User, token: string, sessionExpiresAt?: number | null) => void;
+  setStaffSecurityModalOpen: (isOpen: boolean) => void;
+  setStaffLockConfig: (cfg: StaffLockConfig | null) => void;
+  refreshStaffLockConfig: () => Promise<StaffLockConfig | null>;
+  lockStaffScreen: () => void;
+  unlockStaffScreen: () => void;
+  loginPwa: (user: User, token: string, sessionExpiresAt?: number | null, lockConfig?: StaffLockConfig | null) => void;
   logoutPwa: () => void;
   setLanguage: (lang: 'en' | 'am') => void;
   setProfileOpen: (isOpen: boolean) => void;
@@ -124,6 +141,9 @@ export const useGameStore = create<GameStore>()(
       selectedRoomId: getInitialSelectedRoomId(),
       activeBonusDrop: null,
       isAuthModalOpen: false,
+      isStaffLocked: false,
+      staffLockConfig: null,
+      isStaffSecurityModalOpen: false,
       onboardingDismissedThisSession: false,
       setOnboardingDismissedThisSession: (dismissed: boolean) =>
         set({ onboardingDismissedThisSession: dismissed }),
@@ -139,6 +159,46 @@ export const useGameStore = create<GameStore>()(
       })(),
 
       setAuthModalOpen: (isOpen: boolean) => set({ isAuthModalOpen: isOpen }),
+      setStaffSecurityModalOpen: (isOpen: boolean) => set({ isStaffSecurityModalOpen: isOpen }),
+      setStaffLockConfig: (cfg: StaffLockConfig | null) => {
+        const tid = get().user?.telegram_id;
+        setCachedStaffLockConfig(tid, cfg);
+        set({ staffLockConfig: cfg });
+      },
+      refreshStaffLockConfig: async () => {
+        const u = get().user;
+        if (!u || (u.role !== 'admin' && u.role !== 'worker')) return null;
+        const cfg = await fetchStaffLockConfig(u.telegram_id);
+        if (cfg) {
+          set({ staffLockConfig: cfg });
+        }
+        return cfg;
+      },
+      lockStaffScreen: () => {
+        const u = get().user;
+        if (!u || (u.role !== 'admin' && u.role !== 'worker')) return;
+        const cfg = get().staffLockConfig || getCachedStaffLockConfig(u.telegram_id);
+        const hasAnySecret = Boolean(
+          u.password_hash ||
+            cfg?.has_password ||
+            cfg?.has_pin ||
+            cfg?.has_pattern ||
+            hasPhoneBiometricEnabled(u.telegram_id)
+        );
+        if (!hasAnySecret) {
+          set({ isStaffSecurityModalOpen: true });
+          return;
+        }
+        setPersistedStaffLocked(u.telegram_id, true);
+        set({ isStaffLocked: true });
+      },
+      unlockStaffScreen: () => {
+        const u = get().user;
+        if (u?.telegram_id) {
+          setPersistedStaffLocked(u.telegram_id, false);
+        }
+        set({ isStaffLocked: false });
+      },
       setActiveBonusDrop: (drop: ActiveBonusDrop | null) => set({ activeBonusDrop: drop }),
       fetchActiveBonusDrop: async () => {
         try {
@@ -160,10 +220,10 @@ export const useGameStore = create<GameStore>()(
           }
         } catch {}
       },
-      loginPwa: (user: User, token: string, sessionExpiresAt?: number | null) => {
+      loginPwa: (user: User, token: string, sessionExpiresAt?: number | null, lockConfig?: StaffLockConfig | null) => {
         const computedExp =
-          user?.role === 'admin'
-            ? Number(sessionExpiresAt || Date.now() + 5 * 60 * 1000)
+          user?.role === 'admin' && sessionExpiresAt
+            ? Number(sessionExpiresAt)
             : null;
         if (typeof window !== 'undefined') {
           localStorage.setItem('hdase_pwa_token', token);
@@ -173,18 +233,24 @@ export const useGameStore = create<GameStore>()(
             localStorage.removeItem('hdase_admin_session_expires_at');
           }
         }
+        if (user?.telegram_id) {
+          setPersistedStaffLocked(user.telegram_id, false);
+          if (lockConfig) setCachedStaffLockConfig(user.telegram_id, lockConfig);
+        }
         set({
           user,
           loading: false,
           isBlocked: false,
           isAuthModalOpen: false,
-      onboardingDismissedThisSession: false,
-      setOnboardingDismissedThisSession: (dismissed: boolean) =>
-        set({ onboardingDismissedThisSession: dismissed }),
+          isStaffLocked: false,
+          staffLockConfig: lockConfig || getCachedStaffLockConfig(user?.telegram_id),
+          onboardingDismissedThisSession: false,
           adminSessionExpiresAt: computedExp,
         });
       },
       logoutPwa: () => {
+        const prevTid = get().user?.telegram_id;
+        if (prevTid) setPersistedStaffLocked(prevTid, false);
         if (typeof window !== 'undefined') {
           localStorage.removeItem('hdase_pwa_token');
           localStorage.removeItem('hdase_admin_session_expires_at');
@@ -193,9 +259,10 @@ export const useGameStore = create<GameStore>()(
           user: null,
           loading: false,
           isAuthModalOpen: false,
-      onboardingDismissedThisSession: false,
-      setOnboardingDismissedThisSession: (dismissed: boolean) =>
-        set({ onboardingDismissedThisSession: dismissed }),
+          isStaffLocked: false,
+          staffLockConfig: null,
+          isStaffSecurityModalOpen: false,
+          onboardingDismissedThisSession: false,
           adminSessionExpiresAt: null,
         });
       },
@@ -349,7 +416,21 @@ export const useGameStore = create<GameStore>()(
               const syncedUser = (data.user && resolvedSelected)
                 ? { ...data.user, room_id: resolvedSelected }
                 : data.user;
-              set({ user: syncedUser, selectedRoomId: resolvedSelected, loading: false, isBlocked: false });
+              const isStaff = syncedUser?.role === 'admin' || syncedUser?.role === 'worker';
+              const cachedCfg = isStaff ? getCachedStaffLockConfig(syncedUser.telegram_id) : null;
+              set({
+                user: syncedUser,
+                selectedRoomId: resolvedSelected,
+                loading: false,
+                isBlocked: false,
+                isStaffLocked: isStaff ? getPersistedStaffLocked(syncedUser.telegram_id) : false,
+                staffLockConfig: cachedCfg,
+              });
+              if (isStaff) {
+                fetchStaffLockConfig(syncedUser.telegram_id).then((cfg) => {
+                  if (cfg) set({ staffLockConfig: cfg });
+                }).catch(() => {});
+              }
             } else if (response.status === 403) {
               set({ loading: false, isBlocked: true, user: null });
             }
@@ -382,15 +463,20 @@ export const useGameStore = create<GameStore>()(
                 if (typeof window !== 'undefined' && syncedUser?.role === 'admin' && nextAdminExp) {
                   localStorage.setItem('hdase_admin_session_expires_at', String(nextAdminExp));
                 }
+                const isStaff = syncedUser?.role === 'admin' || syncedUser?.role === 'worker';
+                const nextLockConfig: StaffLockConfig | null = data.lock_config || (isStaff ? getCachedStaffLockConfig(syncedUser?.telegram_id) : null);
+                if (isStaff && nextLockConfig) {
+                  setCachedStaffLockConfig(syncedUser.telegram_id, nextLockConfig);
+                }
                 set({
                   user: syncedUser,
                   selectedRoomId: resolvedSelected,
                   loading: false,
                   isBlocked: false,
                   isAuthModalOpen: false,
-      onboardingDismissedThisSession: false,
-      setOnboardingDismissedThisSession: (dismissed: boolean) =>
-        set({ onboardingDismissedThisSession: dismissed }),
+                  isStaffLocked: isStaff ? getPersistedStaffLocked(syncedUser?.telegram_id) : false,
+                  staffLockConfig: nextLockConfig,
+                  onboardingDismissedThisSession: false,
                   adminSessionExpiresAt: syncedUser?.role === 'admin' ? nextAdminExp : null,
                 });
               } else if (response.status === 403) {

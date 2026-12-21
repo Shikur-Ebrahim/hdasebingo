@@ -184,7 +184,7 @@ export function PWAAuthModal() {
 
       setSuccessMsg('Logged in successfully!');
       setTimeout(() => {
-        loginPwa(data.user, data.token, data.session_expires_at);
+        loginPwa(data.user, data.token, data.session_expires_at, data.lock_config || null);
       }, 400);
     } catch (err: any) {
       setError(err.message || 'Login failed');

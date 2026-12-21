@@ -6,6 +6,10 @@ import {
   validateOrBindAdminPwaLogin,
   getAdminPwaDeviceStatus,
   revokeAdminPwaDevice,
+  readStaffLockRecord,
+  writeStaffLockRecord,
+  getPublicStaffLockConfig,
+  StaffLockMode,
 } from '../services/adminPwaSecurity';
 
 const router = Router();
@@ -46,7 +50,12 @@ router.get('/me', validateTelegramAuth, async (req: AuthRequest, res) => {
         ? req.pwaTokenPayload.exp
         : null;
 
-    res.json({ user, session_expires_at });
+    const lock_config =
+      user.role === 'admin' || user.role === 'worker'
+        ? await getPublicStaffLockConfig(user.telegram_id, Boolean(user.password_hash))
+        : null;
+
+    res.json({ user, session_expires_at, lock_config });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -285,7 +294,7 @@ router.post('/login', async (req, res) => {
       return;
     }
 
-    // Admin single-device PWA binding + 5-minute session timeout enforcement
+    // Admin single-device PWA binding (persistent 30-day session; protected by Screen Lock + Single-Device Lock)
     if (user.role === 'admin') {
       const deviceId = (req.body?.device_id || req.headers['x-device-id'] || '') as string;
       const deviceName = (req.body?.device_name || '') as string;
@@ -308,18 +317,29 @@ router.post('/login', async (req, res) => {
         exp: bindRes.record.session_expires_at,
       });
 
+      const lock_config = await getPublicStaffLockConfig(user.telegram_id, Boolean(user.password_hash));
+
       res.json({
         success: true,
         user,
         token,
         session_expires_at: bindRes.record.session_expires_at,
         pwa_ttl_ms: ADMIN_PWA_SESSION_TTL_MS,
+        lock_config,
       });
       return;
     }
 
-    const token = generatePwaToken({ telegram_id: user.telegram_id, id: user.id });
-    res.json({ success: true, user, token });
+    const token = generatePwaToken({
+      telegram_id: user.telegram_id,
+      id: user.id,
+      role: user.role,
+    });
+    const lock_config =
+      user.role === 'worker'
+        ? await getPublicStaffLockConfig(user.telegram_id, Boolean(user.password_hash))
+        : null;
+    res.json({ success: true, user, token, lock_config });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Login failed' });
   }
@@ -350,7 +370,7 @@ router.post('/set-password', validateTelegramAuth, async (req: AuthRequest, res)
     }
 
     // If caller is in PWA (not Telegram WebApp initData verified) and already has a password, verify current password
-    const isTelegramVerified = Boolean(req.headers['x-telegram-init-data']);
+    const isTelegramVerified = req.authSource === 'telegram';
     if (user.password_hash && !isTelegramVerified) {
       if (!safeCurr) {
         res.status(400).json({ error: 'Please enter your current password • የድሮውን ይለፍ ቃል ያስገቡ' });
@@ -627,6 +647,184 @@ router.delete('/admin-pwa-device', validateTelegramAuth, async (req: AuthRequest
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to remove bound Admin PWA device' });
+  }
+});
+
+// ── GET /api/auth/staff-lock — Inspect Admin / Worker Screen Lock settings ────
+router.get('/staff-lock', validateTelegramAuth, async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+    const { data: user, error } = await supabase
+      .from('users')
+      .select('role, password_hash')
+      .eq('telegram_id', telegramId)
+      .maybeSingle();
+
+    if (error || !user || (user.role !== 'admin' && user.role !== 'worker')) {
+      res.status(403).json({ error: 'Admin or Worker access only' });
+      return;
+    }
+
+    const config = await getPublicStaffLockConfig(telegramId, Boolean(user.password_hash));
+    res.json({ config });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to load screen lock configuration' });
+  }
+});
+
+// ── PUT /api/auth/staff-lock — Configure Admin / Worker Screen Lock (PIN / Pattern / Phone / Password) ──
+router.put('/staff-lock', validateTelegramAuth, async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+    const { data: user, error } = await supabase
+      .from('users')
+      .select('role, password_hash')
+      .eq('telegram_id', telegramId)
+      .maybeSingle();
+
+    if (error || !user || (user.role !== 'admin' && user.role !== 'worker')) {
+      res.status(403).json({ error: 'Admin or Worker access only' });
+      return;
+    }
+
+    const { lock_mode, pin, pattern, clear_pin, clear_pattern, auto_lock_minutes } = req.body || {};
+    const existing = await readStaffLockRecord(telegramId);
+
+    let pinHash = existing?.pin_hash || null;
+    let patternHash = existing?.pattern_hash || null;
+
+    if (clear_pin) {
+      pinHash = null;
+    }
+    if (clear_pattern) {
+      patternHash = null;
+    }
+
+    if (typeof pin === 'string' && pin.trim() !== '') {
+      const cleanPin = pin.trim();
+      if (!/^\d{4,6}$/.test(cleanPin)) {
+        res.status(400).json({ error: 'PIN must be 4 to 6 numeric digits.' });
+        return;
+      }
+      pinHash = hashPassword(cleanPin);
+    }
+
+    if (typeof pattern === 'string' && pattern.trim() !== '') {
+      const cleanPattern = pattern.trim();
+      const parts = cleanPattern.split('-').filter(Boolean);
+      const uniqueDots = new Set(parts);
+      if (parts.length < 4 || uniqueDots.size !== parts.length || parts.some((p) => !/^[0-8]$/.test(p))) {
+        res.status(400).json({ error: 'Pattern must connect at least 4 dots.' });
+        return;
+      }
+      patternHash = hashPassword(cleanPattern);
+    }
+
+    const allowedModes: StaffLockMode[] = ['password', 'pin', 'pattern', 'phone'];
+    let nextMode: StaffLockMode = existing?.lock_mode || 'password';
+    if (typeof lock_mode === 'string' && allowedModes.includes(lock_mode as StaffLockMode)) {
+      nextMode = lock_mode as StaffLockMode;
+    } else if (typeof pattern === 'string' && pattern.trim() !== '') {
+      nextMode = 'pattern';
+    } else if (typeof pin === 'string' && pin.trim() !== '') {
+      nextMode = 'pin';
+    }
+
+    if (nextMode === 'pin' && !pinHash) {
+      res.status(400).json({ error: 'Please set a 4–6 digit PIN first.' });
+      return;
+    }
+    if (nextMode === 'pattern' && !patternHash) {
+      res.status(400).json({ error: 'Please draw a Pattern first.' });
+      return;
+    }
+
+    const nextAutoLock =
+      auto_lock_minutes !== undefined && auto_lock_minutes !== null
+        ? Math.max(0, Math.min(120, Math.floor(Number(auto_lock_minutes) || 0)))
+        : existing?.auto_lock_minutes || 0;
+
+    await writeStaffLockRecord(telegramId, {
+      telegram_id: telegramId,
+      lock_mode: nextMode,
+      pin_hash: pinHash,
+      pattern_hash: patternHash,
+      auto_lock_minutes: nextAutoLock,
+      updated_at: new Date().toISOString(),
+    });
+
+    const config = await getPublicStaffLockConfig(telegramId, Boolean(user.password_hash));
+    res.json({ success: true, config });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to save screen lock settings' });
+  }
+});
+
+// ── POST /api/auth/verify-unlock — Verify Password, PIN, or Pattern to Unlock Screen ──
+router.post('/verify-unlock', validateTelegramAuth, async (req: AuthRequest, res) => {
+  try {
+    const telegramId = req.telegramUser!.id.toString();
+    const { data: user, error } = await supabase
+      .from('users')
+      .select('role, password_hash')
+      .eq('telegram_id', telegramId)
+      .maybeSingle();
+
+    if (error || !user || (user.role !== 'admin' && user.role !== 'worker')) {
+      res.status(403).json({ error: 'Admin or Worker access only' });
+      return;
+    }
+
+    const method = String(req.body?.method || 'password').trim();
+    const secret = String(req.body?.secret || '');
+    if (!secret) {
+      res.status(400).json({ error: 'Please enter your unlock code.' });
+      return;
+    }
+
+    if (method === 'password') {
+      if (!user.password_hash) {
+        res.status(400).json({ error: 'No password has been set on this account yet.' });
+        return;
+      }
+      if (!verifyPassword(secret.trim(), user.password_hash) && !verifyPassword(secret, user.password_hash)) {
+        res.status(401).json({ error: 'Incorrect password. Please try again.' });
+        return;
+      }
+      res.json({ success: true });
+      return;
+    }
+
+    const lockRec = await readStaffLockRecord(telegramId);
+    if (method === 'pin') {
+      if (!lockRec?.pin_hash) {
+        res.status(400).json({ error: 'No PIN is configured. Unlock with Password or Pattern instead.' });
+        return;
+      }
+      if (!verifyPassword(secret.trim(), lockRec.pin_hash)) {
+        res.status(401).json({ error: 'Incorrect PIN. Please try again.' });
+        return;
+      }
+      res.json({ success: true });
+      return;
+    }
+
+    if (method === 'pattern') {
+      if (!lockRec?.pattern_hash) {
+        res.status(400).json({ error: 'No Pattern is configured. Unlock with Password or PIN instead.' });
+        return;
+      }
+      if (!verifyPassword(secret.trim(), lockRec.pattern_hash)) {
+        res.status(401).json({ error: 'Wrong pattern. Please try again.' });
+        return;
+      }
+      res.json({ success: true });
+      return;
+    }
+
+    res.status(400).json({ error: 'Unsupported unlock method.' });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Verification failed' });
   }
 });
 

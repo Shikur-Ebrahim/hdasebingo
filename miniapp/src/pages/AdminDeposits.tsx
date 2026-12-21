@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
+import { getAuthHeaders } from '../lib/api';
 import { useGameStore } from '../store/gameStore';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
@@ -304,16 +305,7 @@ export default function AdminDeposits() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const searchTimerRef = useRef<any>(null);
 
-  const getHeaders = () => {
-    const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-    const pwaToken = typeof window !== 'undefined'
-      ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
-      : null;
-    const headers: Record<string, string> = {};
-    if (initData) headers['x-telegram-init-data'] = initData;
-    if (pwaToken) headers['x-pwa-token'] = pwaToken;
-    return headers;
-  };
+  const getHeaders = () => getAuthHeaders(false);
 
   const copyTxRef = (text: string, id: string) => {
     navigator.clipboard.writeText(text);

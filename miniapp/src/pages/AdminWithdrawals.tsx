@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { ArrowLeft, CheckCircle2, XCircle, Clock, User, Phone, RefreshCw, Copy, Check, Search, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
+import { getAuthHeaders } from '../lib/api';
 import { useGameStore } from '../store/gameStore';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
@@ -76,16 +77,7 @@ export default function AdminWithdrawals() {
   };
 
 
-  const getHeaders = () => {
-    const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-    const pwaToken = typeof window !== 'undefined'
-      ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
-      : null;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (initData) headers['x-telegram-init-data'] = initData;
-    if (pwaToken) headers['x-pwa-token'] = pwaToken;
-    return headers;
-  };
+  const getHeaders = () => getAuthHeaders(true);
 
   const fetchWithdrawals = useCallback(async (
     targetPage = 1,

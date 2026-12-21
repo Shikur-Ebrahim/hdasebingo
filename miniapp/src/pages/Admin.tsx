@@ -1,37 +1,17 @@
 import { useState, useEffect } from 'react';
 import { useGameStore } from '../store/gameStore';
-import { Users, UserCog, ArrowDownToLine, ArrowUpFromLine, Landmark, CreditCard, Gamepad2, Settings2, Radio, Building2, Video, Megaphone, BadgeDollarSign, Percent, ShieldCheck, QrCode, Sparkles, Coins, Bot, Flame, Gift, Share2, LogOut, Target, UserPlus } from 'lucide-react';
+import { Users, UserCog, ArrowDownToLine, ArrowUpFromLine, Landmark, CreditCard, Gamepad2, Settings2, Radio, Building2, Video, Megaphone, BadgeDollarSign, Percent, ShieldCheck, QrCode, Sparkles, Coins, Bot, Flame, Gift, Share2, LogOut, Target, UserPlus, Lock, KeyRound } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 export default function Admin() {
-  const { user, logoutPwa, adminSessionExpiresAt, setAuthModalOpen } = useGameStore();
+  const { user, logoutPwa, lockStaffScreen, setStaffSecurityModalOpen, staffLockConfig } = useGameStore();
   const isInsideTelegram =
     typeof WebApp !== 'undefined' && Boolean(WebApp.initData && WebApp.initData.trim() !== '');
-  const [pwaSecondsLeft, setPwaSecondsLeft] = useState<number>(() => {
-    if (!adminSessionExpiresAt) return 300;
-    return Math.max(0, Math.floor((adminSessionExpiresAt - Date.now()) / 1000));
-  });
-
-  useEffect(() => {
-    if (isInsideTelegram || user?.role !== 'admin' || !adminSessionExpiresAt) return;
-    const tick = () => {
-      const rem = Math.max(0, Math.floor((adminSessionExpiresAt - Date.now()) / 1000));
-      setPwaSecondsLeft(rem);
-      if (rem <= 0) {
-        logoutPwa();
-        setAuthModalOpen(true);
-      }
-    };
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
-  }, [isInsideTelegram, user?.role, adminSessionExpiresAt, logoutPwa, setAuthModalOpen]);
-
-  const fmtSessionLeft = `${String(Math.floor(pwaSecondsLeft / 60)).padStart(2, '0')}:${String(pwaSecondsLeft % 60).padStart(2, '0')}`;
   const [stats, setStats] = useState({ 
     pendingDeposits: 0, 
     pendingWithdrawals: 0, 
@@ -45,30 +25,20 @@ export default function Admin() {
   useEffect(() => {
     const fetchStats = async () => {
       try {
-        const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-        const pwaToken = typeof window !== 'undefined' ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token')) : null;
-        const headers: Record<string, string> = {};
-        if (initData) headers['x-telegram-init-data'] = initData;
-        if (pwaToken) {
-          headers['x-pwa-token'] = pwaToken;
-          headers['x-pwa-auth'] = pwaToken;
-          headers['Authorization'] = `Bearer ${pwaToken}`;
-        }
-
-        const res = await fetch(`${API_URL}/admin/stats`, { headers });
+        const res = await fetch(`${API_URL}/admin/stats`, { headers: getAuthHeaders(false) });
         if (res.ok) {
           const data = await res.json();
           setStats(data);
         }
 
-        const agRes = await fetch(`${API_URL}/admin/agent-withdrawals/pending-count`, { headers });
+        const agRes = await fetch(`${API_URL}/admin/agent-withdrawals/pending-count`, { headers: getAuthHeaders(false) });
         if (agRes.ok) {
           const agData = await agRes.json();
           setPendingAgentWithdrawals(agData.pending || 0);
         }
 
         try {
-          const proRes = await fetch(`${API_URL}/admin/system-pro/pending-count`, { headers });
+          const proRes = await fetch(`${API_URL}/admin/system-pro/pending-count`, { headers: getAuthHeaders(false) });
           if (proRes.ok) {
             const proData = await proRes.json();
             setStats(prev => ({ ...prev, pendingSystemPro: proData.pending ?? prev.pendingSystemPro }));
@@ -147,33 +117,56 @@ export default function Admin() {
 
   return (
     <div className="flex flex-col min-h-screen bg-slate-50  p-4 pt-6 pb-8">
-      {!isInsideTelegram && (
-        <div className="mb-3 bg-white rounded-2xl border border-slate-200 px-3.5 py-2.5 flex items-center justify-between shadow-xs gap-2">
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <p className="text-[10px] font-black text-violet-600 uppercase tracking-wider leading-none">
-                PWA Admin Session
-              </p>
-              {user.role === 'admin' && (
-                <span className="text-[9.5px] font-mono font-black px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200">
-                  ⏱ {fmtSessionLeft}
-                </span>
-              )}
-            </div>
-            <p className="text-xs font-bold text-slate-700 truncate mt-1">
-              {user.first_name} • ID: <span className="font-mono font-black">{user.telegram_id}</span>
+      <div className="mb-3 bg-white rounded-2xl border border-slate-200 px-3.5 py-2.5 flex items-center justify-between shadow-xs gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <p className="text-[10px] font-black text-violet-600 uppercase tracking-wider leading-none">
+              {isInsideTelegram ? 'Admin Dashboard' : 'PWA Admin Session'}
             </p>
+            <span className="text-[9.5px] font-black px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 uppercase">
+              {staffLockConfig?.has_pattern
+                ? 'Pattern Lock'
+                : staffLockConfig?.has_pin
+                ? 'PIN Lock'
+                : staffLockConfig?.lock_mode === 'phone'
+                ? 'Phone Lock'
+                : 'Protected'}
+            </span>
           </div>
+          <p className="text-xs font-bold text-slate-700 truncate mt-1">
+            {user.first_name} • ID: <span className="font-mono font-black">{user.telegram_id}</span>
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={logoutPwa}
-            className="h-8 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-black text-[11px] flex items-center gap-1 shrink-0 active:scale-95 transition-all"
+            onClick={lockStaffScreen}
+            title="Tap to lock screen (Pattern / PIN / Phone Lock)"
+            className="h-8 px-2.5 rounded-xl bg-slate-900 hover:bg-black text-white font-black text-[11px] flex items-center gap-1 active:scale-95 transition-all shadow-xs"
           >
-            <LogOut size={12} />
-            <span>Sign Out</span>
+            <Lock size={12} className="text-amber-300" />
+            <span>Lock</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setStaffSecurityModalOpen(true)}
+            title="Configure Pattern, PIN, Phone Lock & PWA Password"
+            className="h-8 w-8 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 flex items-center justify-center active:scale-95 transition-all"
+          >
+            <KeyRound size={13} />
+          </button>
+          {!isInsideTelegram && (
+            <button
+              type="button"
+              onClick={logoutPwa}
+              title="Sign out of PWA"
+              className="h-8 w-8 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 flex items-center justify-center active:scale-95 transition-all"
+            >
+              <LogOut size={13} />
+            </button>
+          )}
         </div>
-      )}
+      </div>
       <div className="grid grid-cols-2 gap-3">
         {adminModules.map((mod) => {
           const Icon = mod.icon;

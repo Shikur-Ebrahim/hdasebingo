@@ -24,6 +24,8 @@ import AdminAgencyWithdrawalFee from './pages/AdminAgencyWithdrawalFee';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PWAInstallPrompt } from './components/PWAInstallPrompt';
 import { PWAAuthModal } from './components/PWAAuthModal';
+import { StaffLockOverlay } from './components/StaffLockOverlay';
+import { StaffSecurityModal } from './components/StaffSecurityModal';
 
 // Show/hide Telegram's native Back button based on route depth
 // Uses a stable ref so we NEVER register multiple onClick handlers
@@ -220,7 +222,7 @@ import Invite from './pages/Invite';
 import InvitedPeople from './pages/InvitedPeople';
 
 function App() {
-  const { user, fetchUser, fetchRooms, fetchActiveBonusDrop, refreshBalance, subscribeToBalance, isDarkMode, isBlocked, setProfileOpen, logoutPwa, adminSessionExpiresAt, setAuthModalOpen } = useGameStore();
+  const { user, fetchUser, fetchRooms, fetchActiveBonusDrop, refreshBalance, subscribeToBalance, isDarkMode, isBlocked, setProfileOpen, logoutPwa, setAuthModalOpen, staffLockConfig, isStaffLocked, lockStaffScreen } = useGameStore();
   const [supportUsername, setSupportUsername] = useState<string>('');
   const [isAppInitializing, setIsAppInitializing] = useState(true);
 
@@ -255,23 +257,31 @@ function App() {
     };
   }, [fetchActiveBonusDrop, user?.telegram_id]);
 
-  // Strict 5-minute Admin PWA auto-logout enforcement
+  // Optional Idle Screen Lock for Admin & Worker (locks screen with PIN / Pattern / Phone Lock — NEVER logs out)
   useEffect(() => {
-    const isInsideTelegram =
-      typeof WebApp !== 'undefined' && Boolean(WebApp.initData && WebApp.initData.trim() !== '');
-    if (isInsideTelegram || !user || user.role !== 'admin') return;
+    const isStaff = user?.role === 'admin' || user?.role === 'worker';
+    const autoLockMinutes = Number(staffLockConfig?.auto_lock_minutes || 0);
+    if (!isStaff || !autoLockMinutes || autoLockMinutes <= 0 || isStaffLocked) return;
 
-    const effectiveExpiry = adminSessionExpiresAt || Date.now() + 5 * 60 * 1000;
-    const checkExpiry = () => {
-      if (Date.now() >= effectiveExpiry) {
-        logoutPwa();
-        setAuthModalOpen(true);
-      }
+    const timeoutMs = autoLockMinutes * 60 * 1000;
+    let lastActivity = Date.now();
+    const bump = () => {
+      lastActivity = Date.now();
     };
-    checkExpiry();
-    const timer = setInterval(checkExpiry, 1000);
-    return () => clearInterval(timer);
-  }, [user?.id, user?.role, adminSessionExpiresAt, logoutPwa, setAuthModalOpen]);
+    const events = ['pointerdown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, bump, { passive: true }));
+
+    const timer = setInterval(() => {
+      if (Date.now() - lastActivity >= timeoutMs) {
+        lockStaffScreen();
+      }
+    }, 5000);
+
+    return () => {
+      clearInterval(timer);
+      events.forEach((ev) => window.removeEventListener(ev, bump));
+    };
+  }, [user?.id, user?.role, staffLockConfig?.auto_lock_minutes, isStaffLocked, lockStaffScreen]);
 
   // Global Realtime Balance Sync & Fast 2.5s Heartbeat
   useEffect(() => {
@@ -642,6 +652,8 @@ function App() {
     <MemoryRouter initialEntries={[initialEntry]} initialIndex={0}>
       <PWAInstallPrompt />
       <PWAAuthModal />
+      <StaffLockOverlay />
+      <StaffSecurityModal />
       <TelegramBackButton />
       <div className="min-h-screen bg-slate-50 dark:bg-[#070b14] pb-20 font-sans text-slate-800 dark:text-slate-100 transition-colors">
         <ErrorBoundary><Routes>

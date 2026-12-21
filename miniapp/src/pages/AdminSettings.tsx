@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { ArrowLeft, Settings, Save, Gift, Users, Headphones, Megaphone, CheckCircle2, AlertCircle, Phone, PhoneCall, CalendarDays, ToggleLeft, ToggleRight, KeyRound, Copy, Check, Eye, EyeOff, ShieldCheck, LogOut, Smartphone, Trash2, Clock } from 'lucide-react';
+import { ArrowLeft, Settings, Save, Gift, Users, Headphones, Megaphone, CheckCircle2, AlertCircle, Phone, PhoneCall, CalendarDays, ToggleLeft, ToggleRight, KeyRound, Copy, Check, Eye, EyeOff, ShieldCheck, LogOut, Smartphone, Trash2, Clock, Lock } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
@@ -31,7 +31,7 @@ const SETTING_FIELDS: SettingField[] = [
 ];
 
 export default function AdminSettings() {
-  const { user, fetchUser, logoutPwa } = useGameStore();
+  const { user, fetchUser, logoutPwa, setStaffSecurityModalOpen, lockStaffScreen } = useGameStore();
   const [values, setValues] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState<string | null>(null);
@@ -506,7 +506,37 @@ export default function AdminSettings() {
                   After setting a password, open the PWA app &rarr; tap <strong>Login</strong> &rarr; enter ID <strong className="font-mono text-slate-600">{user?.telegram_id}</strong> and your password.
                 </p>
 
-                {/* Admin-only Single-Device Lock & 5-Min Auto-Logout Security Panel */}
+                {/* Quick Screen Lock Setup Button (Pattern / PIN / Phone Lock) */}
+                <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-black text-slate-800 leading-none">
+                      Screen Lock (Pattern / PIN / Phone Lock)
+                    </p>
+                    <p className="text-[9.5px] text-slate-500 font-semibold mt-1 leading-snug">
+                      Tap the Lock icon anytime instead of signing out every 5 mins.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setStaffSecurityModalOpen(true)}
+                      className="h-8 px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10.5px] font-black flex items-center gap-1 active:scale-95 transition-all"
+                    >
+                      <KeyRound size={12} />
+                      <span>Setup Lock</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={lockStaffScreen}
+                      title="Lock screen now"
+                      className="h-8 w-8 rounded-lg bg-slate-900 text-amber-300 flex items-center justify-center active:scale-95 transition-all"
+                    >
+                      <Lock size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Admin-only Single-Device Lock Security Panel */}
                 {user?.role === 'admin' && (
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
                     <div className="flex items-center justify-between gap-2">
@@ -533,10 +563,8 @@ export default function AdminSettings() {
                         </div>
                         <div className="flex items-center justify-between text-[9.5px] font-bold text-slate-500">
                           <span className="flex items-center gap-1">
-                            <Clock size={10} className="text-amber-500" />
-                            {pwaDevice.session_active
-                              ? `Session active (${Math.ceil((pwaDevice.remaining_ms || 0) / 1000)}s left / 5m max)`
-                              : '5-min session expired (device still locked)'}
+                            <Clock size={10} className="text-emerald-500" />
+                            Persistent PWA session active (protected by Screen Lock)
                           </span>
                         </div>
                         {isInsideTelegram ? (
@@ -551,13 +579,13 @@ export default function AdminSettings() {
                           </button>
                         ) : (
                           <p className="text-[9.5px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 leading-snug">
-                            Locked to this device with 5-minute auto-logout. To switch devices, remove this device from Admin Settings inside Telegram.
+                            Locked exclusively to this device. To switch devices, remove this device from Admin Settings inside Telegram.
                           </p>
                         )}
                       </div>
                     ) : (
                       <p className="text-[9.5px] font-semibold text-slate-500 leading-snug">
-                        No PWA device is bound yet. The first device that logs in with your Admin ID + password locks exclusively (with 5-minute auto-logout) until removed here from Telegram.
+                        No PWA device is bound yet. The first device that logs in with your Admin ID + password locks exclusively until removed here from Telegram.
                       </p>
                     )}
                   </div>

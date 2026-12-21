@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { supabase } from './supabase';
 
-export const ADMIN_PWA_SESSION_TTL_MS = 5 * 60 * 1000; // Strictly 5 minutes per Admin PWA login
+export const ADMIN_PWA_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days persistent PWA session (protected by Screen Lock + Single-Device Lock)
 
 export interface AdminPwaDeviceRecord {
   telegram_id: string;
@@ -68,10 +68,10 @@ async function writeAdminPwaDeviceRecord(telegramId: string, record: AdminPwaDev
 }
 
 /**
- * Single-device lock & 5-minute session binding for Admin PWA login:
+ * Single-device lock & persistent session binding for Admin PWA login:
  * - First device binds cleanly.
  * - Any DIFFERENT device is rejected with 403 until Admin removes the bound device from Telegram Admin Settings.
- * - Same device re-logging in after its 5-minute timeout gets a fresh 5-minute session.
+ * - Replaced 5-minute auto-logout with on-demand & configurable Screen Lock (PIN / Pattern / Phone Lock / Password).
  */
 export async function validateOrBindAdminPwaLogin(params: {
   telegramId: string;
@@ -158,10 +158,15 @@ export async function verifyAdminPwaSession(
     };
   }
 
-  if (Date.now() >= Number(record.session_expires_at || 0)) {
+  const startedAtMs = record.session_started_at ? new Date(record.session_started_at).getTime() : 0;
+  const effectiveExpiresAt = Math.max(
+    Number(record.session_expires_at || 0),
+    startedAtMs > 0 ? startedAtMs + ADMIN_PWA_SESSION_TTL_MS : 0
+  );
+  if (effectiveExpiresAt > 0 && Date.now() >= effectiveExpiresAt) {
     return {
       valid: false,
-      reason: 'Admin PWA 5-minute session expired. Please log in again.',
+      reason: 'Admin PWA session expired. Please log in again.',
     };
   }
 
@@ -204,4 +209,75 @@ export async function revokeAdminPwaDevice(telegramId: string): Promise<void> {
   await withAdminDeviceLock(cleanTid, async () => {
     await writeAdminPwaDeviceRecord(cleanTid, null);
   });
+}
+
+// ── Staff (Admin & Worker) Screen Lock Settings (Pattern / PIN / Password / Phone) ──
+
+export type StaffLockMode = 'password' | 'pin' | 'pattern' | 'phone';
+
+export interface StaffLockRecord {
+  telegram_id: string;
+  lock_mode: StaffLockMode;
+  pin_hash: string | null;
+  pattern_hash: string | null;
+  auto_lock_minutes: number;
+  updated_at: string;
+}
+
+const STAFF_LOCK_PREFIX = 'staff_lock_';
+
+export async function readStaffLockRecord(telegramId: string): Promise<StaffLockRecord | null> {
+  try {
+    const { data, error } = await supabase
+      .from('settings')
+      .select('value')
+      .eq('key', `${STAFF_LOCK_PREFIX}${String(telegramId).trim()}`)
+      .maybeSingle();
+
+    if (error || !data?.value) return null;
+    const parsed = JSON.parse(data.value);
+    if (!parsed) return null;
+    const allowedModes: StaffLockMode[] = ['password', 'pin', 'pattern', 'phone'];
+    const lockMode: StaffLockMode = allowedModes.includes(parsed.lock_mode) ? parsed.lock_mode : 'password';
+    return {
+      telegram_id: String(telegramId).trim(),
+      lock_mode: lockMode,
+      pin_hash: typeof parsed.pin_hash === 'string' && parsed.pin_hash ? parsed.pin_hash : null,
+      pattern_hash: typeof parsed.pattern_hash === 'string' && parsed.pattern_hash ? parsed.pattern_hash : null,
+      auto_lock_minutes: Number.isFinite(Number(parsed.auto_lock_minutes))
+        ? Math.max(0, Math.min(120, Math.floor(Number(parsed.auto_lock_minutes))))
+        : 0,
+      updated_at: parsed.updated_at || new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function writeStaffLockRecord(telegramId: string, record: StaffLockRecord): Promise<void> {
+  const cleanTid = String(telegramId).trim();
+  const key = `${STAFF_LOCK_PREFIX}${cleanTid}`;
+  await supabase.from('settings').upsert({
+    key,
+    value: JSON.stringify(record),
+    updated_at: new Date().toISOString(),
+  });
+}
+
+export async function getPublicStaffLockConfig(telegramId: string, hasPassword: boolean) {
+  const rec = await readStaffLockRecord(telegramId);
+  const hasPin = Boolean(rec?.pin_hash);
+  const hasPattern = Boolean(rec?.pattern_hash);
+  let lockMode: StaffLockMode = rec?.lock_mode || 'password';
+  if (lockMode === 'pin' && !hasPin) lockMode = hasPassword ? 'password' : 'pin';
+  if (lockMode === 'pattern' && !hasPattern) lockMode = hasPassword ? 'password' : 'pattern';
+
+  return {
+    lock_mode: lockMode,
+    has_password: Boolean(hasPassword),
+    has_pin: hasPin,
+    has_pattern: hasPattern,
+    auto_lock_minutes: rec?.auto_lock_minutes || 0,
+    updated_at: rec?.updated_at || null,
+  };
 }
