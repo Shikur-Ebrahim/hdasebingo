@@ -885,10 +885,10 @@ class BingoEngine {
       // Ensure players are cached so targeted-win rules & checkWinners share one snapshot
       const cachedPlayers = await this.getOrLoadPlayers(game.id);
       const targetPlan = cachedPlayers.length > 0
-        ? await targetedWinnerService.getOrInitPlanForCallingGame(game, cachedPlayers, called.length)
+        ? await targetedWinnerService.getOrInitPlanForCallingGame(game, cachedPlayers, called)
         : null;
 
-      // Pick next uncalled number (uses pattern-guided selector if an active Targeted Winner rule applies)
+      // Pick next uncalled number (uses pattern-guided selector if an active Targeted Winner or System-Only rule applies)
       let nextNumber: number;
       if (targetPlan) {
         nextNumber = selectTargetedNextNumber(targetPlan, called, cachedPlayers, {
@@ -902,6 +902,51 @@ class BingoEngine {
         }
         nextNumber = uncalled[Math.floor(Math.random() * uncalled.length)];
       }
+
+      // Hard pre-call verification guard:
+      // During System-Only or Targeted-Winner games, NEVER emit a ball that makes any non-winner
+      // real player fulfill a Bingo pattern as long as any safer uncalled number exists.
+      if (targetPlan && cachedPlayers.length > 0) {
+        const protectedPlayers = targetPlan.systemOnlyMode
+          ? cachedPlayers.filter((p) => !p.is_system)
+          : cachedPlayers.filter((p) => !p.is_system && String(p.telegram_id) !== String(targetPlan.telegramId));
+
+        if (protectedPlayers.length > 0) {
+          const wouldRealComplete = (candidate: number) => {
+            const testCalled = [...called, candidate];
+            return protectedPlayers.some((p) => checkBingo(p.card_matrix as number[][], testCalled));
+          };
+
+          if (wouldRealComplete(nextNumber)) {
+            const calledSet = new Set(called);
+            const safeAlternates: number[] = [];
+            for (let i = 1; i <= 75; i++) {
+              if (!calledSet.has(i) && !wouldRealComplete(i)) {
+                safeAlternates.push(i);
+              }
+            }
+            if (safeAlternates.length > 0) {
+              // If System-Only is active, prefer an alternate that immediately lets a System Bot win cleanly
+              if (targetPlan.systemOnlyMode) {
+                const sysBots = cachedPlayers.filter((p) => p.is_system);
+                const safeBotWin = safeAlternates.find((b) => {
+                  const testCalled = [...called, b];
+                  return sysBots.some((bot) => checkBingo(bot.card_matrix as number[][], testCalled));
+                });
+                nextNumber = safeBotWin ?? safeAlternates[Math.floor(Math.random() * safeAlternates.length)];
+              } else {
+                const targetRows = cachedPlayers.filter((p) => String(p.telegram_id) === String(targetPlan.telegramId));
+                const safeTargetWin = safeAlternates.find((b) => {
+                  const testCalled = [...called, b];
+                  return targetRows.some((tr) => checkBingo(tr.card_matrix as number[][], testCalled));
+                });
+                nextNumber = safeTargetWin ?? safeAlternates[Math.floor(Math.random() * safeAlternates.length)];
+              }
+            }
+          }
+        }
+      }
+
       const newCalled = [...called, nextNumber];
 
       const { error: updErr } = await supabase.from('bingo_games').update({
