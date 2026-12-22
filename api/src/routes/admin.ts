@@ -21,7 +21,7 @@ import {
   saveMethodScheduleFallback,
   saveMethodWorkerFallback,
 } from '../services/workerRouting';
-import { getFinancialAuditReport } from '../services/financialAuditService';
+import { getFinancialAuditReport, fetchAllPaginatedRows } from '../services/financialAuditService';
 
 const router = Router();
 
@@ -2074,11 +2074,115 @@ router.get('/profit-report', validateTelegramAuth, requireAdmin, async (req, res
 // ─── USER MANAGEMENT ──────────────────────────────────────────────────────────
 
 router.get('/users', async (req, res) => {
-  const { search = '', page = '1', limit = '20', role = 'all', phone_filter = 'all' } = req.query;
+  const { search = '', page = '1', limit = '20', role = 'all', phone_filter = 'all', invited_filter = 'all' } = req.query;
   const pageNum = Math.max(1, parseInt(page as string));
   const limitNum = Math.min(50, parseInt(limit as string));
   const offset = (pageNum - 1) * limitNum;
   const phoneFilter = String(phone_filter || 'all').trim().toLowerCase();
+  const invitedFilter = String(invited_filter || 'all').trim().toLowerCase();
+
+  // Fast path when filtering users who have invited at least 1 other user
+  if (invitedFilter === 'has') {
+    try {
+      const invRefRows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+        supabase
+          .from('users')
+          .select('inviter_id')
+          .not('inviter_id', 'is', null)
+          .order('id', { ascending: true })
+          .range(fromIdx, toIdx)
+      );
+
+      const refCounts = new Map<string, number>();
+      for (const r of invRefRows) {
+        const key = String(r.inviter_id || '').trim();
+        if (key) refCounts.set(key, (refCounts.get(key) || 0) + 1);
+      }
+
+      if (refCounts.size === 0) {
+        res.json({ users: [], total: 0, page: pageNum, limit: limitNum });
+        return;
+      }
+
+      const fetchCandidateInviters = async (withLockCol: boolean, withPhoneCol: boolean) => {
+        const cols = [
+          'id', 'telegram_id', 'username', 'first_name', 'role', 'status',
+          ...(withPhoneCol ? ['phone_number'] : []),
+          ...(withLockCol ? ['withdrawal_locked'] : []),
+          'main_balance', 'bonus_balance', 'total_wins', 'created_at',
+        ].join(', ');
+
+        return fetchAllPaginatedRows<any>((fromIdx, toIdx) => {
+          let q = supabase.from('users').select(cols).order('created_at', { ascending: false }).order('id', { ascending: true }).range(fromIdx, toIdx);
+          if (role && role !== 'all' && ['user', 'agent', 'promoter', 'inviter', 'worker', 'admin'].includes(role as string)) {
+            q = q.eq('role', role);
+          }
+          return q;
+        });
+      };
+
+      let allCandidates: any[] = [];
+      try {
+        allCandidates = await fetchCandidateInviters(true, true);
+      } catch (colErr: any) {
+        if (colErr?.message?.includes('withdrawal_locked') || colErr?.message?.includes('phone_number')) {
+          allCandidates = await fetchCandidateInviters(
+            !colErr.message?.includes('withdrawal_locked'),
+            !colErr.message?.includes('phone_number')
+          );
+        } else {
+          throw colErr;
+        }
+      }
+
+      const trimmedSearch = String(search || '').trim().toLowerCase();
+      const matched = allCandidates
+        .map((u: any) => {
+          const cnt = (refCounts.get(String(u.id)) || 0) + (u.telegram_id && String(u.telegram_id) !== String(u.id) ? (refCounts.get(String(u.telegram_id)) || 0) : 0);
+          return { ...u, invitedCount: cnt };
+        })
+        .filter((u: any) => {
+          if (u.invitedCount <= 0) return false;
+          if (phoneFilter === 'has' && !String(u.phone_number || '').trim()) return false;
+          if (phoneFilter === 'none' && String(u.phone_number || '').trim()) return false;
+          if (trimmedSearch) {
+            const matches =
+              String(u.first_name || '').toLowerCase().includes(trimmedSearch) ||
+              String(u.username || '').toLowerCase().includes(trimmedSearch) ||
+              String(u.telegram_id || '').toLowerCase() === trimmedSearch ||
+              String(u.phone_number || '').toLowerCase().includes(trimmedSearch);
+            if (!matches) return false;
+          }
+          return true;
+        })
+        .sort((a: any, b: any) => b.invitedCount - a.invitedCount || new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+      const pageSlice = matched.slice(offset, offset + limitNum);
+      const tgIds = pageSlice.map((u: any) => u.telegram_id).filter(Boolean);
+      const statsMap: Record<string, { totalDeposited: number; depositCount: number }> = {};
+      if (tgIds.length > 0) {
+        const { data: depositStats } = await supabase
+          .from('deposits').select('telegram_id, amount, status')
+          .in('telegram_id', tgIds).eq('status', 'approved');
+        for (const d of depositStats || []) {
+          if (!statsMap[d.telegram_id]) statsMap[d.telegram_id] = { totalDeposited: 0, depositCount: 0 };
+          statsMap[d.telegram_id].totalDeposited += Number(d.amount);
+          statsMap[d.telegram_id].depositCount += 1;
+        }
+      }
+
+      const enriched = pageSlice.map((u: any) => ({
+        ...u,
+        totalDeposited: statsMap[u.telegram_id]?.totalDeposited || 0,
+        depositCount: statsMap[u.telegram_id]?.depositCount || 0,
+      }));
+      res.json({ users: enriched, total: matched.length, page: pageNum, limit: limitNum });
+      return;
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Failed to filter invited users' });
+      return;
+    }
+  }
 
   const buildUsersQuery = (withLockCol: boolean, withPhoneCol: boolean) => {
     const cols = [
@@ -2133,22 +2237,49 @@ router.get('/users', async (req, res) => {
   if (error) { res.status(500).json({ error: error.message }); return; }
 
   const telegramIds = (data || []).map((u: any) => u.telegram_id);
+  const pageRefs = Array.from(
+    new Set(
+      (data || []).flatMap((u: any) => [String(u.id || ''), String(u.telegram_id || '')]).filter(Boolean)
+    )
+  );
+
   let statsMap: Record<string, { totalDeposited: number; depositCount: number }> = {};
-  if (telegramIds.length > 0) {
-    const { data: depositStats } = await supabase
-      .from('deposits').select('telegram_id, amount, status')
-      .in('telegram_id', telegramIds).eq('status', 'approved');
-    for (const d of depositStats || []) {
-      if (!statsMap[d.telegram_id]) statsMap[d.telegram_id] = { totalDeposited: 0, depositCount: 0 };
-      statsMap[d.telegram_id].totalDeposited += Number(d.amount);
-      statsMap[d.telegram_id].depositCount += 1;
-    }
-  }
+  const invitedCountsByRef = new Map<string, number>();
+
+  await Promise.all([
+    (async () => {
+      if (telegramIds.length === 0) return;
+      const { data: depositStats } = await supabase
+        .from('deposits').select('telegram_id, amount, status')
+        .in('telegram_id', telegramIds).eq('status', 'approved');
+      for (const d of depositStats || []) {
+        if (!statsMap[d.telegram_id]) statsMap[d.telegram_id] = { totalDeposited: 0, depositCount: 0 };
+        statsMap[d.telegram_id].totalDeposited += Number(d.amount);
+        statsMap[d.telegram_id].depositCount += 1;
+      }
+    })(),
+    (async () => {
+      if (pageRefs.length === 0) return;
+      const { data: refRows } = await supabase
+        .from('users')
+        .select('inviter_id')
+        .in('inviter_id', pageRefs);
+      for (const r of refRows || []) {
+        const key = String(r.inviter_id || '').trim();
+        if (key) invitedCountsByRef.set(key, (invitedCountsByRef.get(key) || 0) + 1);
+      }
+    })(),
+  ]);
 
   const enriched = (data || []).map((u: any) => ({
     ...u,
     totalDeposited: statsMap[u.telegram_id]?.totalDeposited || 0,
     depositCount: statsMap[u.telegram_id]?.depositCount || 0,
+    invitedCount:
+      (invitedCountsByRef.get(String(u.id || '')) || 0) +
+      (u.telegram_id && String(u.telegram_id) !== String(u.id)
+        ? (invitedCountsByRef.get(String(u.telegram_id)) || 0)
+        : 0),
   }));
 
   res.json({ users: enriched, total: count || 0, page: pageNum, limit: limitNum });
@@ -2158,13 +2289,18 @@ router.get('/users/:telegramId', async (req, res) => {
   const { data: user, error } = await supabase.from('users').select('*').eq('telegram_id', req.params.telegramId).single();
   if (error || !user) { res.status(404).json({ error: 'User not found' }); return; }
 
-  const [dRes, wRes] = await Promise.all([
+  const [dRes, wRes, invCountRes] = await Promise.all([
     supabase.from('deposits').select('*').eq('telegram_id', req.params.telegramId).order('created_at', { ascending: false }).limit(20),
     supabase.from('withdrawals').select('*').eq('telegram_id', req.params.telegramId).order('created_at', { ascending: false }).limit(20),
+    supabase
+      .from('users')
+      .select('*', { count: 'exact', head: true })
+      .or(`inviter_id.eq.${user.id},inviter_id.eq.${user.telegram_id}`),
   ]);
 
   const totalDeposited = (dRes.data || []).filter((d: any) => d.status === 'approved').reduce((s: number, d: any) => s + Number(d.amount), 0);
   const totalWithdrawn = (wRes.data || []).filter((w: any) => w.status === 'approved').reduce((s: number, w: any) => s + Number(w.amount), 0);
+  const invitedCount = invCountRes.count || 0;
 
   let inviterStats: {
     totalInvited: number;
@@ -2174,16 +2310,10 @@ router.get('/users/:telegramId', async (req, res) => {
   } | null = null;
 
   if (user.role === 'inviter') {
-    const [{ count: invCnt }, { data: commRows }] = await Promise.all([
-      supabase
-        .from('users')
-        .select('*', { count: 'exact', head: true })
-        .or(`inviter_id.eq.${user.id},inviter_id.eq.${user.telegram_id}`),
-      supabase
-        .from('inviter_commissions')
-        .select('commission_amount, status')
-        .or(`inviter_id.eq.${user.id},inviter_telegram_id.eq.${user.telegram_id}`),
-    ]);
+    const { data: commRows } = await supabase
+      .from('inviter_commissions')
+      .select('commission_amount, status')
+      .or(`inviter_id.eq.${user.id},inviter_telegram_id.eq.${user.telegram_id}`);
 
     let releasedCommission = 0;
     let pendingCommission = 0;
@@ -2193,14 +2323,163 @@ router.get('/users/:telegramId', async (req, res) => {
     }
 
     inviterStats = {
-      totalInvited: invCnt || 0,
+      totalInvited: invitedCount,
       releasedCommission: Number(releasedCommission.toFixed(2)),
       pendingCommission: Number(pendingCommission.toFixed(2)),
       commissionRate: Number((user as any).inviter_commission_rate ?? DEFAULT_INVITER_RATE_PCT),
     };
   }
 
-  res.json({ user, deposits: dRes.data || [], withdrawals: wRes.data || [], totalDeposited, totalWithdrawn, inviterStats });
+  res.json({
+    user,
+    deposits: dRes.data || [],
+    withdrawals: wRes.data || [],
+    totalDeposited,
+    totalWithdrawn,
+    invitedCount,
+    inviterStats,
+  });
+});
+
+// ── GET /api/admin/users/:telegramId/invited — All users invited by ANY user ──
+router.get('/users/:telegramId/invited', async (req, res) => {
+  try {
+    const { data: parentUser, error: uErr } = await supabase
+      .from('users')
+      .select('id, telegram_id, first_name, username')
+      .eq('telegram_id', req.params.telegramId)
+      .maybeSingle();
+
+    if (uErr || !parentUser) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    const search = String(req.query.search || '').trim().toLowerCase().replace(/^@/, '');
+    const filter = String(req.query.filter || 'all').trim().toLowerCase();
+    const pageNum = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const limitNum = Math.min(50, Math.max(1, parseInt(String(req.query.limit || '20'), 10) || 20));
+    const offset = (pageNum - 1) * limitNum;
+
+    const loadInvited = async (withPhoneCol: boolean) => {
+      const cols = [
+        'id', 'telegram_id', 'username', 'first_name', 'role', 'status',
+        ...(withPhoneCol ? ['phone_number'] : []),
+        'main_balance', 'bonus_balance', 'total_wins', 'created_at',
+      ].join(', ');
+      return fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+        supabase
+          .from('users')
+          .select(cols)
+          .or(`inviter_id.eq.${parentUser.id},inviter_id.eq.${parentUser.telegram_id}`)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(fromIdx, toIdx)
+      );
+    };
+
+    let allInvited: any[] = [];
+    try {
+      allInvited = await loadInvited(true);
+    } catch (err: any) {
+      if (err?.message?.includes('phone_number')) {
+        allInvited = await loadInvited(false);
+      } else {
+        throw err;
+      }
+    }
+
+    // Aggregate approved deposits & total withdrawals per invited user (batched 500 at a time)
+    const tgIds = allInvited.map((u: any) => u.telegram_id).filter(Boolean);
+    const depStats = new Map<string, { totalDeposited: number; depositCount: number }>();
+    const wdStats = new Map<string, { totalWithdrawn: number }>();
+
+    for (let i = 0; i < tgIds.length; i += 500) {
+      const chunk = tgIds.slice(i, i + 500);
+      const [deps, wds] = await Promise.all([
+        fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+          supabase
+            .from('deposits')
+            .select('telegram_id, amount')
+            .in('telegram_id', chunk)
+            .eq('status', 'approved')
+            .order('id', { ascending: true })
+            .range(fromIdx, toIdx)
+        ),
+        fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+          supabase
+            .from('withdrawals')
+            .select('telegram_id, amount')
+            .in('telegram_id', chunk)
+            .eq('status', 'approved')
+            .order('id', { ascending: true })
+            .range(fromIdx, toIdx)
+        ),
+      ]);
+
+      for (const d of deps) {
+        const cur = depStats.get(d.telegram_id) || { totalDeposited: 0, depositCount: 0 };
+        cur.totalDeposited += Number(d.amount || 0);
+        cur.depositCount += 1;
+        depStats.set(d.telegram_id, cur);
+      }
+      for (const w of wds) {
+        const cur = wdStats.get(w.telegram_id) || { totalWithdrawn: 0 };
+        cur.totalWithdrawn += Number(w.amount || 0);
+        wdStats.set(w.telegram_id, cur);
+      }
+    }
+
+    let summaryDeposited = 0;
+    let activeDepositors = 0;
+    let withPhoneCount = 0;
+
+    const enrichedAll = allInvited.map((u: any) => {
+      const d = depStats.get(u.telegram_id) || { totalDeposited: 0, depositCount: 0 };
+      const w = wdStats.get(u.telegram_id) || { totalWithdrawn: 0 };
+      if (d.depositCount > 0) activeDepositors += 1;
+      summaryDeposited += d.totalDeposited;
+      if (String(u.phone_number || '').trim()) withPhoneCount += 1;
+
+      return {
+        ...u,
+        totalDeposited: Number(d.totalDeposited.toFixed(2)),
+        depositCount: d.depositCount,
+        totalWithdrawn: Number(w.totalWithdrawn.toFixed(2)),
+      };
+    });
+
+    const filtered = enrichedAll.filter((u: any) => {
+      if (filter === 'deposited' && u.depositCount <= 0) return false;
+      if (filter === 'no_deposit' && u.depositCount > 0) return false;
+      if (filter === 'has_phone' && !String(u.phone_number || '').trim()) return false;
+      if (search) {
+        const matches =
+          String(u.first_name || '').toLowerCase().includes(search) ||
+          String(u.username || '').toLowerCase().includes(search) ||
+          String(u.telegram_id || '').toLowerCase().includes(search) ||
+          String(u.phone_number || '').toLowerCase().includes(search);
+        if (!matches) return false;
+      }
+      return true;
+    });
+
+    const paged = filtered.slice(offset, offset + limitNum);
+    res.json({
+      invited: paged,
+      total: filtered.length,
+      page: pageNum,
+      limit: limitNum,
+      summary: {
+        totalInvited: enrichedAll.length,
+        activeDepositors,
+        totalDeposited: Number(summaryDeposited.toFixed(2)),
+        withPhoneCount,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to load invited users' });
+  }
 });
 
 router.put('/users/:telegramId/balance', async (req, res) => {

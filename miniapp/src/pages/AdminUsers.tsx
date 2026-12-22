@@ -21,7 +21,19 @@ interface User {
   total_wins: number;
   totalDeposited: number;
   depositCount: number;
+  invitedCount?: number;
   created_at: string;
+}
+
+interface InvitedSummary {
+  totalInvited: number;
+  activeDepositors: number;
+  totalDeposited: number;
+  withPhoneCount: number;
+}
+
+interface InvitedUserItem extends User {
+  totalWithdrawn: number;
 }
 
 interface UserDetail extends User {
@@ -29,6 +41,7 @@ interface UserDetail extends User {
   withdrawals: any[];
   totalDeposited: number;
   totalWithdrawn: number;
+  invitedCount?: number;
   withdrawal_locked?: boolean;
   inviter_commission_rate?: number;
   inviterStats?: {
@@ -38,6 +51,15 @@ interface UserDetail extends User {
     commissionRate: number;
   } | null;
 }
+
+type InvitedSubFilter = 'all' | 'deposited' | 'no_deposit' | 'has_phone';
+
+const INVITED_FILTER_TABS: { id: InvitedSubFilter; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'deposited', label: '💰 Deposited' },
+  { id: 'no_deposit', label: '0 Deposits' },
+  { id: 'has_phone', label: '📞 Has Phone' },
+];
 
 const ROLE_COLORS: Record<string, string> = {
   admin: 'bg-rose-100 text-rose-700',
@@ -91,10 +113,27 @@ export default function AdminUsers() {
   const [search, setSearch] = useState('');
   const [selectedRole, setSelectedRole] = useState<RoleCategory>('all');
   const [phoneFilter, setPhoneFilter] = useState<PhoneFilter>('all');
+  const [onlyWithInvited, setOnlyWithInvited] = useState<boolean>(false);
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<UserDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; msg: string } | null>(null);
+
+  // Invited users view inside detail sheet
+  const [invitedViewOpen, setInvitedViewOpen] = useState(false);
+  const [invitedList, setInvitedList] = useState<InvitedUserItem[]>([]);
+  const [invitedTotal, setInvitedTotal] = useState(0);
+  const [invitedPage, setInvitedPage] = useState(1);
+  const [invitedSearch, setInvitedSearch] = useState('');
+  const [invitedSubFilter, setInvitedSubFilter] = useState<InvitedSubFilter>('all');
+  const [invitedSummary, setInvitedSummary] = useState<InvitedSummary>({
+    totalInvited: 0,
+    activeDepositors: 0,
+    totalDeposited: 0,
+    withPhoneCount: 0,
+  });
+  const [invitedLoading, setInvitedLoading] = useState(false);
+  const invitedSearchTimer = useRef<any>(null);
 
   // Balance adjust state
   const [adjField, setAdjField] = useState<'main_balance' | 'bonus_balance'>('main_balance');
@@ -123,10 +162,17 @@ export default function AdminUsers() {
     setTimeout(() => setToast(null), 3000);
   };
 
-  const fetchUsers = async (q = search, p = page, r = selectedRole, pf = phoneFilter) => {
+  const fetchUsers = async (q = search, p = page, r = selectedRole, pf = phoneFilter, invOnly = onlyWithInvited) => {
     setLoading(true);
     try {
-      const params = new URLSearchParams({ search: q, page: String(p), limit: String(LIMIT), role: r, phone_filter: pf });
+      const params = new URLSearchParams({
+        search: q,
+        page: String(p),
+        limit: String(LIMIT),
+        role: r,
+        phone_filter: pf,
+        invited_filter: invOnly ? 'has' : 'all',
+      });
       const res = await fetch(`${API_URL}/admin/users?${params}`, { headers: getHeaders() });
       if (res.ok) {
         const data = await res.json();
@@ -137,9 +183,44 @@ export default function AdminUsers() {
     finally { setLoading(false); }
   };
 
+  const fetchInvitedUsers = async (
+    targetTgId: string,
+    q = invitedSearch,
+    p = invitedPage,
+    f: InvitedSubFilter = invitedSubFilter
+  ) => {
+    setInvitedLoading(true);
+    try {
+      const params = new URLSearchParams({
+        search: q,
+        page: String(p),
+        limit: String(LIMIT),
+        filter: f,
+      });
+      const res = await fetch(`${API_URL}/admin/users/${targetTgId}/invited?${params}`, { headers: getHeaders() });
+      if (res.ok) {
+        const data = await res.json();
+        setInvitedList(p === 1 ? (data.invited || []) : prev => [...prev, ...(data.invited || [])]);
+        setInvitedTotal(data.total || 0);
+        if (data.summary) setInvitedSummary(data.summary);
+      }
+    } catch (err) { console.error(err); }
+    finally { setInvitedLoading(false); }
+  };
+
+  const openInvitedView = (targetUser: UserDetail) => {
+    setInvitedViewOpen(true);
+    setInvitedSearch('');
+    setInvitedSubFilter('all');
+    setInvitedPage(1);
+    setInvitedList([]);
+    fetchInvitedUsers(targetUser.telegram_id, '', 1, 'all');
+  };
+
   const fetchDetail = async (telegramId: string) => {
     setDetailLoading(true);
     setSelected(null);
+    setInvitedViewOpen(false);
     try {
       const res = await fetch(`${API_URL}/admin/users/${telegramId}`, { headers: getHeaders() });
       if (res.ok) {
@@ -150,6 +231,7 @@ export default function AdminUsers() {
           withdrawals: data.withdrawals,
           totalDeposited: data.totalDeposited,
           totalWithdrawn: data.totalWithdrawn,
+          invitedCount: data.invitedCount ?? data.inviterStats?.totalInvited ?? 0,
           inviterStats: data.inviterStats || null,
         } : null);
         setInviterRateInput(String(data.inviterStats?.commissionRate ?? data.user?.inviter_commission_rate ?? 10));
@@ -163,7 +245,7 @@ export default function AdminUsers() {
     finally { setDetailLoading(false); }
   };
 
-  useEffect(() => { fetchUsers('', 1, 'all', 'all'); }, []);
+  useEffect(() => { fetchUsers('', 1, 'all', 'all', false); }, []);
 
   const { user } = useGameStore();
   if (!user || (user.role !== 'admin' && !(user.role === 'worker' && user.permissions?.users))) {
@@ -175,7 +257,7 @@ export default function AdminUsers() {
     setSelectedRole(r);
     setPage(1);
     setUsers([]);
-    fetchUsers(search, 1, r, phoneFilter);
+    fetchUsers(search, 1, r, phoneFilter, onlyWithInvited);
   };
 
   const handlePhoneFilterChange = (pf: PhoneFilter) => {
@@ -183,7 +265,15 @@ export default function AdminUsers() {
     setPhoneFilter(pf);
     setPage(1);
     setUsers([]);
-    fetchUsers(search, 1, selectedRole, pf);
+    fetchUsers(search, 1, selectedRole, pf, onlyWithInvited);
+  };
+
+  const handleToggleInvitedOnly = () => {
+    const next = !onlyWithInvited;
+    setOnlyWithInvited(next);
+    setPage(1);
+    setUsers([]);
+    fetchUsers(search, 1, selectedRole, phoneFilter, next);
   };
 
   const handleSearch = (val: string) => {
@@ -192,14 +282,14 @@ export default function AdminUsers() {
     searchTimer.current = setTimeout(() => {
       setPage(1);
       setUsers([]);
-      fetchUsers(val, 1, selectedRole, phoneFilter);
+      fetchUsers(val, 1, selectedRole, phoneFilter, onlyWithInvited);
     }, 400);
   };
 
   const loadMore = () => {
     const nextPage = page + 1;
     setPage(nextPage);
-    fetchUsers(search, nextPage, selectedRole, phoneFilter);
+    fetchUsers(search, nextPage, selectedRole, phoneFilter, onlyWithInvited);
   };
 
   const adjustBalance = async () => {
@@ -375,7 +465,7 @@ export default function AdminUsers() {
             {total} {selectedRole === 'all' ? 'total users' : `${ROLE_TABS.find(t => t.id === selectedRole)?.label || selectedRole}`}
           </p>
         </div>
-        <button onClick={() => { setPage(1); setUsers([]); fetchUsers(search, 1, selectedRole, phoneFilter); }} className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 active:scale-90 transition-all">
+        <button onClick={() => { setPage(1); setUsers([]); fetchUsers(search, 1, selectedRole, phoneFilter, onlyWithInvited); }} className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 active:scale-90 transition-all">
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
         </button>
       </div>
@@ -426,7 +516,7 @@ export default function AdminUsers() {
           })}
         </div>
 
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="flex items-center space-x-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] pb-0.5">
           {PHONE_FILTER_TABS.map((tab) => {
             const active = phoneFilter === tab.id;
             const activeCls =
@@ -439,17 +529,28 @@ export default function AdminUsers() {
               <button
                 key={tab.id}
                 onClick={() => handlePhoneFilterChange(tab.id)}
-                className={`flex items-center justify-center space-x-1 py-1.5 px-2 rounded-xl border text-[11px] font-black transition-all active:scale-95 ${
+                className={`flex items-center justify-center space-x-1 py-1.5 px-2.5 rounded-xl border text-[11px] font-black shrink-0 transition-all active:scale-95 ${
                   active
                     ? activeCls
                     : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                 }`}
               >
                 <span>{tab.emoji}</span>
-                <span className="truncate">{tab.label}</span>
+                <span>{tab.label}</span>
               </button>
             );
           })}
+          <button
+            onClick={handleToggleInvitedOnly}
+            className={`flex items-center justify-center space-x-1 py-1.5 px-2.5 rounded-xl border text-[11px] font-black shrink-0 transition-all active:scale-95 ${
+              onlyWithInvited
+                ? 'bg-teal-600 text-white border-teal-600 shadow-sm'
+                : 'bg-teal-50 text-teal-700 border-teal-200 hover:bg-teal-100'
+            }`}
+          >
+            <span>🎁</span>
+            <span>Has Invited</span>
+          </button>
         </div>
       </div>
 
@@ -483,9 +584,14 @@ export default function AdminUsers() {
                 @{u.username} · ID {u.telegram_id}
                 {u.phone_number ? <span className="text-emerald-600 font-bold"> · 📞 {u.phone_number}</span> : null}
               </p>
-              <div className="flex items-center space-x-3 mt-1">
+              <div className="flex items-center space-x-3 mt-1 flex-wrap">
                 <span className="text-[10px] font-bold text-emerald-600">💰 {fmt(u.main_balance)} ETB</span>
                 <span className="text-[10px] font-bold text-violet-600">🎁 {fmt(u.bonus_balance)} ETB</span>
+                {(u.invitedCount || 0) > 0 && (
+                  <span className="text-[10px] font-black text-teal-700 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded-full">
+                    👥 {u.invitedCount} invited
+                  </span>
+                )}
               </div>
             </div>
             <ChevronRight size={14} className="text-slate-300 shrink-0" />
@@ -510,10 +616,19 @@ export default function AdminUsers() {
         <div className="fixed inset-0 z-40 bg-black/40 flex items-end" onClick={e => { if (e.target === e.currentTarget) setSelected(null); }}>
           <div className="w-full bg-white rounded-t-3xl max-h-[92vh] flex flex-col overflow-hidden">
             {/* Sheet Header */}
-            <div className="flex items-center px-4 pt-4 pb-2 shrink-0">
+            <div className="flex items-center px-4 pt-4 pb-2 shrink-0 relative">
               <div className="w-10 h-1 rounded-full bg-slate-200 mx-auto mb-2 absolute left-1/2 -translate-x-1/2 top-2" />
+              {invitedViewOpen && selected ? (
+                <button
+                  onClick={() => setInvitedViewOpen(false)}
+                  className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-black active:scale-95 transition-all"
+                >
+                  <ArrowLeft size={14} />
+                  <span>Back to User</span>
+                </button>
+              ) : null}
               <div className="flex-1" />
-              <button onClick={() => setSelected(null)} className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500">
+              <button onClick={() => { setSelected(null); setInvitedViewOpen(false); }} className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500">
                 <X size={16} />
               </button>
             </div>
@@ -521,6 +636,202 @@ export default function AdminUsers() {
             {detailLoading ? (
               <div className="flex justify-center items-center py-16">
                 <div className="w-6 h-6 border-2 border-violet-400 border-t-transparent rounded-full animate-spin" />
+              </div>
+            ) : selected && invitedViewOpen ? (
+              <div className="overflow-y-auto flex-1 px-4 pb-8 space-y-3">
+                {/* Invited Header Banner */}
+                <div className="bg-gradient-to-r from-teal-600 to-emerald-600 text-white rounded-2xl p-3.5 shadow-sm">
+                  <div className="flex items-center justify-between">
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-teal-100">Invited Players By</p>
+                      <p className="text-sm font-black truncate">{selected.first_name} (@{selected.username})</p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-xl bg-white/20 text-xs font-black shrink-0">
+                      👥 {invitedSummary.totalInvited} Invited
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 mt-3">
+                    <div className="bg-white/15 rounded-xl px-2.5 py-1.5">
+                      <p className="text-[9px] text-teal-100 font-bold uppercase">Depositors</p>
+                      <p className="text-xs font-black">{invitedSummary.activeDepositors}</p>
+                    </div>
+                    <div className="bg-white/15 rounded-xl px-2.5 py-1.5">
+                      <p className="text-[9px] text-teal-100 font-bold uppercase">Total Deposit</p>
+                      <p className="text-xs font-black">{fmt(invitedSummary.totalDeposited)} ETB</p>
+                    </div>
+                    <div className="bg-white/15 rounded-xl px-2.5 py-1.5">
+                      <p className="text-[9px] text-teal-100 font-bold uppercase">With Phone</p>
+                      <p className="text-xs font-black">{invitedSummary.withPhoneCount}</p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Search & Filter Invited Users */}
+                <div className="space-y-2">
+                  <div className="relative">
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      placeholder="Search invited name, @username, phone, ID..."
+                      value={invitedSearch}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setInvitedSearch(val);
+                        clearTimeout(invitedSearchTimer.current);
+                        invitedSearchTimer.current = setTimeout(() => {
+                          setInvitedPage(1);
+                          setInvitedList([]);
+                          fetchInvitedUsers(selected.telegram_id, val, 1, invitedSubFilter);
+                        }, 350);
+                      }}
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-8 py-2 text-xs font-medium text-slate-700 outline-none focus:border-teal-400"
+                    />
+                    {invitedSearch && (
+                      <button
+                        onClick={() => {
+                          setInvitedSearch('');
+                          setInvitedPage(1);
+                          setInvitedList([]);
+                          fetchInvitedUsers(selected.telegram_id, '', 1, invitedSubFilter);
+                        }}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400"
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center space-x-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
+                    {INVITED_FILTER_TABS.map(tab => {
+                      const active = invitedSubFilter === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          onClick={() => {
+                            if (invitedSubFilter === tab.id) return;
+                            setInvitedSubFilter(tab.id);
+                            setInvitedPage(1);
+                            setInvitedList([]);
+                            fetchInvitedUsers(selected.telegram_id, invitedSearch, 1, tab.id);
+                          }}
+                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border shrink-0 transition-all active:scale-95 ${
+                            active
+                              ? 'bg-teal-600 text-white border-teal-600 shadow-sm'
+                              : 'bg-slate-50 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Invited Users List */}
+                {invitedLoading && invitedList.length === 0 ? (
+                  <div className="flex justify-center py-10">
+                    <div className="w-6 h-6 border-2 border-teal-500 border-t-transparent rounded-full animate-spin" />
+                  </div>
+                ) : invitedList.length === 0 ? (
+                  <div className="text-center py-10 bg-slate-50 rounded-2xl border border-slate-200">
+                    <Users size={28} className="text-slate-300 mx-auto mb-1.5" />
+                    <p className="text-xs font-bold text-slate-500">No invited users found</p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {invitedList.map((iu) => (
+                      <div
+                        key={iu.id}
+                        className="bg-white border border-slate-200 rounded-2xl p-3 shadow-sm space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => fetchDetail(iu.telegram_id)}
+                            className="flex items-center space-x-2.5 min-w-0 flex-1 text-left active:opacity-75"
+                          >
+                            <div className="w-9 h-9 rounded-full bg-teal-500 text-white flex items-center justify-center font-black text-xs shrink-0">
+                              {initial(iu)}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center space-x-1.5 flex-wrap">
+                                <span className="text-xs font-black text-slate-800 truncate">{iu.first_name}</span>
+                                <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-full ${ROLE_COLORS[iu.role] || ROLE_COLORS['user']}`}>{iu.role}</span>
+                                {iu.status === 'inactive' && (
+                                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700">Inactive</span>
+                                )}
+                              </div>
+                              <p className="text-[10px] text-slate-400 font-medium truncate">
+                                @{iu.username} · ID {iu.telegram_id}
+                              </p>
+                              <p className="text-[9px] text-slate-400">Joined {fmtDate(iu.created_at)}</p>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => fetchDetail(iu.telegram_id)}
+                            className="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 text-[10px] font-black shrink-0 active:scale-95"
+                          >
+                            Open →
+                          </button>
+                        </div>
+
+                        {iu.phone_number && (
+                          <a
+                            href={sanitizeTelHref(iu.phone_number)}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              const href = sanitizeTelHref(iu.phone_number || '');
+                              if (href === '#') return;
+                              try { WebApp.HapticFeedback?.impactOccurred('medium'); } catch {}
+                              window.location.href = href;
+                            }}
+                            className="flex items-center justify-between bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 py-1.5 text-[11px] font-black text-emerald-800 no-underline active:scale-[0.99]"
+                          >
+                            <span>📞 {iu.phone_number}</span>
+                            <span className="text-[10px] bg-emerald-600 text-white px-2 py-0.5 rounded-lg">Call</span>
+                          </a>
+                        )}
+
+                        <div className="grid grid-cols-4 gap-1.5 text-center">
+                          <div className="bg-slate-50 rounded-xl py-1.5 px-1">
+                            <p className="text-[8px] font-bold text-slate-400 uppercase">Main</p>
+                            <p className="text-[10px] font-black text-emerald-600">{fmt(iu.main_balance)}</p>
+                          </div>
+                          <div className="bg-slate-50 rounded-xl py-1.5 px-1">
+                            <p className="text-[8px] font-bold text-slate-400 uppercase">Bonus</p>
+                            <p className="text-[10px] font-black text-violet-600">{fmt(iu.bonus_balance)}</p>
+                          </div>
+                          <div className="bg-slate-50 rounded-xl py-1.5 px-1">
+                            <p className="text-[8px] font-bold text-slate-400 uppercase">Deposit ({iu.depositCount})</p>
+                            <p className="text-[10px] font-black text-blue-600">{fmt(iu.totalDeposited)}</p>
+                          </div>
+                          <div className="bg-slate-50 rounded-xl py-1.5 px-1">
+                            <p className="text-[8px] font-bold text-slate-400 uppercase">Wins</p>
+                            <p className="text-[10px] font-black text-amber-600">{fmt(iu.total_wins)}</p>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+
+                    {invitedList.length < invitedTotal && !invitedLoading && (
+                      <button
+                        onClick={() => {
+                          const next = invitedPage + 1;
+                          setInvitedPage(next);
+                          fetchInvitedUsers(selected.telegram_id, invitedSearch, next, invitedSubFilter);
+                        }}
+                        className="w-full py-2 text-xs font-bold text-teal-700 bg-teal-50 rounded-xl border border-teal-200 active:bg-teal-100"
+                      >
+                        Load more ({invitedList.length}/{invitedTotal})
+                      </button>
+                    )}
+                    {invitedLoading && (
+                      <div className="flex justify-center py-3">
+                        <div className="w-5 h-5 border-2 border-teal-500 border-t-transparent rounded-full animate-spin" />
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             ) : selected ? (
               <div className="overflow-y-auto flex-1 px-4 pb-8">
@@ -533,13 +844,21 @@ export default function AdminUsers() {
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center space-x-2">
-                      <p className="font-black text-slate-800 text-sm">{selected.first_name}</p>
-                      <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-full ${ROLE_COLORS[selected.role] || ROLE_COLORS['user']}`}>{selected.role}</span>
-                      {selected.status === 'inactive' && <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700">Inactive</span>}
+                      <p className="font-black text-slate-800 text-sm truncate">{selected.first_name}</p>
+                      <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-full shrink-0 ${ROLE_COLORS[selected.role] || ROLE_COLORS['user']}`}>{selected.role}</span>
+                      {selected.status === 'inactive' && <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 shrink-0">Inactive</span>}
                     </div>
-                    <p className="text-[11px] text-slate-400 font-medium">@{selected.username} · {selected.telegram_id}</p>
+                    <p className="text-[11px] text-slate-400 font-medium truncate">@{selected.username} · {selected.telegram_id}</p>
                     <p className="text-[10px] text-slate-400 mt-0.5">Joined {fmtDate(selected.created_at)}</p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => openInvitedView(selected)}
+                    className="shrink-0 flex flex-col items-center justify-center px-3 py-2 rounded-2xl border border-teal-200 bg-teal-50 hover:bg-teal-100 active:scale-95 transition-all shadow-sm"
+                  >
+                    <span className="text-[10px] font-black text-teal-700 leading-none mb-1">🎁 Invited</span>
+                    <span className="text-sm font-black text-teal-900 leading-none">{selected.invitedCount ?? 0}</span>
+                  </button>
                 </div>
 
                 {/* Clickable Phone Call Card */}
