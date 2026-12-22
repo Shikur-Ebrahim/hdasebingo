@@ -2074,10 +2074,11 @@ router.get('/profit-report', validateTelegramAuth, requireAdmin, async (req, res
 // ─── USER MANAGEMENT ──────────────────────────────────────────────────────────
 
 router.get('/users', async (req, res) => {
-  const { search = '', page = '1', limit = '20', role = 'all' } = req.query;
+  const { search = '', page = '1', limit = '20', role = 'all', phone_filter = 'all' } = req.query;
   const pageNum = Math.max(1, parseInt(page as string));
   const limitNum = Math.min(50, parseInt(limit as string));
   const offset = (pageNum - 1) * limitNum;
+  const phoneFilter = String(phone_filter || 'all').trim().toLowerCase();
 
   const buildUsersQuery = (withLockCol: boolean, withPhoneCol: boolean) => {
     const cols = [
@@ -2095,10 +2096,22 @@ router.get('/users', async (req, res) => {
       query = query.eq('role', role);
     }
 
-    if (search) {
-      const s = String(search).trim();
-      const orParts = [`username.ilike.%${s}%`, `first_name.ilike.%${s}%`, `telegram_id.eq.${s}`];
-      if (withPhoneCol) orParts.push(`phone_number.ilike.%${s}%`);
+    const trimmedSearch = String(search || '').trim();
+    if (withPhoneCol) {
+      if (phoneFilter === 'has') {
+        query = query.not('phone_number', 'is', null).neq('phone_number', '');
+      } else if (phoneFilter === 'none') {
+        if (!trimmedSearch) {
+          query = query.or('phone_number.is.null,phone_number.eq.');
+        } else {
+          query = query.is('phone_number', null);
+        }
+      }
+    }
+
+    if (trimmedSearch) {
+      const orParts = [`username.ilike.%${trimmedSearch}%`, `first_name.ilike.%${trimmedSearch}%`, `telegram_id.eq.${trimmedSearch}`];
+      if (withPhoneCol) orParts.push(`phone_number.ilike.%${trimmedSearch}%`);
       query = query.or(orParts.join(','));
     }
 

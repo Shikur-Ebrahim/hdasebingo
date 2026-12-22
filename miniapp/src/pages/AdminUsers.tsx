@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { ArrowLeft, Search, RefreshCw, Users, ChevronRight, X, Wallet, Gift, ArrowDownCircle, ArrowUpCircle, Shield, UserCheck, AlertCircle, CheckCircle2, Minus, Plus, KeyRound, Eye, EyeOff } from 'lucide-react';
+import { ArrowLeft, Search, RefreshCw, Users, ChevronRight, X, Wallet, Gift, ArrowDownCircle, ArrowUpCircle, Shield, UserCheck, AlertCircle, CheckCircle2, Minus, Plus, KeyRound, Eye, EyeOff, Phone, PhoneOff } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
@@ -49,6 +49,18 @@ const ROLE_COLORS: Record<string, string> = {
 };
 
 type RoleCategory = 'all' | 'user' | 'agent' | 'promoter' | 'inviter' | 'worker' | 'admin';
+type PhoneFilter = 'all' | 'has' | 'none';
+
+const PHONE_FILTER_TABS: { id: PhoneFilter; label: string; emoji: string }[] = [
+  { id: 'all', label: 'All Phones', emoji: '📋' },
+  { id: 'has', label: 'Has Phone', emoji: '📞' },
+  { id: 'none', label: 'No Phone', emoji: '📵' },
+];
+
+function sanitizeTelHref(raw: string): string {
+  const cleaned = String(raw || '').trim().replace(/[^\d+]/g, '');
+  return cleaned ? `tel:${cleaned}` : '#';
+}
 
 const ROLE_TABS: { id: RoleCategory; label: string; icon: string }[] = [
   { id: 'all', label: 'All Users', icon: '👥' },
@@ -78,6 +90,7 @@ export default function AdminUsers() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [selectedRole, setSelectedRole] = useState<RoleCategory>('all');
+  const [phoneFilter, setPhoneFilter] = useState<PhoneFilter>('all');
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<UserDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -110,10 +123,10 @@ export default function AdminUsers() {
     setTimeout(() => setToast(null), 3000);
   };
 
-  const fetchUsers = async (q = search, p = page, r = selectedRole) => {
+  const fetchUsers = async (q = search, p = page, r = selectedRole, pf = phoneFilter) => {
     setLoading(true);
     try {
-      const params = new URLSearchParams({ search: q, page: String(p), limit: String(LIMIT), role: r });
+      const params = new URLSearchParams({ search: q, page: String(p), limit: String(LIMIT), role: r, phone_filter: pf });
       const res = await fetch(`${API_URL}/admin/users?${params}`, { headers: getHeaders() });
       if (res.ok) {
         const data = await res.json();
@@ -150,7 +163,7 @@ export default function AdminUsers() {
     finally { setDetailLoading(false); }
   };
 
-  useEffect(() => { fetchUsers('', 1, 'all'); }, []);
+  useEffect(() => { fetchUsers('', 1, 'all', 'all'); }, []);
 
   const { user } = useGameStore();
   if (!user || (user.role !== 'admin' && !(user.role === 'worker' && user.permissions?.users))) {
@@ -162,7 +175,15 @@ export default function AdminUsers() {
     setSelectedRole(r);
     setPage(1);
     setUsers([]);
-    fetchUsers(search, 1, r);
+    fetchUsers(search, 1, r, phoneFilter);
+  };
+
+  const handlePhoneFilterChange = (pf: PhoneFilter) => {
+    if (phoneFilter === pf) return;
+    setPhoneFilter(pf);
+    setPage(1);
+    setUsers([]);
+    fetchUsers(search, 1, selectedRole, pf);
   };
 
   const handleSearch = (val: string) => {
@@ -171,14 +192,14 @@ export default function AdminUsers() {
     searchTimer.current = setTimeout(() => {
       setPage(1);
       setUsers([]);
-      fetchUsers(val, 1, selectedRole);
+      fetchUsers(val, 1, selectedRole, phoneFilter);
     }, 400);
   };
 
   const loadMore = () => {
     const nextPage = page + 1;
     setPage(nextPage);
-    fetchUsers(search, nextPage, selectedRole);
+    fetchUsers(search, nextPage, selectedRole, phoneFilter);
   };
 
   const adjustBalance = async () => {
@@ -354,7 +375,7 @@ export default function AdminUsers() {
             {total} {selectedRole === 'all' ? 'total users' : `${ROLE_TABS.find(t => t.id === selectedRole)?.label || selectedRole}`}
           </p>
         </div>
-        <button onClick={() => { setPage(1); setUsers([]); fetchUsers(search, 1, selectedRole); }} className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 active:scale-90 transition-all">
+        <button onClick={() => { setPage(1); setUsers([]); fetchUsers(search, 1, selectedRole, phoneFilter); }} className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 active:scale-90 transition-all">
           <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
         </button>
       </div>
@@ -365,7 +386,7 @@ export default function AdminUsers() {
           <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
-            placeholder="Search name, username, or Telegram ID..."
+            placeholder="Search name, username, phone, or Telegram ID..."
             value={search}
             onChange={e => handleSearch(e.target.value)}
             className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-8 py-2 text-xs font-medium text-slate-700 outline-none focus:border-violet-400"
@@ -378,8 +399,8 @@ export default function AdminUsers() {
         </div>
       </div>
 
-      {/* ROLE CATEGORIES */}
-      <div className="px-3 py-2 bg-white border-b border-gray-100 shrink-0 shadow-sm">
+      {/* ROLE CATEGORIES & PHONE FILTER */}
+      <div className="px-3 py-2 bg-white border-b border-gray-100 shrink-0 shadow-sm space-y-2">
         <div className="flex items-center space-x-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] py-0.5">
           {ROLE_TABS.map((tab) => {
             const isSelected = selectedRole === tab.id;
@@ -400,6 +421,32 @@ export default function AdminUsers() {
                     {total}
                   </span>
                 )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5">
+          {PHONE_FILTER_TABS.map((tab) => {
+            const active = phoneFilter === tab.id;
+            const activeCls =
+              tab.id === 'has'
+                ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                : tab.id === 'none'
+                ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
+                : 'bg-slate-800 text-white border-slate-800 shadow-sm';
+            return (
+              <button
+                key={tab.id}
+                onClick={() => handlePhoneFilterChange(tab.id)}
+                className={`flex items-center justify-center space-x-1 py-1.5 px-2 rounded-xl border text-[11px] font-black transition-all active:scale-95 ${
+                  active
+                    ? activeCls
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <span>{tab.emoji}</span>
+                <span className="truncate">{tab.label}</span>
               </button>
             );
           })}
@@ -491,12 +538,48 @@ export default function AdminUsers() {
                       {selected.status === 'inactive' && <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700">Inactive</span>}
                     </div>
                     <p className="text-[11px] text-slate-400 font-medium">@{selected.username} · {selected.telegram_id}</p>
-                    {selected.phone_number && (
-                      <p className="text-[11px] font-black text-emerald-700 mt-0.5">📞 {selected.phone_number}</p>
-                    )}
                     <p className="text-[10px] text-slate-400 mt-0.5">Joined {fmtDate(selected.created_at)}</p>
                   </div>
                 </div>
+
+                {/* Clickable Phone Call Card */}
+                {selected.phone_number ? (
+                  <a
+                    href={sanitizeTelHref(selected.phone_number)}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      const href = sanitizeTelHref(selected.phone_number || '');
+                      if (href === '#') return;
+                      try {
+                        WebApp.HapticFeedback?.impactOccurred('medium');
+                      } catch {}
+                      window.location.href = href;
+                    }}
+                    className="flex items-center justify-between bg-emerald-50 hover:bg-emerald-100 active:scale-[0.99] border border-emerald-200 rounded-2xl px-3.5 py-2.5 mb-3 transition-all no-underline"
+                  >
+                    <div className="flex items-center space-x-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                        <Phone size={15} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-[9px] font-black text-emerald-700 uppercase tracking-wider">Phone Number</p>
+                        <p className="text-xs font-black text-emerald-950 truncate">{selected.phone_number}</p>
+                      </div>
+                    </div>
+                    <span className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-black shrink-0 shadow-sm">
+                      📞 Call Now
+                    </span>
+                  </a>
+                ) : (
+                  <div className="flex items-center space-x-2.5 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2 mb-3">
+                    <div className="w-7 h-7 rounded-xl bg-slate-200 text-slate-500 flex items-center justify-center shrink-0">
+                      <PhoneOff size={13} />
+                    </div>
+                    <div>
+                      <p className="text-[10px] font-bold text-slate-500">Phone Number Not Set</p>
+                    </div>
+                  </div>
+                )}
 
                 {/* Balance Stats */}
                 <div className="grid grid-cols-2 gap-2 mb-4">
