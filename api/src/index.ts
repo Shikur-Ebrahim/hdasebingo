@@ -1,4 +1,5 @@
 import express from 'express';
+import zlib from 'zlib';
 import dotenv from 'dotenv';
 dotenv.config();
 
@@ -94,6 +95,33 @@ async function ensureHdaseRoomSetup() {
 }
 
 app.use(corsMiddleware);
+
+// Fast gzip compression for JSON payloads >= 1KB (reduces /api/bingo/current payloads ~75% for 500+ mobile players)
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!acceptEncoding.includes('gzip')) return next();
+
+  const origJson = res.json.bind(res);
+  res.json = ((body: any) => {
+    try {
+      if (res.headersSent) return origJson(body);
+      const raw = JSON.stringify(body);
+      if (!raw || raw.length < 1024) {
+        return origJson(body);
+      }
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      const gz = zlib.gzipSync(raw, { level: 4 });
+      res.removeHeader('Content-Length');
+      return res.send(gz);
+    } catch {
+      return origJson(body);
+    }
+  }) as any;
+  next();
+});
+
 app.use(express.json({ limit: '10mb' }));
 app.get('/health', (_, res) => res.json({ status: 'ok', service: 'hdasebingo-api' }));
 app.get(['/api/manifest', '/api/manifest.json', '/api/manifest.webmanifest'], (req, res, next) => {

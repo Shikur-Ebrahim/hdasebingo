@@ -1214,7 +1214,15 @@ export function buildTargetWinPlan(
 
   if (allScoredOptions.length === 0) return null;
 
-  let pool = allScoredOptions.filter((o) => o.family === chosenFamily);
+  const oppCount = opponents.length;
+  const isSysPseudo = rule.id === 'syswin_daily_window';
+
+  // For dense real crowds (>= 80 real cartelas) in Bot-Only mode, prefer lowest-overlap 4-ball patterns first
+  // so a system bot can complete cleanly before real players saturate all 75 balls.
+  let pool =
+    isSysPseudo && oppCount >= 80
+      ? allScoredOptions.filter((o) => o.family === 'outer_corners' || o.family === 'inner_corners')
+      : allScoredOptions.filter((o) => o.family === chosenFamily);
   if (pool.length === 0) pool = allScoredOptions;
 
   pool.sort((a, b) => {
@@ -1225,15 +1233,23 @@ export function buildTargetWinPlan(
   const topSliceCount = chosenFamily === 'line' ? Math.min(4, pool.length) : Math.min(Math.max(1, targetCartelas.length > 20 ? 3 : targetCartelas.length), pool.length);
   const chosen = pool[Math.floor(Math.random() * Math.max(1, topSliceCount))];
 
-  // Longer, organic call length when System-Only is active so games feel extended without real players completing any pattern:
-  // - Targeted Real Player: 10-16 balls (or 12-17 for small tables)
-  // - System-Only (Bot-Only): 14-21 balls when real crowd allows, adapting smoothly downward for very heavy real crowds
-  const isSysPseudo = rule.id === 'syswin_daily_window';
-  const oppCount = opponents.length;
+  // Crowd-adaptive call length when System-Only is active:
+  // - 0-40 real cartelas (current normal traffic): 14-23 organic longer calls
+  // - 40-120 real cartelas: 10-15 calls
+  // - 120-500 real cartelas (heavy crowd scaling): 7-12 calls so a bot always wins before real cards fill safe headroom
   let minCalls = isSysPseudo ? 14 : 11;
   let maxCalls = isSysPseudo ? 21 : 16;
   if (isSysPseudo) {
-    if (oppCount >= 40) {
+    if (oppCount >= 220) {
+      minCalls = 7;
+      maxCalls = 10;
+    } else if (oppCount >= 120) {
+      minCalls = 8;
+      maxCalls = 12;
+    } else if (oppCount >= 80) {
+      minCalls = 10;
+      maxCalls = 13;
+    } else if (oppCount >= 40) {
       minCalls = 11;
       maxCalls = 15;
     } else if (oppCount >= 18) {
@@ -1267,6 +1283,10 @@ export function buildTargetWinPlan(
     }
   }
 
+  const minFloor = isSysPseudo
+    ? (oppCount >= 220 ? 7 : oppCount >= 120 ? 8 : oppCount >= 80 ? 10 : 11)
+    : 10;
+
   return {
     gameId,
     ruleId: rule.id,
@@ -1275,7 +1295,7 @@ export function buildTargetWinPlan(
     patternType: chosen.type,
     patternLabel: chosen.label,
     targetNumbers: [...chosen.nums],
-    targetTotalCalls: Math.max(isSysPseudo ? 11 : 10, chosen.nums.length + 5, targetTotalCalls),
+    targetTotalCalls: Math.max(minFloor, chosen.nums.length + (oppCount >= 80 && isSysPseudo ? 3 : 5), targetTotalCalls),
     allTargetPatternSets,
     systemOnlyMode: isSysPseudo,
   };
@@ -1479,13 +1499,40 @@ export function selectTargetedNextNumber(
     const zeroDangerUncalledCount = safeFromAllOpponents.length;
     const realThreatCount = uncalled.reduce((acc, b) => acc + (realDangerCount[b] > 0 ? 1 : 0), 0);
     const superCleanSafeBalls = safeUniverse.filter((b) => near2Count[b] === 0 && botWinCount[b] === 0);
-    const minNaturalCalls = options?.earlyCall8Enabled ? 13 : 12;
-    const effectiveTargetCalls = Math.max(plan.targetTotalCalls, minNaturalCalls);
+    const realOpponentCount = opponents.length;
+
+    // Crowd-adaptive minimum calls:
+    // - 0-59 real cartelas: stay at organic 12-13+ calls
+    // - 60-500 real cartelas: scale minimum floor smoothly down so bots always finish before real danger saturates 75 balls
+    const baseMinNatural = options?.earlyCall8Enabled ? 13 : 12;
+    const minNaturalCalls =
+      realOpponentCount >= 220
+        ? 6
+        : realOpponentCount >= 140
+        ? 7
+        : realOpponentCount >= 90
+        ? 9
+        : realOpponentCount >= 55
+        ? 10
+        : baseMinNatural;
+    const effectiveTargetCalls =
+      realOpponentCount >= 80
+        ? Math.max(minNaturalCalls, Math.min(plan.targetTotalCalls, minNaturalCalls + 3))
+        : Math.max(plan.targetTotalCalls, minNaturalCalls);
+
+    const zeroDangerFloor =
+      realOpponentCount >= 60
+        ? Math.min(48, Math.max(24, Math.floor(realOpponentCount * 0.25)))
+        : 22;
+    const superCleanFloor = realOpponentCount >= 80 ? 8 : 4;
+    const realThreatCeiling = realOpponentCount >= 80 ? 3 : 4;
+
     // Low headroom means real players are getting close -> finish cleanly with a bot win NOW!
     const headroomLow =
-      zeroDangerUncalledCount <= 22 ||
-      superCleanSafeBalls.length <= 4 ||
-      realThreatCount >= 4;
+      zeroDangerUncalledCount <= zeroDangerFloor ||
+      superCleanSafeBalls.length <= superCleanFloor ||
+      realThreatCount >= realThreatCeiling ||
+      (realOpponentCount >= 100 && safeBotWinBalls.length > 0 && zeroDangerUncalledCount <= 42);
 
     // 1A. Finish cleanly with a System Bot win once we hit longer target calls OR real safety margin tightens
     if (safeBotWinBalls.length > 0) {
@@ -1494,7 +1541,7 @@ export function selectTargetedNextNumber(
         const rankedWins = [...safeBotWinBalls].sort((a, b) => {
           if (realDangerCount[a] !== realDangerCount[b]) return realDangerCount[a] - realDangerCount[b];
           if (near2Count[a] !== near2Count[b]) return near2Count[a] - near2Count[b];
-          if (botWinCount[a] !== botWinCount[b]) return botWinCount[a] - botWinCount[b];
+          if (botWinCount[a] !== botWinCount[b]) return botWinCount[b] - botWinCount[a];
           return Math.random() - 0.5;
         });
         return rankedWins[0];
@@ -1503,7 +1550,7 @@ export function selectTargetedNextNumber(
 
     // 1B. Hold & pace naturally across longer calls while zero real players fulfill Bingo!
     // Prefer balls that do NOT prematurely finish a bot below `minNaturalCalls` while plenty of safe fillers exist,
-    // and weave primary bot's balls slowly toward `effectiveTargetCalls`.
+    // and weave primary bot's balls toward `effectiveTargetCalls` (faster under heavy 80-500 real crowds).
     const nonFinishingFillers = safeUniverse.filter((b) => botWinCount[b] === 0 && !remPattern.includes(b));
     const bestCleanFillers = superCleanSafeBalls.filter((b) => !remPattern.includes(b));
     const fillerPool = bestCleanFillers.length > 0 ? bestCleanFillers : nonFinishingFillers;
@@ -1511,12 +1558,15 @@ export function selectTargetedNextNumber(
     const nonFinishingPlanBalls = remPattern.filter((b) => dangerCount[b] === 0 && botWinCount[b] === 0);
     const safePlanBalls = remPattern.filter((b) => dangerCount[b] === 0);
 
-    // If still below desired longer call window and safe fillers exist, stay in safe non-threatening fillers (~65% filler, ~35% advancing)
+    const holdChance = realOpponentCount >= 140 ? 0.15 : realOpponentCount >= 80 ? 0.32 : 0.62;
+    const boostMinCall = realOpponentCount >= 80 ? 2 : 6;
+
+    // If still below desired longer call window and safe fillers exist, stay in safe non-threatening fillers (~62% for <=80 real, ~15-32% for heavy crowds)
     if (called.length + 1 < effectiveTargetCalls && !headroomLow) {
-      if (fillerPool.length > 0 && (nonFinishingPlanBalls.length === 0 || remPattern.length <= 1 || Math.random() < 0.62)) {
-        // Keep at least some bots advancing slightly from 3-away -> 2-away -> 1-away so a safe bot win is guaranteed ready when needed!
+      if (fillerPool.length > 0 && (nonFinishingPlanBalls.length === 0 || remPattern.length <= 1 || Math.random() < holdChance)) {
+        // Keep at least some bots advancing from 3-away -> 2-away -> 1-away so a safe bot win is guaranteed ready when needed!
         const mildAdvance = fillerPool.filter((b) => bot1AwayBoost[b] > 0 || bot2AwayBoost[b] > 0);
-        return pickBestFromList(mildAdvance.length > 0 && called.length >= 6 ? mildAdvance : fillerPool);
+        return pickBestFromList(mildAdvance.length > 0 && called.length >= boostMinCall ? mildAdvance : fillerPool);
       }
       if (nonFinishingPlanBalls.length > 0) {
         return pickBestFromList(nonFinishingPlanBalls);

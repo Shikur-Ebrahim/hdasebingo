@@ -782,10 +782,6 @@ export default function BingoGame() {
   const serverClockOffsetRef = useRef<number>(0);
   const isPoolsPollInFlightRef = useRef<boolean>(false);
   const isStatePollInFlightRef = useRef<boolean>(false);
-  // ── INSTANT "taken cartela" realtime sync: other users' & bots' picks/cancels mark seats ✕ on every screen in ~200ms ──
-  const rtPendingTaken = useRef<Set<number>>(new Set());
-  const rtPendingRemoved = useRef<Set<number>>(new Set());
-  const rtFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateFetchSeqRef = useRef<number>(0);
   const stateAbortCtrlRef = useRef<AbortController | null>(null);
   const readyBoardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1177,72 +1173,12 @@ export default function BingoGame() {
 
   useEffect(() => { if (selectedStake) fetchState(true); }, [selectedStake, fetchState]);
 
-  // ── INSTANT "CARTELA GRABBED" SYNC: when ANY user or bot takes/releases a cartela,
-  // mark it ✕ on every connected screen within ~150ms — no waiting for the 1s poll! ──
+  // ── SCALE-SAFE SEAT SYNC: We intentionally DO NOT subscribe every connected player to
+  // `bingo_players` Postgres Realtime (at 500 real + 500 bot players per stake, per-row CDC
+  // broadcasts 500,000+ messages/round). Instead, `bingo-rt` listens to single-row `bingo_games`
+  // state updates, optimistic UI marks taps instantly, and the 450ms-cached `/bingo/current`
+  // poll refreshes all taken cartelas smoothly with minimal server/network load. ──
   const activeRtGameId = game?.id || gameIdRef.current || null;
-
-  const flushRtTaken = useCallback(() => {
-    const addArr = Array.from(rtPendingTaken.current);
-    const delArr = Array.from(rtPendingRemoved.current);
-    rtPendingTaken.current.clear();
-    rtPendingRemoved.current.clear();
-    if (addArr.length === 0 && delArr.length === 0) return;
-    setTaken(prev => {
-      let next = prev;
-      if (addArr.length > 0) next = Array.from(new Set([...next, ...addArr]));
-      if (delArr.length > 0) {
-        const stillMine = new Set(myCartelasRef.current.map(c => c.cartela_number));
-        next = next.filter(n => !delArr.includes(n) || stillMine.has(n));
-      }
-      return next;
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!selectedStake || !activeRtGameId) return;
-    const onInsert = (payload: any) => {
-      const gid = String(payload?.new?.game_id || '');
-      if (gid && gameIdRef.current && gid !== gameIdRef.current) {
-        // A different game started — the table we were on just flipped
-        fetchStateRef.current(true);
-        return;
-      }
-      const seat = Number(payload?.new?.cartela_number);
-      if (!seat) return;
-      rtPendingRemoved.current.delete(seat);
-      rtPendingTaken.current.add(seat);
-      if (!rtFlushTimerRef.current) {
-        rtFlushTimerRef.current = setTimeout(() => {
-          rtFlushTimerRef.current = null;
-          flushRtTaken();
-        }, 150); // ~150ms batch so bursty bot insert waves collapse into ONE re-render
-      }
-    };
-    const onDelete = (payload: any) => {
-      const gid = String(payload?.old?.game_id || '');
-      if (gid && gameIdRef.current && gid !== gameIdRef.current) return;
-      const seat = Number(payload?.old?.cartela_number);
-      if (!seat) return;
-      rtPendingTaken.current.delete(seat);
-      rtPendingRemoved.current.add(seat);
-      if (!rtFlushTimerRef.current) {
-        rtFlushTimerRef.current = setTimeout(() => {
-          rtFlushTimerRef.current = null;
-          flushRtTaken();
-        }, 150);
-      }
-    };
-    const ch = supabase.channel(`bingo-players-rt-${activeRtGameId}-${selectedStake}`)
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "bingo_players", filter: `game_id=eq.${activeRtGameId}` }, onInsert)
-      .on("postgres_changes", { event: "DELETE", schema: "public", table: "bingo_players", filter: `game_id=eq.${activeRtGameId}` }, onDelete)
-      .subscribe();
-    return () => {
-      if (rtFlushTimerRef.current) { clearTimeout(rtFlushTimerRef.current); rtFlushTimerRef.current = null; }
-      rtPendingTaken.current.clear();
-      rtPendingRemoved.current.clear();
-      supabase.removeChannel(ch);
-    };
-  }, [selectedStake, activeRtGameId, flushRtTaken]);
 
   useEffect(() => {
     if (!selectedStake) return;

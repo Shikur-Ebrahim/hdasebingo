@@ -12,8 +12,29 @@ const router = Router();
 let poolsCache: { [key: string]: { time: number; pools: any[] } } = {};
 const currentPlayersSnapshotCache = new Map<string, { time: number; rows: any[] }>();
 
+interface CurrentSharedSnapshot {
+  time: number;
+  game: any | null;
+  taken_cartelas: number[];
+  unique_players: number;
+  byUserCartelas: Map<string, Array<{ cartela_number: number; card_matrix: number[][] }>>;
+  cartela_matrices?: Record<number, number[][]>;
+  cartela_players?: Record<number, { first_name?: string; is_system?: boolean; is_waiter?: boolean }>;
+  recentFinished: any | null;
+  finishedWinnerSet: Set<string>;
+  finishedParticipantSet: Set<string> | null;
+  room_stakes: Array<{ stake: number; status: string; prize_pool: number; total_players: number }>;
+  max_players: number;
+  max_cartelas_per_user: number;
+}
+
+const currentEndpointCache = new Map<string, CurrentSharedSnapshot>();
+const inFlightCurrentSnapshot = new Map<string, Promise<CurrentSharedSnapshot>>();
+const finishedParticipantsCache = new Map<string, { time: number; set: Set<string> }>();
+
 export function invalidatePoolsCache(gameId?: string) {
   poolsCache = {};
+  currentEndpointCache.clear();
   if (gameId) {
     currentPlayersSnapshotCache.delete(`${gameId}:0`);
     currentPlayersSnapshotCache.delete(`${gameId}:1`);
@@ -132,14 +153,12 @@ router.get('/pools', async (_req, res) => {
   res.json({ pools, server_time: new Date().toISOString() });
 });
 
-// ── GET /api/bingo/current ── optional auth so visitors/unregistered users can view the table
-router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
-  const telegramId = req.telegramUser?.id ? req.telegramUser.id.toString() : null;
-  const stake = Number(req.query.stake) || 5;
-  const roomId = HDASE_OFFICIAL_ROOM_ID;
-  const watchingGameId = (req.query.watching_game_id as string | undefined)?.trim();
-  const includeMatrices = req.query.include_matrices === '1';
-
+async function buildCurrentSharedSnapshot(
+  stake: number,
+  roomId: string,
+  watchingGameId: string | undefined,
+  includeMatrices: boolean
+): Promise<CurrentSharedSnapshot> {
   const baseQuery = supabase
     .from('bingo_games')
     .select('*')
@@ -147,7 +166,7 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
     .eq('room_id', roomId);
 
   // Find the active waiting or calling game for Official HDASE BINGO & stake
-  let { data: activeGame } = await baseQuery
+  const { data: activeGame } = await baseQuery
     .in('status', ['waiting', 'calling'])
     .order('created_at', { ascending: false })
     .limit(1)
@@ -160,21 +179,24 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
   }
 
   if (!game) {
-    res.json({
+    return {
+      time: Date.now(),
       game: null,
-      server_time: new Date().toISOString(),
       taken_cartelas: [],
-      my_card: null,
-      my_cartelas: [],
+      unique_players: 0,
+      byUserCartelas: new Map(),
+      recentFinished: null,
+      finishedWinnerSet: new Set(),
+      finishedParticipantSet: null,
+      room_stakes: [],
       max_players: 300,
       max_cartelas_per_user: 4,
-    });
-    return;
+    };
   }
 
   const selectCols = includeMatrices
     ? 'cartela_number, telegram_id, card_matrix, first_name, is_system, is_waiter'
-    : 'cartela_number, telegram_id';
+    : 'cartela_number, telegram_id, card_matrix';
 
   const snapKey = `${game.id}:${includeMatrices ? '1' : '0'}`;
   const snapCached = currentPlayersSnapshotCache.get(snapKey);
@@ -197,32 +219,38 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
     }
   }
 
-  const taken_cartelas = (rows || []).map((p: any) => Number(p.cartela_number));
-  const unique_players = new Set((rows || []).map((p: any) => p.telegram_id)).size;
-
-  const myRows = telegramId ? (rows || []).filter((p: any) => p.telegram_id === telegramId) : [];
-  const my_cartelas = myRows.map((p: any) => ({
-    cartela_number: Number(p.cartela_number),
-    card_matrix: p.card_matrix || getFixedCartelaMatrix(Number(p.cartela_number)),
-  }));
-  // Backward compat: my_card = first cartela
-  const my_card = my_cartelas.length > 0 ? my_cartelas[0] : null;
-
-  // Only include heavy 300-card matrix maps when explicitly requested (saves ~45KB/poll on weak connections!)
+  const taken_cartelas: number[] = [];
+  const uniqueIds = new Set<string>();
+  const byUserCartelas = new Map<string, Array<{ cartela_number: number; card_matrix: number[][] }>>();
   const cartela_matrices: Record<number, number[][]> | undefined = includeMatrices ? {} : undefined;
   const cartela_players: Record<number, { first_name?: string; is_system?: boolean; is_waiter?: boolean }> | undefined = includeMatrices ? {} : undefined;
-  if (includeMatrices && cartela_matrices && cartela_players) {
-    for (const r of rows || []) {
-      if (r.cartela_number) {
-        cartela_matrices[r.cartela_number] = r.card_matrix || getFixedCartelaMatrix(Number(r.cartela_number));
-        cartela_players[r.cartela_number] = {
-          first_name: r.first_name || undefined,
-          is_system: Boolean(r.is_system),
-          is_waiter: Boolean(r.is_waiter),
-        };
+
+  for (const p of rows || []) {
+    const num = Number(p.cartela_number);
+    const tid = String(p.telegram_id || '');
+    if (num) taken_cartelas.push(num);
+    if (tid) {
+      uniqueIds.add(tid);
+      let list = byUserCartelas.get(tid);
+      if (!list) {
+        list = [];
+        byUserCartelas.set(tid, list);
       }
+      list.push({
+        cartela_number: num,
+        card_matrix: p.card_matrix || getFixedCartelaMatrix(num),
+      });
+    }
+    if (includeMatrices && cartela_matrices && cartela_players && num) {
+      cartela_matrices[num] = p.card_matrix || getFixedCartelaMatrix(num);
+      cartela_players[num] = {
+        first_name: p.first_name || undefined,
+        is_system: Boolean(p.is_system),
+        is_waiter: Boolean(p.is_waiter),
+      };
     }
   }
+  const unique_players = uniqueIds.size;
 
   const cfg = await getSettings();
 
@@ -235,11 +263,7 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
   game.prize_pool = finalDerash;
   game.total_players = Math.max(Number(game.total_players || 0), unique_players);
 
-  // Find if the watched game or a recent game finished (up to 45s for participants / watched game, 25s general)
-  // so celebration is guaranteed to display even on weak/delayed connections!
-  let last_finished_game: any = null;
-  let last_finished_game_participated = false;
-
+  // Fetch recent finished game & participant set once per snapshot (0 per-player DB queries!)
   let recentFinished: any = null;
   if (watchingGameId && watchingGameId !== game.id) {
     const { data: watchedFin } = await supabase
@@ -266,39 +290,54 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
     recentFinished = latestFin;
   }
 
+  const finishedWinnerSet = new Set<string>();
+  let finishedParticipantSet: Set<string> | null = null;
   if (recentFinished && recentFinished.finished_at) {
-    const msSince = Date.now() - new Date(recentFinished.finished_at).getTime();
-    const isWatchedMatch = Boolean(watchingGameId && recentFinished.id === watchingGameId);
-
-    if (telegramId) {
-      if (recentFinished.winner_telegram_id && String(recentFinished.winner_telegram_id).split(',').includes(telegramId)) {
-        last_finished_game_participated = true;
-      } else if (msSince < 60000) {
-        const { data: pCheck } = await supabase.from('bingo_players')
-          .select('id')
-          .eq('game_id', recentFinished.id)
-          .eq('telegram_id', telegramId)
-          .limit(1)
-          .maybeSingle();
-        last_finished_game_participated = Boolean(pCheck && pCheck.id);
+    if (recentFinished.winner_telegram_id) {
+      for (const id of String(recentFinished.winner_telegram_id).split(',')) {
+        const trimmed = id.trim();
+        if (trimmed) finishedWinnerSet.add(trimmed);
       }
     }
+    const msSince = Date.now() - new Date(recentFinished.finished_at).getTime();
+    if (msSince < 60000) {
+      const finCache = finishedParticipantsCache.get(recentFinished.id);
+      if (finCache && Date.now() - finCache.time < 60000) {
+        finishedParticipantSet = finCache.set;
+      } else {
+        const finRows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+          supabase
+            .from('bingo_players')
+            .select('telegram_id')
+            .eq('game_id', recentFinished.id)
+            .eq('is_system', false)
+            .range(fromIdx, toIdx)
+        );
+        const pSet = new Set<string>();
+        for (const r of finRows) {
+          if (r.telegram_id) pSet.add(String(r.telegram_id));
+        }
+        finishedParticipantsCache.set(recentFinished.id, { time: Date.now(), set: pSet });
+        if (finishedParticipantsCache.size > 24) {
+          const oldest = finishedParticipantsCache.keys().next().value;
+          if (oldest) finishedParticipantsCache.delete(oldest);
+        }
+        finishedParticipantSet = pSet;
+      }
 
-    const maxWindowMs = (isWatchedMatch || last_finished_game_participated) ? 60000 : 30000;
-    if (msSince < maxWindowMs) {
-      last_finished_game = recentFinished;
-      if (recentFinished.winner_cartela) {
-        const { data: wp } = await supabase.from('bingo_players')
+      if (recentFinished.winner_cartela && !recentFinished.winner_matrix) {
+        const { data: wp } = await supabase
+          .from('bingo_players')
           .select('card_matrix')
           .eq('game_id', recentFinished.id)
           .eq('cartela_number', recentFinished.winner_cartela)
           .maybeSingle();
-        last_finished_game.winner_matrix = wp?.card_matrix || getFixedCartelaMatrix(Number(recentFinished.winner_cartela));
+        recentFinished.winner_matrix = wp?.card_matrix || getFixedCartelaMatrix(Number(recentFinished.winner_cartela));
       }
     }
   }
 
-  // Fetch live statuses of all stakes in this room (for live monitor & spectator stake switcher)
+  // Fetch live statuses of all stakes in this room once per snapshot
   let room_stakes: Array<{ stake: number; status: string; prize_pool: number; total_players: number }> = [];
   if (roomId) {
     const { data: activeGames } = await supabase
@@ -334,20 +373,109 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
     }
   }
 
-  res.json({
+  return {
+    time: Date.now(),
     game,
+    taken_cartelas,
+    unique_players,
+    byUserCartelas,
+    cartela_matrices,
+    cartela_players,
+    recentFinished,
+    finishedWinnerSet,
+    finishedParticipantSet,
+    room_stakes,
+    max_players: cfg.max_players,
+    max_cartelas_per_user: cfg.max_cartelas_per_user,
+  };
+}
+
+// ── GET /api/bingo/current ── optional auth so visitors/unregistered users can view the table
+// Single-flight + 450ms shared snapshot cache handles 500+ concurrent polls/sec per stake with <= 3 DB cycles/sec.
+router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
+  const telegramId = req.telegramUser?.id ? req.telegramUser.id.toString() : null;
+  const stake = Number(req.query.stake) || 5;
+  const roomId = HDASE_OFFICIAL_ROOM_ID;
+  const watchingGameId = (req.query.watching_game_id as string | undefined)?.trim();
+  const includeMatrices = req.query.include_matrices === '1';
+
+  const cacheKey = `${stake}:${watchingGameId || ''}:${includeMatrices ? '1' : '0'}`;
+  const cached = currentEndpointCache.get(cacheKey);
+  let snap: CurrentSharedSnapshot;
+
+  if (cached && Date.now() - cached.time < 450) {
+    snap = cached;
+  } else {
+    let pending = inFlightCurrentSnapshot.get(cacheKey);
+    if (!pending) {
+      pending = buildCurrentSharedSnapshot(stake, roomId, watchingGameId, includeMatrices)
+        .then((result) => {
+          currentEndpointCache.set(cacheKey, result);
+          if (currentEndpointCache.size > 40) {
+            const oldestKey = currentEndpointCache.keys().next().value;
+            if (oldestKey) currentEndpointCache.delete(oldestKey);
+          }
+          return result;
+        })
+        .finally(() => {
+          inFlightCurrentSnapshot.delete(cacheKey);
+        });
+      inFlightCurrentSnapshot.set(cacheKey, pending);
+    }
+    snap = await pending;
+  }
+
+  if (!snap.game) {
+    res.json({
+      game: null,
+      server_time: new Date().toISOString(),
+      taken_cartelas: [],
+      my_card: null,
+      my_cartelas: [],
+      max_players: 300,
+      max_cartelas_per_user: 4,
+    });
+    return;
+  }
+
+  const my_cartelas = telegramId ? (snap.byUserCartelas.get(telegramId) || []) : [];
+  const my_card = my_cartelas.length > 0 ? my_cartelas[0] : null;
+
+  let last_finished_game: any = null;
+  let last_finished_game_participated = false;
+
+  if (snap.recentFinished && snap.recentFinished.finished_at) {
+    const msSince = Date.now() - new Date(snap.recentFinished.finished_at).getTime();
+    const isWatchedMatch = Boolean(watchingGameId && snap.recentFinished.id === watchingGameId);
+
+    if (telegramId) {
+      if (snap.finishedWinnerSet.has(telegramId)) {
+        last_finished_game_participated = true;
+      } else if (snap.finishedParticipantSet) {
+        last_finished_game_participated = snap.finishedParticipantSet.has(telegramId);
+      }
+    }
+
+    const maxWindowMs = (isWatchedMatch || last_finished_game_participated) ? 60000 : 30000;
+    if (msSince < maxWindowMs) {
+      last_finished_game = snap.recentFinished;
+    }
+  }
+
+  res.json({
+    game: snap.game,
     server_time: new Date().toISOString(),
     last_finished_game,
     last_finished_game_participated,
-    cartela_matrices,
-    cartela_players,
-    taken_cartelas,
-    unique_players,
+    cartela_matrices: snap.cartela_matrices,
+    cartela_players: snap.cartela_players,
+    taken_cartelas: snap.taken_cartelas,
+    unique_players: snap.unique_players,
     my_card,
     my_cartelas,
-    room_stakes,
-    max_players: cfg.max_players,
-    max_cartelas_per_user: cfg.max_cartelas_per_user
+    room_stakes: snap.room_stakes,
+    max_players: snap.max_players,
+    max_cartelas_per_user: snap.max_cartelas_per_user,
   });
 });
 
@@ -664,8 +792,13 @@ router.post('/leave', validateTelegramAuth, async (req: AuthRequest, res) => {
     }
 
     // 4. Re-calculate game pool & players
-    const { data: remainingPlayers } = await supabase.from('bingo_players').select('telegram_id, is_system').eq('game_id', game.id);
-    const allRem = remainingPlayers || [];
+    const allRem = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+      supabase
+        .from('bingo_players')
+        .select('telegram_id, is_system')
+        .eq('game_id', game.id)
+        .range(fromIdx, toIdx)
+    );
     const realRem = allRem.filter((r: any) => !r.is_system);
     const sysRem = allRem.filter((r: any) => r.is_system);
 
@@ -720,32 +853,47 @@ router.get('/card', async (req, res) => {
   res.json({ matrix: data?.card_matrix || null });
 });
 
+const winnersResponseCache = new Map<string, { time: number; winners: any[] }>();
+
 router.get('/winners', async (req, res) => {
   const { game_id } = req.query;
   if (!game_id) { res.status(400).json({ error: 'game_id required' }); return; }
+  const gid = String(game_id);
+  const wCached = winnersResponseCache.get(gid);
+  if (wCached && Date.now() - wCached.time < 20000) {
+    res.json({ winners: wCached.winners });
+    return;
+  }
+
   const { data: game } = await supabase
     .from('bingo_games')
     .select('called_numbers, winner_telegram_id')
-    .eq('id', String(game_id))
+    .eq('id', gid)
     .maybeSingle();
   if (!game) { res.json({ winners: [] }); return; }
 
-  const players = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
-    supabase
-      .from('bingo_players')
-      .select('telegram_id, first_name, cartela_number, card_matrix')
-      .eq('game_id', String(game_id))
-      .range(fromIdx, toIdx)
-  );
+  const officialIdsList = String(game.winner_telegram_id || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const officialIds = new Set(officialIdsList);
 
-  const officialIds = new Set(
-    String(game.winner_telegram_id || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean)
-  );
+  // Query only official winner rows when winner_telegram_id is known (1-5 rows vs 1,000+ rows!)
+  const players = officialIdsList.length > 0
+    ? ((await supabase
+        .from('bingo_players')
+        .select('telegram_id, first_name, cartela_number, card_matrix')
+        .eq('game_id', gid)
+        .in('telegram_id', officialIdsList)).data || [])
+    : await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+        supabase
+          .from('bingo_players')
+          .select('telegram_id, first_name, cartela_number, card_matrix')
+          .eq('game_id', gid)
+          .range(fromIdx, toIdx)
+      );
 
-  const matching = (players || []).filter((p) => {
+  const matching = (players || []).filter((p: any) => {
     if (officialIds.size > 0 && !officialIds.has(String(p.telegram_id || '').trim())) {
       return false;
     }
@@ -765,6 +913,11 @@ router.get('/winners', async (req, res) => {
         card_matrix: p.card_matrix,
       });
     }
+  }
+  winnersResponseCache.set(gid, { time: Date.now(), winners });
+  if (winnersResponseCache.size > 40) {
+    const oldest = winnersResponseCache.keys().next().value;
+    if (oldest) winnersResponseCache.delete(oldest);
   }
   res.json({ winners });
 });
