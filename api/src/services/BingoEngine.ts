@@ -74,22 +74,51 @@ export function generateBingoCard(seat?: number): number[][] {
   return getFixedCartelaMatrix(typeof seat === 'number' && seat > 0 ? seat : 1);
 }
 
+export function buildCalledMask(called: number[]): Uint8Array {
+  const mask = new Uint8Array(76);
+  for (let i = 0; i < called.length; i++) {
+    const n = Number(called[i]);
+    if (n >= 1 && n <= 75) mask[n] = 1;
+  }
+  return mask;
+}
+
+export function checkBingoWithMask(card: number[][], mask: Uint8Array): boolean {
+  if (!card || card.length < 5) return false;
+  const r0 = card[0]; const r1 = card[1]; const r2 = card[2]; const r3 = card[3]; const r4 = card[4];
+  if (!r0 || !r1 || !r2 || !r3 || !r4) return false;
+  const hit = (v: number) => v === 0 || (v >= 1 && v <= 75 && mask[v] === 1);
+
+  // 5 Rows
+  if (hit(r0[0]) && hit(r0[1]) && hit(r0[2]) && hit(r0[3]) && hit(r0[4])) return true;
+  if (hit(r1[0]) && hit(r1[1]) && hit(r1[2]) && hit(r1[3]) && hit(r1[4])) return true;
+  if (hit(r2[0]) && hit(r2[1]) && hit(r2[2]) && hit(r2[3]) && hit(r2[4])) return true;
+  if (hit(r3[0]) && hit(r3[1]) && hit(r3[2]) && hit(r3[3]) && hit(r3[4])) return true;
+  if (hit(r4[0]) && hit(r4[1]) && hit(r4[2]) && hit(r4[3]) && hit(r4[4])) return true;
+
+  // 5 Columns
+  if (hit(r0[0]) && hit(r1[0]) && hit(r2[0]) && hit(r3[0]) && hit(r4[0])) return true;
+  if (hit(r0[1]) && hit(r1[1]) && hit(r2[1]) && hit(r3[1]) && hit(r4[1])) return true;
+  if (hit(r0[2]) && hit(r1[2]) && hit(r2[2]) && hit(r3[2]) && hit(r4[2])) return true;
+  if (hit(r0[3]) && hit(r1[3]) && hit(r2[3]) && hit(r3[3]) && hit(r4[3])) return true;
+  if (hit(r0[4]) && hit(r1[4]) && hit(r2[4]) && hit(r3[4]) && hit(r4[4])) return true;
+
+  // Diagonals
+  if (hit(r0[0]) && hit(r1[1]) && hit(r2[2]) && hit(r3[3]) && hit(r4[4])) return true;
+  if (hit(r0[4]) && hit(r1[3]) && hit(r2[2]) && hit(r3[1]) && hit(r4[0])) return true;
+
+  // Outer 4 corners
+  if (hit(r0[0]) && hit(r0[4]) && hit(r4[0]) && hit(r4[4])) return true;
+
+  // Inner 4 corners (2nd frame)
+  if (hit(r1[1]) && hit(r1[3]) && hit(r3[1]) && hit(r3[3])) return true;
+
+  return false;
+}
+
 export function checkBingo(card: number[][], called: number[]): boolean {
   if (!card || !called) return false;
-  const calledSet = new Set((called || []).map(Number));
-  const m = (r: number, c: number) => {
-    const val = Number(card[r]?.[c] ?? -1);
-    return val === 0 || calledSet.has(val);
-  };
-  for (let r = 0; r < 5; r++) if ([0,1,2,3,4].every(c => m(r,c))) return true;
-  for (let c = 0; c < 5; c++) if ([0,1,2,3,4].every(r => m(r,c))) return true;
-  if ([0,1,2,3,4].every(i => m(i,i))) return true;
-  if ([0,1,2,3,4].every(i => m(i,4-i))) return true;
-  // Outer 4 corners
-  if (m(0, 0) && m(0, 4) && m(4, 0) && m(4, 4)) return true;
-  // Inner 4 corners (2nd frame / inner corners)
-  if (m(1, 1) && m(1, 3) && m(3, 1) && m(3, 3)) return true;
-  return false;
+  return checkBingoWithMask(card, buildCalledMask(called));
 }
 
 function formatGameId(id: string | null | undefined): string {
@@ -519,9 +548,7 @@ class BingoEngine {
       }
     }
 
-    // 2. When atomic SQL ledger is active, re-verify recent finished real-winner games (last 10 mins)
-    // Because credit_bingo_payout_atomic has UNIQUE(game_id, target_key, payout_type), already-paid winners no-op safely in 1ms!
-    if (this.atomicPayoutRpcAvailable !== true) return;
+    // 2. Re-verify recent finished games (works cleanly under BOTH atomic SQL RPC and CAS fallback)
     try {
       const since10m = new Date(Date.now() - 10 * 60 * 1000).toISOString();
       const { data: recentWins } = await supabase
@@ -533,24 +560,29 @@ class BingoEngine {
         .limit(30);
 
       for (const g of recentWins || []) {
-        const tids = String(g.winner_telegram_id || '')
+        const rawParts = String(g.winner_telegram_id || '')
           .split(',')
           .map((s) => s.trim())
-          .filter((s) => s && !s.startsWith('sys_') && !s.startsWith('10000000'));
+          .filter(Boolean);
+        const tids = rawParts.filter((s) => !s.startsWith('sys_') && !s.startsWith('10000000'));
         if (tids.length === 0) continue;
 
-        const isSplit = tids.length > 1 || String(g.winner_first_name || '').includes(' & ');
+        const isSplit =
+          rawParts.length > 1 ||
+          String(g.winner_telegram_id || '').includes(',') ||
+          String(g.winner_first_name || '').includes(' & ');
         const payoutType = isSplit ? 'split_win' : 'win';
         for (const tid of tids) {
           const dedupKey = `${g.id}:${tid}:${payoutType}`;
           if (this.settledPayoutKeys.has(dedupKey)) continue;
+          if (this.atomicPayoutRpcAvailable !== true && !this.pendingPayoutRetries.has(dedupKey)) continue;
           await this.creditBingoPayoutWithRetry({
             gameId: g.id,
             telegramId: tid,
             amount: Number(g.winner_prize || 0),
             winIncrement: 1,
             payoutType,
-            cartelaNumber: tids.length === 1 ? g.winner_cartela : null,
+            cartelaNumber: rawParts.length === 1 ? g.winner_cartela : null,
           });
         }
       }
@@ -722,7 +754,8 @@ class BingoEngine {
     if (startErr) {
       console.error(`❌ Error starting Game #${formatGameId(game.id)}:`, startErr);
     }
-    invalidatePoolsCache();
+    systemPlayerService.clearWaitingBotCache(game.id);
+    invalidatePoolsCache(game.id);
     console.log(`🎰 Game #${formatGameId(game.id)} started with ${uniquePlayers} unique players (min: ${minPlayers})! Stake: ${game.stake} ETB | Derash: ${prizePool} ETB | First ball in ~0.6s.`);
   }
 
@@ -919,16 +952,24 @@ class BingoEngine {
           : cachedPlayers.filter((p) => !p.is_system && String(p.telegram_id) !== String(targetPlan!.telegramId));
 
         if (protectedPlayers.length > 0) {
+          const baseCalledMask = buildCalledMask(called);
           const wouldRealComplete = (candidate: number) => {
-            const testCalled = [...called, candidate];
-            return protectedPlayers.some((p) => checkBingo(p.card_matrix as number[][], testCalled));
+            baseCalledMask[candidate] = 1;
+            let hit = false;
+            for (let i = 0; i < protectedPlayers.length; i++) {
+              if (checkBingoWithMask(protectedPlayers[i].card_matrix as number[][], baseCalledMask)) {
+                hit = true;
+                break;
+              }
+            }
+            baseCalledMask[candidate] = 0;
+            return hit;
           };
 
           if (wouldRealComplete(nextNumber)) {
-            const calledSet = new Set(called);
             const safeAlternates: number[] = [];
             for (let i = 1; i <= 75; i++) {
-              if (!calledSet.has(i) && !wouldRealComplete(i)) {
+              if (!baseCalledMask[i] && !wouldRealComplete(i)) {
                 safeAlternates.push(i);
               }
             }
@@ -936,15 +977,19 @@ class BingoEngine {
               if (isSysOnly) {
                 const sysBots = cachedPlayers.filter((p) => p.is_system);
                 const safeBotWin = safeAlternates.find((b) => {
-                  const testCalled = [...called, b];
-                  return sysBots.some((bot) => checkBingo(bot.card_matrix as number[][], testCalled));
+                  baseCalledMask[b] = 1;
+                  const won = sysBots.some((bot) => checkBingoWithMask(bot.card_matrix as number[][], baseCalledMask));
+                  baseCalledMask[b] = 0;
+                  return won;
                 });
                 nextNumber = safeBotWin ?? safeAlternates[Math.floor(Math.random() * safeAlternates.length)];
               } else if (targetPlan) {
                 const targetRows = cachedPlayers.filter((p) => String(p.telegram_id) === String(targetPlan.telegramId));
                 const safeTargetWin = safeAlternates.find((b) => {
-                  const testCalled = [...called, b];
-                  return targetRows.some((tr) => checkBingo(tr.card_matrix as number[][], testCalled));
+                  baseCalledMask[b] = 1;
+                  const won = targetRows.some((tr) => checkBingoWithMask(tr.card_matrix as number[][], baseCalledMask));
+                  baseCalledMask[b] = 0;
+                  return won;
                 });
                 nextNumber = safeTargetWin ?? safeAlternates[Math.floor(Math.random() * safeAlternates.length)];
               }
@@ -1027,8 +1072,11 @@ class BingoEngine {
       }
 
     // System bots check automatically. Real players check automatically ONLY if auto mode is on.
-    const autoPlayers = players.filter(p => p.is_system || !this.isPlayerManual(p.telegram_id, gameId, (p as any).is_manual));
-    const winningRows = autoPlayers.filter(p => checkBingo(p.card_matrix as number[][], called));
+    const calledMask = buildCalledMask(called);
+    const winningRows = players.filter(
+      (p) => (p.is_system || !this.isPlayerManual(p.telegram_id, gameId, (p as any).is_manual)) &&
+             checkBingoWithMask(p.card_matrix as number[][], calledMask)
+    );
     if (winningRows.length === 0) return;
 
     // Deduplicate by telegram_id: if same user/bot wins with 2 cartelas, pick one (preferring targeted cartela if active)
@@ -1251,8 +1299,8 @@ class BingoEngine {
       systemPlayerService.recordGameFinished(roomId, Number(stake));
       await targetedWinnerService.recordGameFinished(gameId, roomId, Number(stake), [w.telegram_id]);
       this.gameLastCallTime.delete(gameId);
-    this.gamePlayersCache.delete(gameId);
       this.gamePlayersCache.delete(gameId);
+      invalidatePoolsCache(gameId);
       this.scheduleFinishedGameCleanup(gameId);
 
       if (roomId) {
@@ -1381,6 +1429,7 @@ class BingoEngine {
       await targetedWinnerService.recordGameFinished(gameId, roomId, Number(stake), winners.map(w => w.telegram_id));
       this.gameLastCallTime.delete(gameId);
       this.gamePlayersCache.delete(gameId);
+      invalidatePoolsCache(gameId);
       this.scheduleFinishedGameCleanup(gameId);
 
       if (roomId) {
@@ -1414,19 +1463,26 @@ class BingoEngine {
       rematchRefundTotals.set(tid, (rematchRefundTotals.get(tid) || 0) + Number(stake));
     }
 
-    for (const [tid, totalRefundAmt] of rematchRefundTotals.entries()) {
-      await this.creditBingoPayoutWithRetry({
-        gameId,
-        telegramId: tid,
-        amount: totalRefundAmt,
-        winIncrement: 0,
-        payoutType: 'rematch_refund',
-      });
-      await notify(
-        tid,
-        `🔄 REMATCH! ${winners.length} players hit BINGO at the same time on Game #${formatGameId(gameId)}. Your ${totalRefundAmt} ETB stake has been refunded.`
-      );
-    }
+    await Promise.all(
+      Array.from(rematchRefundTotals.entries()).map(([tid, totalRefundAmt]) =>
+        this.creditBingoPayoutWithRetry({
+          gameId,
+          telegramId: tid,
+          amount: totalRefundAmt,
+          winIncrement: 0,
+          payoutType: 'rematch_refund',
+        })
+      )
+    );
+
+    void Promise.allSettled(
+      Array.from(rematchRefundTotals.entries()).map(([tid, totalRefundAmt]) =>
+        notify(
+          tid,
+          `🔄 REMATCH! ${winners.length} players hit BINGO at the same time on Game #${formatGameId(gameId)}. Your ${totalRefundAmt} ETB stake has been refunded.`
+        )
+      )
+    );
 
     await this.incrementRoomGames(roomId);
     systemPlayerService.cleanupGame(gameId);

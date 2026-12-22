@@ -174,9 +174,10 @@ export function generateStylizedSystemNames(count = 1000): string[] {
 // In-memory tracking of assigned target bot count per active game
 const gameBotTargets = new Map<string, number>();
 
-// In-memory throttle & observed DB cycle timing so bots finish smoothly across the exact 30s countdown
+// In-memory throttle, observed DB cycle timing & completion snapshot so 500-bot waiting countdowns run with near-zero DB overhead
 const gameLastBotJoinTime = new Map<string, number>();
 const gameObservedCycleMs = new Map<string, number>();
+const gameWaitingBotState = new Map<string, { targetReached: boolean; currentBots: number; targetBots: number; lastSyncAt: number; intervalMs: number }>();
 
 // In-memory tracking of when a game finishes per room & stake to synchronize celebration window
 const roomStakeLastFinishTime = new Map<string, number>();
@@ -826,15 +827,33 @@ export class SystemPlayerService {
           })
           .eq('id', game.id);
 
-        invalidatePoolsCache();
+        gameWaitingBotState.delete(game.id);
+        invalidatePoolsCache(game.id);
       }
       return;
     }
 
     const startTime = new Date(game.start_at).getTime();
     const now = Date.now();
+    const remainingSec = (startTime - now) / 1000;
 
-    // Fetch current players in this game (paginated so >1,000 rows never truncate)
+    // Fast-path before querying 500+ rows from Supabase on every 500ms tick:
+    // 1) If target bot count is already reached and we synced within the last 4.5s, skip heavy 500-row poll completely.
+    // 2) If a wave just finished and throttle interval hasn't elapsed (outside final 2s catchup), skip DB poll completely.
+    if (!forceImmediate && startTime <= now + 86400000) {
+      const wState = gameWaitingBotState.get(game.id);
+      const lastJoinAt = gameLastBotJoinTime.get(game.id) || 0;
+      if (wState) {
+        if (wState.targetReached && now - wState.lastSyncAt < 4500 && remainingSec > 1.8) {
+          return;
+        }
+        if (remainingSec > 2.2 && lastJoinAt > 0 && now - lastJoinAt < wState.intervalMs) {
+          return;
+        }
+      }
+    }
+
+    // Fetch current players in this game (paginated so 500+ bots & 1,000+ rows never truncate)
     let players: any[] = [];
     try {
       players = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
@@ -879,7 +898,6 @@ export class SystemPlayerService {
       return;
     }
 
-    const remainingSec = (startTime - now) / 1000;
     if (remainingSec > 65 && !forceImmediate) return;
 
     // Determine active mode for this tick:
@@ -925,47 +943,59 @@ export class SystemPlayerService {
     }
 
     const currentBotCount = existingBotTelegramIds.size;
-    if (currentBotCount >= targetBots) return;
+    if (currentBotCount >= targetBots) {
+      gameWaitingBotState.set(game.id, {
+        targetReached: true,
+        currentBots: currentBotCount,
+        targetBots,
+        lastSyncAt: now,
+        intervalMs: 1000,
+      });
+      return;
+    }
 
     const needed = targetBots - currentBotCount;
     const lastJoin = gameLastBotJoinTime.get(game.id) || 0;
     const timeSinceLastJoin = now - lastJoin;
 
-    // Smooth self-adapting 30s progression: bots join evenly across [30s -> 1.8s remaining]
-    // using measured Render<->Supabase cycle cadence so 100% finish right around 28s with zero spillover into Ready...
-    const maxProgressiveBatch = Math.max(14, Math.min(40, Math.ceil(targetBots / 6)));
+    // Smooth self-adapting 30s progression supporting up to 500 bots per stake concurrently!
+    // Uses larger wave chunks + shorter wave cadence for 150-500 bot pools so 100% finish before 0s with zero Ready... stall.
+    const maxProgressiveBatch = Math.max(14, Math.min(80, Math.ceil(targetBots / 6)));
     let countToAdd = 1;
 
     if (isWaiterMode && currentBotCount === 0) {
       // Waiter bot mode: First opponent bot joins IMMEDIATELY with zero delay
       countToAdd = 1;
-    } else if (forceImmediate || remainingSec <= 1.8) {
-      // Final 1.8s or pre-start check: finish any small remaining remainder in parallel-safe chunks
-      // BEFORE countdown reaches 0s!
-      const finalBatchCap = forceImmediate ? 120 : 80;
+    } else if (forceImmediate || remainingSec <= 2.0) {
+      const finalBatchCap = forceImmediate ? 160 : 120;
       if (needed > finalBatchCap && !isWaiterMode) {
-        if (lastJoin > 0 && timeSinceLastJoin < 200) return;
+        if (lastJoin > 0 && timeSinceLastJoin < 180) return;
         countToAdd = finalBatchCap;
       } else {
         countToAdd = needed;
       }
     } else {
-      // Steady wave cadence (~1.3s for small pools, ~550-750ms for larger pools)
       const baseIntervalMs =
         needed <= 15
           ? 1300
-          : needed <= 40
-            ? 850
-            : 550;
-      const targetIntervalMs = Math.max(500, Math.min(1800, baseIntervalMs));
+          : needed <= 50
+            ? 800
+            : 520;
+      const targetIntervalMs = Math.max(480, Math.min(1800, baseIntervalMs));
+      gameWaitingBotState.set(game.id, {
+        targetReached: false,
+        currentBots: currentBotCount,
+        targetBots,
+        lastSyncAt: now,
+        intervalMs: targetIntervalMs,
+      });
       if (lastJoin > 0 && timeSinceLastJoin < targetIntervalMs) return;
 
-      const availableMs = Math.max(600, (remainingSec - 1.8) * 1000);
-      const observedCycle = gameObservedCycleMs.get(game.id) || 1200;
+      const availableMs = Math.max(600, (remainingSec - 2.0) * 1000);
+      const observedCycle = gameObservedCycleMs.get(game.id) || 1050;
       const effectiveCycleMs = Math.max(targetIntervalMs, observedCycle);
       const intervalsRemaining = Math.max(1, availableMs / effectiveCycleMs);
       const idealWave = needed / intervalsRemaining;
-      // Gentle natural variance (+/-12%) keeps counts smooth & realistic from start to finish
       const jitter = 0.9 + Math.random() * 0.2;
       const paced = Math.max(1, Math.round(idealWave * jitter));
       countToAdd = Math.min(needed, Math.max(1, Math.min(maxProgressiveBatch, paced)));
@@ -1007,8 +1037,8 @@ export class SystemPlayerService {
 
     if (chosenBots.length === 0) return;
 
-    // Find available seats across the full configured cartela range (1 to cfg.max_players)
-    const maxSeat = Math.max(10, Number(cfg.max_players || 300));
+    // Find available seats across the full configured cartela range (ensure capacity for targetBots + real players)
+    const maxSeat = Math.max(10, Number(cfg.max_players || 300), isWaiterMode ? 10 : Math.min(2000, targetBots + 5));
     const availableSeats: number[] = [];
     for (let s = 1; s <= maxSeat; s++) {
       if (!takenSeats.has(s)) {
@@ -1047,10 +1077,10 @@ export class SystemPlayerService {
       const bot = chosenBots[bIdx];
       if (availableSeats.length === 0) break;
 
-      // Protect unique-bot seat capacity so multi-cartelas NEVER starve remaining target bots of a seat
+      // Protect unique-bot & real-player seat capacity: for large pools (>=150) or tight capacity use 1 cartela per bot cleanly
       const botsRemainingOverall = Math.max(0, targetBots - currentBotCount - bIdx - 1);
-      const rawCartelaCount = isWaiterMode ? 1 : this.decideCartelaCount(false);
-      const allowMultiCartela = availableSeats.length - 1 >= botsRemainingOverall + 15;
+      const rawCartelaCount = (isWaiterMode || targetBots >= 150) ? 1 : this.decideCartelaCount(false);
+      const allowMultiCartela = rawCartelaCount > 1 && availableSeats.length - 1 >= botsRemainingOverall + 25;
       const cartelaCount = allowMultiCartela ? rawCartelaCount : 1;
       const maxAllowedNow = Math.max(1, availableSeats.length - botsRemainingOverall);
       const neededSeats = Math.min(cartelaCount, allowMultiCartela ? maxAllowedNow : 1, availableSeats.length);
@@ -1102,7 +1132,7 @@ export class SystemPlayerService {
     // with row-by-row seat collision retry on any failed chunk.
     const insertedRows: any[] = [];
     const failedWaiterCost = { count: 0 };
-    const chunkSize = 50;
+    const chunkSize = 80;
     const chunks: any[][] = [];
     for (let i = 0; i < allBotRows.length; i += chunkSize) {
       chunks.push(allBotRows.slice(i, i + chunkSize));
@@ -1195,7 +1225,14 @@ export class SystemPlayerService {
       updated_at: new Date().toISOString(),
     }).eq('id', game.id);
 
-    invalidatePoolsCache();
+    gameWaitingBotState.set(game.id, {
+      targetReached: systemUnique >= targetBots,
+      currentBots: systemUnique,
+      targetBots,
+      lastSyncAt: now,
+      intervalMs: needed <= 15 ? 1300 : needed <= 50 ? 800 : 520,
+    });
+    invalidatePoolsCache(game.id);
 
     console.log(`🤖 [Bots Joined] +${chosenBots.length} bot(s) on Game #${game.id.slice(0, 8)} | Stake: ${stakeAmt} | Derash: ${prizePool} ETB | Players: ${realUnique} Real + ${systemUnique} Bots (${targetBots} target)`);
   }
@@ -1313,6 +1350,7 @@ export class SystemPlayerService {
         }
       }
 
+      gameWaitingBotState.clear();
       invalidatePoolsCache();
     } catch (e) {
       console.error('Error in cleanDisabledWaitingGames:', e);
@@ -1326,6 +1364,11 @@ export class SystemPlayerService {
     gameBotTargets.delete(gameId);
     gameLastBotJoinTime.delete(gameId);
     gameObservedCycleMs.delete(gameId);
+    gameWaitingBotState.delete(gameId);
+  }
+
+  clearWaitingBotCache(gameId: string) {
+    gameWaitingBotState.delete(gameId);
   }
 
   /**

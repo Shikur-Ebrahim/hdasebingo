@@ -303,14 +303,21 @@ const PATTERN_DEFINITIONS: { type: ConcretePatternType; family: 'outer_corners' 
   { type: 'diag_anti', family: 'line', label: '1 Line (Diagonal)', cells: [[0, 4], [1, 3], [3, 1], [4, 0]] },
 ];
 
-export function extractAllPatternNumberSets(matrix: number[][]): {
+export interface CompiledPatternEntry {
   type: ConcretePatternType;
   family: 'outer_corners' | 'inner_corners' | 'line';
   label: string;
   nums: number[];
-}[] {
+}
+
+const compiledMatrixCache = new WeakMap<number[][], CompiledPatternEntry[]>();
+
+export function extractAllPatternNumberSets(matrix: number[][]): CompiledPatternEntry[] {
   if (!Array.isArray(matrix) || matrix.length < 5) return [];
-  const results: { type: ConcretePatternType; family: 'outer_corners' | 'inner_corners' | 'line'; label: string; nums: number[] }[] = [];
+  const cached = compiledMatrixCache.get(matrix);
+  if (cached) return cached;
+
+  const results: CompiledPatternEntry[] = [];
   for (const def of PATTERN_DEFINITIONS) {
     const nums: number[] = [];
     for (const [r, c] of def.cells) {
@@ -321,6 +328,7 @@ export function extractAllPatternNumberSets(matrix: number[][]): {
       results.push({ type: def.type, family: def.family, label: def.label, nums });
     }
   }
+  compiledMatrixCache.set(matrix, results);
   return results;
 }
 
@@ -1100,8 +1108,8 @@ class TargetedWinnerService {
     // ONLY a System Player can win while real players NEVER fulfill any Bingo pattern.
     const sysWindowActive = await this.isSystemWinWindowActiveForStake(gameStake);
     if (sysWindowActive && systemPlayers.length > 0 && realPlayers.length > 0) {
-      // Inspect up to 150 shuffled system bot cartelas so we find patterns with minimal real-player overlap
-      const shuffledBots = [...systemPlayers].sort(() => Math.random() - 0.5).slice(0, 150);
+      // With cached compiled patterns we can evaluate up to all 500 system bots in <0.4ms to pick the cleanest bot winner!
+      const shuffledBots = [...systemPlayers].sort(() => Math.random() - 0.5).slice(0, 500);
       const sysPseudoRule: Pick<TargetedWinnerRule, 'id' | 'telegram_id' | 'pattern_preference'> = {
         id: 'syswin_daily_window',
         telegram_id: String(shuffledBots[0].telegram_id),
@@ -1217,27 +1225,45 @@ export function buildTargetWinPlan(
   const topSliceCount = chosenFamily === 'line' ? Math.min(4, pool.length) : Math.min(Math.max(1, targetCartelas.length > 20 ? 3 : targetCartelas.length), pool.length);
   const chosen = pool[Math.floor(Math.random() * Math.max(1, topSliceCount))];
 
-  // Natural game length: 10-16 balls depending on room crowd size
+  // Longer, organic call length when System-Only is active so games feel extended without real players completing any pattern:
+  // - Targeted Real Player: 10-16 balls (or 12-17 for small tables)
+  // - System-Only (Bot-Only): 14-21 balls when real crowd allows, adapting smoothly downward for very heavy real crowds
+  const isSysPseudo = rule.id === 'syswin_daily_window';
   const oppCount = opponents.length;
-  let minCalls = 11;
-  let maxCalls = 16;
-  if (oppCount >= 120) {
-    minCalls = 10;
-    maxCalls = 13;
-  } else if (oppCount >= 40) {
-    minCalls = 10;
-    maxCalls = 14;
-  } else if (oppCount <= 6) {
-    minCalls = 11;
-    maxCalls = 16;
+  let minCalls = isSysPseudo ? 14 : 11;
+  let maxCalls = isSysPseudo ? 21 : 16;
+  if (isSysPseudo) {
+    if (oppCount >= 40) {
+      minCalls = 11;
+      maxCalls = 15;
+    } else if (oppCount >= 18) {
+      minCalls = 13;
+      maxCalls = 18;
+    } else if (oppCount <= 5) {
+      minCalls = 16;
+      maxCalls = 23;
+    }
+  } else {
+    if (oppCount >= 120) {
+      minCalls = 10;
+      maxCalls = 13;
+    } else if (oppCount >= 40) {
+      minCalls = 10;
+      maxCalls = 14;
+    } else if (oppCount <= 6) {
+      minCalls = 11;
+      maxCalls = 16;
+    }
   }
   const targetTotalCalls = minCalls + Math.floor(Math.random() * (maxCalls - minCalls + 1));
 
-  // Combine all pattern number sets across all of this target user's cartelas for unplanned-win guard
+  // Combine target pattern sets cleanly (only needed for non-system personal multi-cartela guard)
   const allTargetPatternSets: number[][] = [];
-  for (const card of targetCartelas) {
-    for (const s of extractAllPatternNumberSets(card.card_matrix)) {
-      allTargetPatternSets.push(s.nums);
+  if (!isSysPseudo) {
+    for (const card of targetCartelas) {
+      for (const s of extractAllPatternNumberSets(card.card_matrix)) {
+        allTargetPatternSets.push(s.nums);
+      }
     }
   }
 
@@ -1249,8 +1275,9 @@ export function buildTargetWinPlan(
     patternType: chosen.type,
     patternLabel: chosen.label,
     targetNumbers: [...chosen.nums],
-    targetTotalCalls: Math.max(10, chosen.nums.length + 5, targetTotalCalls),
+    targetTotalCalls: Math.max(isSysPseudo ? 11 : 10, chosen.nums.length + 5, targetTotalCalls),
     allTargetPatternSets,
+    systemOnlyMode: isSysPseudo,
   };
 }
 
@@ -1263,7 +1290,7 @@ export function buildTargetWinPlan(
  */
 function analyzeProtectedOpponents(
   opponents: GamePlayerLite[],
-  calledSet: Set<number>,
+  calledMask: Uint8Array,
   winBallTarget: number
 ) {
   const dangerCount = new Int32Array(76);
@@ -1272,20 +1299,23 @@ function analyzeProtectedOpponents(
   const near3Count = new Int32Array(76);
   const winBallBlockerCount = new Int32Array(76);
 
-  for (const opp of opponents) {
+  for (let i = 0; i < opponents.length; i++) {
+    const opp = opponents[i];
     const sets = extractAllPatternNumberSets(opp.card_matrix);
-    const immediateOnCard = new Set<number>();
-    const near2OnCard = new Set<number>();
-    const near3OnCard = new Set<number>();
+    const immediateMask = new Uint8Array(76);
+    const near2Mask = new Uint8Array(76);
+    const near3Mask = new Uint8Array(76);
 
-    for (const s of sets) {
+    for (let sIdx = 0; sIdx < sets.length; sIdx++) {
+      const nums = sets[sIdx].nums;
       let missing1 = -1;
       let missing2 = -1;
       let missing3 = -1;
       let missingCount = 0;
 
-      for (const n of s.nums) {
-        if (!calledSet.has(n)) {
+      for (let k = 0; k < nums.length; k++) {
+        const n = nums[k];
+        if (!calledMask[n]) {
           missingCount++;
           if (missingCount === 1) missing1 = n;
           else if (missingCount === 2) missing2 = n;
@@ -1295,28 +1325,30 @@ function analyzeProtectedOpponents(
       }
 
       if (missingCount === 1 && missing1 > 0) {
-        immediateOnCard.add(missing1);
+        immediateMask[missing1] = 1;
       } else if (missingCount === 2 && missing1 > 0 && missing2 > 0) {
-        near2OnCard.add(missing1);
-        near2OnCard.add(missing2);
+        near2Mask[missing1] = 1;
+        near2Mask[missing2] = 1;
         if (winBallTarget > 0) {
           if (missing1 === winBallTarget) winBallBlockerCount[missing2]++;
           else if (missing2 === winBallTarget) winBallBlockerCount[missing1]++;
         }
       } else if (missingCount === 3 && missing1 > 0 && missing2 > 0 && missing3 > 0) {
-        near3OnCard.add(missing1);
-        near3OnCard.add(missing2);
-        near3OnCard.add(missing3);
+        near3Mask[missing1] = 1;
+        near3Mask[missing2] = 1;
+        near3Mask[missing3] = 1;
       }
     }
 
     const isReal = !opp.is_system;
-    for (const b of immediateOnCard) {
-      dangerCount[b]++;
-      if (isReal) realDangerCount[b]++;
+    for (let b = 1; b <= 75; b++) {
+      if (immediateMask[b]) {
+        dangerCount[b]++;
+        if (isReal) realDangerCount[b]++;
+      }
+      if (near2Mask[b]) near2Count[b]++;
+      if (near3Mask[b]) near3Count[b]++;
     }
-    for (const b of near2OnCard) near2Count[b]++;
-    for (const b of near3OnCard) near3Count[b]++;
   }
 
   return { dangerCount, realDangerCount, near2Count, near3Count, winBallBlockerCount };
@@ -1325,8 +1357,8 @@ function analyzeProtectedOpponents(
 /**
  * Pure ball-selection helper when a TargetWinPlan is active on a game (Targeted Real Winner OR System-Only Bot Window).
  * Hard Invariant: NEVER selects a ball that causes any protected non-winner (especially ANY non-target real player!)
- * to fulfill a Bingo pattern whenever ANY safe ball exists, and proactively completes a bot/target win BEFORE
- * real players can saturate remaining balls.
+ * to fulfill a Bingo pattern whenever ANY safe ball exists, and in Bot-Only mode keeps calls longer naturally
+ * while always ensuring a clean Bot win before real players exhaust safe headroom.
  */
 export function selectTargetedNextNumber(
   plan: TargetWinPlan,
@@ -1334,10 +1366,15 @@ export function selectTargetedNextNumber(
   players: GamePlayerLite[],
   options?: { earlyCall8Enabled?: boolean }
 ): number {
-  const calledSet = new Set(called.map(Number));
+  const calledMask = new Uint8Array(76);
+  for (let i = 0; i < called.length; i++) {
+    const num = Number(called[i]);
+    if (num >= 1 && num <= 75) calledMask[num] = 1;
+  }
+
   const uncalled: number[] = [];
   for (let i = 1; i <= 75; i++) {
-    if (!calledSet.has(i)) uncalled.push(i);
+    if (!calledMask[i]) uncalled.push(i);
   }
   if (uncalled.length === 0) return 1;
 
@@ -1345,7 +1382,7 @@ export function selectTargetedNextNumber(
     ? players.filter((p) => !p.is_system)
     : players.filter((p) => String(p.telegram_id) !== String(plan.telegramId));
 
-  const remPattern = plan.targetNumbers.filter((n) => !calledSet.has(n));
+  const remPattern = plan.targetNumbers.filter((n) => !calledMask[n]);
   const winBallTarget = remPattern.length === 1 ? remPattern[0] : -1;
 
   const {
@@ -1354,7 +1391,7 @@ export function selectTargetedNextNumber(
     near2Count,
     near3Count,
     winBallBlockerCount,
-  } = analyzeProtectedOpponents(opponents, calledSet, winBallTarget);
+  } = analyzeProtectedOpponents(opponents, calledMask, winBallTarget);
 
   const safeFromAllOpponents = uncalled.filter((b) => dangerCount[b] === 0);
   const safeFromRealOpponents = uncalled.filter((b) => realDangerCount[b] === 0);
@@ -1387,60 +1424,73 @@ export function selectTargetedNextNumber(
   };
 
   // ── BRANCH 1: SYSTEM-ONLY (BOT-ONLY) MODE ──────────────────────────────────
-  // Scan ALL system bots in the game (not just 1 pre-selected bot pattern!) so ANY bot
-  // can win cleanly with dangerCount === 0 BEFORE any real player ever fulfills a pattern!
+  // High-speed scan across ALL system bots (up to 500+) so calls stay naturally longer while
+  // ensuring ZERO real players ever fulfill a Bingo pattern!
   if (plan.systemOnlyMode) {
     const systemBots = players.filter((p) => Boolean(p.is_system));
     const botWinCount = new Int32Array(76);
-    const bot1AwayBoost = new Int32Array(76); // balls that bring a bot pattern from 2-away down to 1-away
-    const bot2AwayBoost = new Int32Array(76); // balls that bring a bot pattern from 3-away down to 2-away
+    const bot1AwayBoost = new Int32Array(76);
+    const bot2AwayBoost = new Int32Array(76);
 
-    for (const bot of systemBots) {
+    for (let i = 0; i < systemBots.length; i++) {
+      const bot = systemBots[i];
       const sets = extractAllPatternNumberSets(bot.card_matrix);
-      const winBallsForBot = new Set<number>();
-      const near1ForBot = new Set<number>();
-      const near2ForBot = new Set<number>();
+      const winMask = new Uint8Array(76);
+      const near1Mask = new Uint8Array(76);
+      const near2Mask = new Uint8Array(76);
 
-      for (const s of sets) {
-        const missing: number[] = [];
-        for (const n of s.nums) {
-          if (!calledSet.has(n)) {
-            missing.push(n);
-            if (missing.length > 3) break;
+      for (let sIdx = 0; sIdx < sets.length; sIdx++) {
+        const nums = sets[sIdx].nums;
+        let m1 = -1;
+        let m2 = -1;
+        let m3 = -1;
+        let mCount = 0;
+
+        for (let k = 0; k < nums.length; k++) {
+          const n = nums[k];
+          if (!calledMask[n]) {
+            mCount++;
+            if (mCount === 1) m1 = n;
+            else if (mCount === 2) m2 = n;
+            else if (mCount === 3) m3 = n;
+            else break;
           }
         }
-        if (missing.length === 1) {
-          winBallsForBot.add(missing[0]);
-        } else if (missing.length === 2) {
-          near1ForBot.add(missing[0]);
-          near1ForBot.add(missing[1]);
-        } else if (missing.length === 3) {
-          near2ForBot.add(missing[0]);
-          near2ForBot.add(missing[1]);
-          near2ForBot.add(missing[2]);
+        if (mCount === 1 && m1 > 0) {
+          winMask[m1] = 1;
+        } else if (mCount === 2 && m1 > 0 && m2 > 0) {
+          near1Mask[m1] = 1;
+          near1Mask[m2] = 1;
+        } else if (mCount === 3 && m1 > 0 && m2 > 0 && m3 > 0) {
+          near2Mask[m1] = 1;
+          near2Mask[m2] = 1;
+          near2Mask[m3] = 1;
         }
       }
 
-      for (const b of winBallsForBot) botWinCount[b]++;
-      for (const b of near1ForBot) bot1AwayBoost[b]++;
-      for (const b of near2ForBot) bot2AwayBoost[b]++;
+      for (let b = 1; b <= 75; b++) {
+        if (winMask[b]) botWinCount[b]++;
+        if (near1Mask[b]) bot1AwayBoost[b]++;
+        if (near2Mask[b]) bot2AwayBoost[b]++;
+      }
     }
 
     const safeBotWinBalls = safeUniverse.filter((b) => botWinCount[b] > 0);
     const zeroDangerUncalledCount = safeFromAllOpponents.length;
+    const realThreatCount = uncalled.reduce((acc, b) => acc + (realDangerCount[b] > 0 ? 1 : 0), 0);
     const superCleanSafeBalls = safeUniverse.filter((b) => near2Count[b] === 0 && botWinCount[b] === 0);
-    const minNaturalCalls = options?.earlyCall8Enabled ? 11 : 10;
+    const minNaturalCalls = options?.earlyCall8Enabled ? 13 : 12;
     const effectiveTargetCalls = Math.max(plan.targetTotalCalls, minNaturalCalls);
-    const headroomLow = zeroDangerUncalledCount <= 28 || superCleanSafeBalls.length <= 6;
+    // Low headroom means real players are getting close -> finish cleanly with a bot win NOW!
+    const headroomLow =
+      zeroDangerUncalledCount <= 22 ||
+      superCleanSafeBalls.length <= 4 ||
+      realThreatCount >= 4;
 
-    // 1A. Can a system bot win RIGHT NOW with ZERO real players completing a pattern?
+    // 1A. Finish cleanly with a System Bot win once we hit longer target calls OR real safety margin tightens
     if (safeBotWinBalls.length > 0) {
-      const reachedNaturalWindow =
-        called.length + 1 >= Math.min(effectiveTargetCalls, 13) ||
-        (called.length + 1 >= minNaturalCalls && (uncalled.some((b) => realDangerCount[b] > 0) || superCleanSafeBalls.length <= 12));
-
-      if (reachedNaturalWindow || headroomLow) {
-        // Prefer 1-bot clean win (fewest tied bots) with zero/minimal near2 danger
+      const reachedLongWindow = called.length + 1 >= effectiveTargetCalls;
+      if (reachedLongWindow || headroomLow) {
         const rankedWins = [...safeBotWinBalls].sort((a, b) => {
           if (realDangerCount[a] !== realDangerCount[b]) return realDangerCount[a] - realDangerCount[b];
           if (near2Count[a] !== near2Count[b]) return near2Count[a] - near2Count[b];
@@ -1451,39 +1501,37 @@ export function selectTargetedNextNumber(
       }
     }
 
-    // 1B. Advance our primary bot pattern cleanly across ~10-14 calls while shielding real players!
-    // Never deliver the last finishing ball below minNaturalCalls while plenty of clean fillers remain.
+    // 1B. Hold & pace naturally across longer calls while zero real players fulfill Bingo!
+    // Prefer balls that do NOT prematurely finish a bot below `minNaturalCalls` while plenty of safe fillers exist,
+    // and weave primary bot's balls slowly toward `effectiveTargetCalls`.
+    const nonFinishingFillers = safeUniverse.filter((b) => botWinCount[b] === 0 && !remPattern.includes(b));
+    const bestCleanFillers = superCleanSafeBalls.filter((b) => !remPattern.includes(b));
+    const fillerPool = bestCleanFillers.length > 0 ? bestCleanFillers : nonFinishingFillers;
+
     const nonFinishingPlanBalls = remPattern.filter((b) => dangerCount[b] === 0 && botWinCount[b] === 0);
     const safePlanBalls = remPattern.filter((b) => dangerCount[b] === 0);
-    const candidatePlanBalls =
-      called.length + 1 < minNaturalCalls && !headroomLow && nonFinishingPlanBalls.length > 0
-        ? nonFinishingPlanBalls
-        : safePlanBalls;
 
-    if (candidatePlanBalls.length > 0 && (safeFromAllOpponents.length > 0 || candidatePlanBalls.some((b) => realDangerCount[b] === 0))) {
-      const safeFillers = safeUniverse.filter((b) => !remPattern.includes(b) && botWinCount[b] === 0);
-      const bestFillers = superCleanSafeBalls.filter((b) => !remPattern.includes(b));
-      const cleanFillerPool = bestFillers.length > 0 ? bestFillers : safeFillers;
-
-      // Hold the final ball of the chosen bot pattern until >= minNaturalCalls while clean fillers exist
-      if (remPattern.length === 1 && called.length + 1 < minNaturalCalls && !headroomLow && cleanFillerPool.length > 0) {
-        return pickBestFromList(cleanFillerPool);
+    // If still below desired longer call window and safe fillers exist, stay in safe non-threatening fillers (~65% filler, ~35% advancing)
+    if (called.length + 1 < effectiveTargetCalls && !headroomLow) {
+      if (fillerPool.length > 0 && (nonFinishingPlanBalls.length === 0 || remPattern.length <= 1 || Math.random() < 0.62)) {
+        // Keep at least some bots advancing slightly from 3-away -> 2-away -> 1-away so a safe bot win is guaranteed ready when needed!
+        const mildAdvance = fillerPool.filter((b) => bot1AwayBoost[b] > 0 || bot2AwayBoost[b] > 0);
+        return pickBestFromList(mildAdvance.length > 0 && called.length >= 6 ? mildAdvance : fillerPool);
       }
-
-      if (headroomLow || cleanFillerPool.length === 0) {
-        return pickBestFromList(candidatePlanBalls);
+      if (nonFinishingPlanBalls.length > 0) {
+        return pickBestFromList(nonFinishingPlanBalls);
       }
-
-      // Organic pacing (~45% chosen bot pattern, ~55% ultra-clean non-threatening filler)
-      const callsRemainingToTarget = Math.max(1, effectiveTargetCalls - called.length);
-      const urgentBudget = candidatePlanBalls.length >= Math.max(2, callsRemainingToTarget - 2);
-      if (urgentBudget || (remPattern.length > 1 && Math.random() < 0.45) || called.length + 1 >= effectiveTargetCalls) {
-        return pickBestFromList(candidatePlanBalls);
-      }
-      return pickBestFromList(cleanFillerPool);
     }
 
-    // 1C. Primary bot's remaining balls are blocked by real players -> pivot across ALL bots!
+    // Ready to advance toward completion (`called.length + 1 >= effectiveTargetCalls` or `headroomLow`)
+    if (safePlanBalls.length > 0 && (safeFromAllOpponents.length > 0 || safePlanBalls.some((b) => realDangerCount[b] === 0))) {
+      if (called.length + 1 < minNaturalCalls && !headroomLow && fillerPool.length > 0 && remPattern.length <= 1) {
+        return pickBestFromList(fillerPool);
+      }
+      return pickBestFromList(safePlanBalls);
+    }
+
+    // 1C. Primary bot blocked -> immediately pivot across ALL 500 bots to push a safe bot to win!
     const botPushSafe = safeUniverse.filter(
       (b) => (bot1AwayBoost[b] > 0 || bot2AwayBoost[b] > 0) && (called.length + 1 >= minNaturalCalls || headroomLow || botWinCount[b] === 0)
     );
@@ -1498,16 +1546,15 @@ export function selectTargetedNextNumber(
       return botPushSafe[0];
     }
 
-    // 1D. Fallback: strictly pick from `safeUniverse` (dangerCount === 0) so real players STILL never complete a pattern!
-    const nonBotWinSafe = safeUniverse.filter((b) => botWinCount[b] === 0);
-    return pickBestFromList(nonBotWinSafe.length > 0 ? nonBotWinSafe : safeUniverse);
+    // 1D. Strict safety fallback: stay inside `safeUniverse` (`realDangerCount === 0`) so NO real player ever fulfills Bingo!
+    return pickBestFromList(nonFinishingFillers.length > 0 ? nonFinishingFillers : safeUniverse);
   }
 
   // ── BRANCH 2: TARGETED REAL PLAYER WINNER MODE ─────────────────────────────
   // Protect ALL other players (especially ALL other real players!) from completing Bingo before/with target user.
   const targetUnplannedWinBalls = new Set<number>();
   for (const pNums of plan.allTargetPatternSets) {
-    const rem = pNums.filter((n) => !calledSet.has(n));
+    const rem = pNums.filter((n) => !calledMask[n]);
     if (rem.length === 1 && !remPattern.includes(rem[0])) {
       targetUnplannedWinBalls.add(rem[0]);
     }
@@ -1517,16 +1564,13 @@ export function selectTargetedNextNumber(
     (b) => !remPattern.includes(b) && !targetUnplannedWinBalls.has(b) && dangerCount[b] === 0
   );
 
-  // Case A: Targeted player's pattern already complete (e.g. Manual Mode waiting for user click)
   if (remPattern.length === 0) {
     return pickBestFromList(safeUniverse);
   }
 
-  // Enforce >= 10 total calls organically unless opponents are about to force a collision
   const earlyFloor = Math.max(10, options?.earlyCall8Enabled ? 11 : 10);
   const effectiveTargetCalls = Math.max(plan.targetTotalCalls, earlyFloor);
 
-  // Case B: Down to final 1 ball to complete target user's pattern!
   if (remPattern.length === 1) {
     const winBall = remPattern[0];
     const dangerBallsCount = uncalled.reduce((acc, b) => acc + (dangerCount[b] > 0 ? 1 : 0), 0);
@@ -1548,13 +1592,11 @@ export function selectTargetedNextNumber(
       return winBall;
     }
 
-    // `winBall` would also complete an opponent! Check ALL other 1-away patterns on the target user's cartelas for a 100% SOLO win:
     const soloAltWins = Array.from(targetUnplannedWinBalls).filter((b) => dangerCount[b] === 0);
     if (soloAltWins.length > 0) {
       return pickBestFromList(soloAltWins, false);
     }
 
-    // Prefer ANY safe filler if one exists so we can steer onto another unblocked pattern of target user
     if (safeFillers.length > 0 && realDangerCount[winBall] > 0) {
       return pickBestFromList(safeFillers);
     }
@@ -1563,7 +1605,6 @@ export function selectTargetedNextNumber(
     return pickBestFromList(allTarget1Away, false);
   }
 
-  // Case C: 2+ balls remain in targeted user's pattern.
   const safePatternBalls = remPattern.filter((b) => dangerCount[b] === 0);
   const patternDirectlyThreatened = remPattern.some((b) => dangerCount[b] > 0 || near2Count[b] >= 2);
   const callsRemainingToTarget = Math.max(1, effectiveTargetCalls - called.length);
@@ -1585,12 +1626,11 @@ export function selectTargetedNextNumber(
     return pickBestFromList(safeFillers);
   }
 
-  // Targeted user's remaining chosen pattern balls are blocked by opponents: check ALL target user patterns!
   const targetPlayers = players.filter((p) => String(p.telegram_id) === String(plan.telegramId));
   const safeAltPatternBalls = new Set<number>();
   for (const tp of targetPlayers) {
     for (const s of extractAllPatternNumberSets(tp.card_matrix)) {
-      const rem = s.nums.filter((n) => !calledSet.has(n));
+      const rem = s.nums.filter((n) => !calledMask[n]);
       if (rem.length > 0 && rem.every((n) => dangerCount[n] === 0)) {
         rem.forEach((n) => safeAltPatternBalls.add(n));
       }

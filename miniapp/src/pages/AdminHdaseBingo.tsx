@@ -1173,11 +1173,11 @@ export default function AdminHdaseBingo() {
                                 <input
                                   type="number"
                                   min={1}
-                                  max={100}
+                                  max={500}
                                   value={cfg.min === 0 ? '' : cfg.min}
                                   onChange={(e) => {
                                     const raw = e.target.value;
-                                    const val = raw === '' ? 0 : Math.max(1, parseInt(raw) || 1);
+                                    const val = raw === '' ? 0 : Math.min(500, Math.max(1, parseInt(raw) || 1));
                                     setStakeConfigs(prev => {
                                       const current = prev[key] || { min: 2, max: 5, enabled: true };
                                       return {
@@ -1189,8 +1189,8 @@ export default function AdminHdaseBingo() {
                                   onBlur={() => {
                                     setStakeConfigs(prev => {
                                       const current = prev[key] || { min: 2, max: 5, enabled: true };
-                                      const safeMin = Math.max(1, current.min || 1);
-                                      const safeMax = Math.max(safeMin, current.max || safeMin);
+                                      const safeMin = Math.min(500, Math.max(1, current.min || 1));
+                                      const safeMax = Math.min(500, Math.max(safeMin, current.max || safeMin));
                                       return {
                                         ...prev,
                                         [key]: { ...current, min: safeMin, max: safeMax },
@@ -1205,11 +1205,11 @@ export default function AdminHdaseBingo() {
                                 <input
                                   type="number"
                                   min={1}
-                                  max={100}
+                                  max={500}
                                   value={cfg.max === 0 ? '' : cfg.max}
                                   onChange={(e) => {
                                     const raw = e.target.value;
-                                    const val = raw === '' ? 0 : Math.max(1, parseInt(raw) || 1);
+                                    const val = raw === '' ? 0 : Math.min(500, Math.max(1, parseInt(raw) || 1));
                                     setStakeConfigs(prev => {
                                       const current = prev[key] || { min: 2, max: 5, enabled: true };
                                       return {
@@ -1221,8 +1221,8 @@ export default function AdminHdaseBingo() {
                                   onBlur={() => {
                                     setStakeConfigs(prev => {
                                       const current = prev[key] || { min: 2, max: 5, enabled: true };
-                                      const safeMin = Math.max(1, current.min || 1);
-                                      const safeMax = Math.max(safeMin, current.max || safeMin);
+                                      const safeMin = Math.min(500, Math.max(1, current.min || 1));
+                                      const safeMax = Math.min(500, Math.max(safeMin, current.max || safeMin));
                                       return {
                                         ...prev,
                                         [key]: { ...current, min: safeMin, max: safeMax },

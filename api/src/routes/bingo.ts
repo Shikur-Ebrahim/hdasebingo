@@ -8,11 +8,18 @@ import { fetchAllPaginatedRows } from '../services/financialAuditService';
 
 const router = Router();
 
-// In-memory cache for fast, sub-millisecond responses to frequent polling
+// In-memory caches for fast, sub-millisecond responses under 500-bot games & heavy polling
 let poolsCache: { [key: string]: { time: number; pools: any[] } } = {};
+const currentPlayersSnapshotCache = new Map<string, { time: number; rows: any[] }>();
 
-export function invalidatePoolsCache() {
+export function invalidatePoolsCache(gameId?: string) {
   poolsCache = {};
+  if (gameId) {
+    currentPlayersSnapshotCache.delete(`${gameId}:0`);
+    currentPlayersSnapshotCache.delete(`${gameId}:1`);
+  } else {
+    currentPlayersSnapshotCache.clear();
+  }
 }
 
 // User-level async mutex to prevent concurrent financial / cartela race conditions
@@ -169,13 +176,26 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
     ? 'cartela_number, telegram_id, card_matrix, first_name, is_system, is_waiter'
     : 'cartela_number, telegram_id';
 
-  const rows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
-    supabase
-      .from('bingo_players')
-      .select(selectCols)
-      .eq('game_id', game.id)
-      .range(fromIdx, toIdx)
-  );
+  const snapKey = `${game.id}:${includeMatrices ? '1' : '0'}`;
+  const snapCached = currentPlayersSnapshotCache.get(snapKey);
+  const nowSnapMs = Date.now();
+  let rows: any[];
+  if (snapCached && nowSnapMs - snapCached.time < 450) {
+    rows = snapCached.rows;
+  } else {
+    rows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+      supabase
+        .from('bingo_players')
+        .select(selectCols)
+        .eq('game_id', game.id)
+        .range(fromIdx, toIdx)
+    );
+    currentPlayersSnapshotCache.set(snapKey, { time: nowSnapMs, rows });
+    if (currentPlayersSnapshotCache.size > 40) {
+      const oldestKey = currentPlayersSnapshotCache.keys().next().value;
+      if (oldestKey) currentPlayersSnapshotCache.delete(oldestKey);
+    }
+  }
 
   const taken_cartelas = (rows || []).map((p: any) => Number(p.cartela_number));
   const unique_players = new Set((rows || []).map((p: any) => p.telegram_id)).size;
@@ -370,6 +390,19 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
     let game = (gameRes as any)?.data;
     const user = (userRes as any)?.data;
 
+    // Refund a failed / raced join exactly by what was deducted (fresh balance read, never stale)
+    const refundJoinFailure = async () => {
+      try {
+        const { data: curUser } = await supabase.from('users').select('main_balance, bonus_balance').eq('telegram_id', telegramId).single();
+        if (curUser) {
+          await supabase.from('users').update({
+            main_balance: Number(curUser.main_balance || 0) + mainUsed,
+            bonus_balance: Number(curUser.bonus_balance || 0) + bonusUsed,
+          }).eq('telegram_id', telegramId);
+        }
+      } catch {}
+    };
+
     // Fallback: Before falling back or auto-creating a waiting game, verify the game hasn't ALREADY started calling!
     if (!game) {
       const { data: activeCalling } = await supabase
@@ -481,24 +514,29 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
     // Use the canonical fixed 300-cartela matrix for this cartela number (seat)
     const card_matrix = getFixedCartelaMatrix(seat);
 
-    const { error: insertErr } = await supabase.from('bingo_players').insert({
-      game_id: game.id,
-      telegram_id: telegramId,
-      first_name: user.first_name || 'User',
-      cartela_number: seat,
-      card_matrix,
-      bonus_used: bonusUsed,
-      main_used: mainUsed,
-    });
+    // ATOMIC SEAT LOCK: the UNIQUE(game_id, cartela_number) constraint is the real race guard.
+    // A plain insert means the FIRST pick for a cartela wins and is committed immediately;
+    // any concurrent pick (another user, a bot, or a double-tap) hits 23505 — we refund their
+    // deduction and tell them the cartela was just taken, so no money is ever lost and no
+    // two players can hold the same cartela.
+    const { data: insData, error: insertErr } = await supabase
+      .from('bingo_players')
+      .insert({
+        game_id: game.id,
+        telegram_id: telegramId,
+        first_name: user.first_name || 'User',
+        cartela_number: seat,
+        card_matrix,
+        bonus_used: bonusUsed,
+        main_used: mainUsed,
+      });
 
     if (insertErr) {
-      // Safely refund only what was deducted from fresh balance (never overwrite with stale balance)
-      const { data: curUser } = await supabase.from('users').select('main_balance, bonus_balance').eq('telegram_id', telegramId).single();
-      if (curUser) {
-        await supabase.from('users').update({
-          main_balance: Number(curUser.main_balance || 0) + mainUsed,
-          bonus_balance: Number(curUser.bonus_balance || 0) + bonusUsed,
-        }).eq('telegram_id', telegramId);
+      await refundJoinFailure();
+      if (insertErr.code === '23505') {
+        // Lost the seat race to someone else — their insert committed first
+        invalidatePoolsCache(game.id);
+        res.status(409).json({ error: `Cartela #${seat} is already taken! Pick another.`, seat_conflict: true }); return;
       }
       res.status(400).json({ error: `Insert error: ${insertErr.message}` }); return;
     }
@@ -534,6 +572,7 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
       newStartAt = new Date(Date.now() + 30000).toISOString();
       systemPlayerService.clearFinishGrace(game.room_id, Number(game.stake));
     }
+    systemPlayerService.clearWaitingBotCache(game.id);
 
     await supabase.from('bingo_games').update({
       prize_pool: prizePool,
@@ -544,7 +583,7 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
       updated_at: new Date().toISOString()
     }).eq('id', game.id).eq('status', 'waiting');
 
-    invalidatePoolsCache();
+    invalidatePoolsCache(game.id);
 
     res.json({
       success: true,
@@ -656,7 +695,8 @@ router.post('/leave', validateTelegramAuth, async (req: AuthRequest, res) => {
       updated_at: new Date().toISOString()
     }).eq('id', game.id).eq('status', 'waiting');
 
-    invalidatePoolsCache();
+    systemPlayerService.clearWaitingBotCache(game.id);
+    invalidatePoolsCache(game.id);
 
     res.json({
       success: true,
@@ -683,12 +723,49 @@ router.get('/card', async (req, res) => {
 router.get('/winners', async (req, res) => {
   const { game_id } = req.query;
   if (!game_id) { res.status(400).json({ error: 'game_id required' }); return; }
-  const { data: game } = await supabase.from('bingo_games').select('called_numbers').eq('id', String(game_id)).maybeSingle();
+  const { data: game } = await supabase
+    .from('bingo_games')
+    .select('called_numbers, winner_telegram_id')
+    .eq('id', String(game_id))
+    .maybeSingle();
   if (!game) { res.json({ winners: [] }); return; }
-  
-  const { data: players } = await supabase.from('bingo_players').select('first_name, cartela_number, card_matrix').eq('game_id', String(game_id));
-  
-  const winners = (players || []).filter(p => checkBingo(p.card_matrix as number[][], game.called_numbers));
+
+  const players = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+    supabase
+      .from('bingo_players')
+      .select('telegram_id, first_name, cartela_number, card_matrix')
+      .eq('game_id', String(game_id))
+      .range(fromIdx, toIdx)
+  );
+
+  const officialIds = new Set(
+    String(game.winner_telegram_id || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+
+  const matching = (players || []).filter((p) => {
+    if (officialIds.size > 0 && !officialIds.has(String(p.telegram_id || '').trim())) {
+      return false;
+    }
+    return checkBingo(p.card_matrix as number[][], game.called_numbers);
+  });
+
+  // Deduplicate by telegram_id (keep 1 winning cartela per official winner)
+  const seen = new Set<string>();
+  const winners: any[] = [];
+  for (const p of matching) {
+    const tid = String(p.telegram_id || '').trim();
+    if (tid && !seen.has(tid)) {
+      seen.add(tid);
+      winners.push({
+        first_name: p.first_name,
+        cartela_number: p.cartela_number,
+        card_matrix: p.card_matrix,
+      });
+    }
+  }
   res.json({ winners });
 });
 
