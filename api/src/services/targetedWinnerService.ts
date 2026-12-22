@@ -535,6 +535,12 @@ class TargetedWinnerService {
     }
 
     this.systemWindowCache = { loadedAt: Date.now(), config: normalized, knownStakes };
+    // Clear any in-flight System-Only plans so stake toggle / interval changes take effect immediately!
+    for (const [gid, plan] of this.activePlans.entries()) {
+      if (plan.systemOnlyMode) {
+        this.activePlans.delete(gid);
+      }
+    }
     const clock = getEatClockInfo();
     const activeStakesNow = knownStakes.filter((s) => isSystemWinWindowActive(normalized, s));
     return {
@@ -813,6 +819,12 @@ class TargetedWinnerService {
         saved = normalizeRule(data);
       }
 
+      // Clear matching in-flight Bot-Only plans so a newly created Targeted Real Player rule takes effect right away
+      for (const [gid, plan] of this.activePlans.entries()) {
+        if (plan.systemOnlyMode) {
+          this.activePlans.delete(gid);
+        }
+      }
       this.invalidateCache();
       return saved;
     });
@@ -1017,10 +1029,21 @@ class TargetedWinnerService {
 
     const calledNums = Array.isArray(calledOrCount) ? calledOrCount.map(Number) : [];
     const calledSet = new Set(calledNums);
-    const existing = this.activePlans.get(game.id);
-    if (existing) return existing;
-
     const gameStake = Number(game.stake);
+    const existing = this.activePlans.get(game.id);
+    if (existing) {
+      if (existing.systemOnlyMode) {
+        const stillSysActive = await this.isSystemWinWindowActiveForStake(gameStake);
+        if (!stillSysActive) {
+          this.activePlans.delete(game.id);
+        } else {
+          return existing;
+        }
+      } else {
+        return existing;
+      }
+    }
+
     const systemPlayers = players.filter((p) => Boolean(p.is_system));
     const realPlayers = players.filter((p) => !p.is_system);
 

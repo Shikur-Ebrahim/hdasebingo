@@ -164,7 +164,7 @@ const getWinningPatternTitle = (matrix: number[][], called: number[]): string =>
 export default function BingoGame() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user, fetchUser: refreshUser, subscribeToBalance, language, rooms, selectedRoomId: storeSelectedRoomId, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
+  const { user, fetchUser: refreshUser, refreshBalance, subscribeToBalance, language, rooms, selectedRoomId: storeSelectedRoomId, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
 
   const urlStake = searchParams.get("stake");
   // Official HDASE BINGO single-room mode (multi-room switching removed)
@@ -782,6 +782,10 @@ export default function BingoGame() {
   const serverClockOffsetRef = useRef<number>(0);
   const isPoolsPollInFlightRef = useRef<boolean>(false);
   const isStatePollInFlightRef = useRef<boolean>(false);
+  // ── INSTANT "taken cartela" realtime sync: other users' & bots' picks/cancels mark seats ✕ on every screen in ~200ms ──
+  const rtPendingTaken = useRef<Set<number>>(new Set());
+  const rtPendingRemoved = useRef<Set<number>>(new Set());
+  const rtFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateFetchSeqRef = useRef<number>(0);
   const stateAbortCtrlRef = useRef<AbortController | null>(null);
   const readyBoardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -848,7 +852,8 @@ export default function BingoGame() {
     } : null);
     fetchStateRef.current(true);
     refreshUserRef.current();
-  }, []);
+    refreshBalance();
+  }, [refreshBalance]);
 
   // Delayed celebration trigger: shows the winning called ball on screen & marks it on cartela for EXACTLY 3 SECONDS before celebration popup!
   const triggerCelebration = useCallback((finGame: any) => {
@@ -968,7 +973,16 @@ export default function BingoGame() {
       setCelebration(celObj);
       celebrationRef.current = celObj;
       refreshUserRef.current();
-      setTimeout(() => refreshUserRef.current(), 1500);
+      refreshBalance();
+      setTimeout(() => {
+        refreshUserRef.current();
+        refreshBalance();
+      }, 600);
+      setTimeout(() => {
+        refreshUserRef.current();
+        refreshBalance();
+      }, 1600);
+      setTimeout(() => refreshBalance(), 3200);
 
       // If tie (2, 3, or 4 winners), fetch full winners list in background
       if (finGame.winner_first_name && finGame.winner_first_name.includes(' & ')) {
@@ -1007,7 +1021,7 @@ export default function BingoGame() {
           }).catch(() => {});
       }
     }, highlightDelayMs);
-  }, [user?.telegram_id, playSpecial, playCallAudio, dismissCelebration]);
+  }, [user?.telegram_id, playSpecial, playCallAudio, dismissCelebration, refreshBalance]);
   triggerCelebrationRef.current = triggerCelebration;
 
 
@@ -1162,6 +1176,73 @@ export default function BingoGame() {
   refreshUserRef.current = refreshUser;
 
   useEffect(() => { if (selectedStake) fetchState(true); }, [selectedStake, fetchState]);
+
+  // ── INSTANT "CARTELA GRABBED" SYNC: when ANY user or bot takes/releases a cartela,
+  // mark it ✕ on every connected screen within ~150ms — no waiting for the 1s poll! ──
+  const activeRtGameId = game?.id || gameIdRef.current || null;
+
+  const flushRtTaken = useCallback(() => {
+    const addArr = Array.from(rtPendingTaken.current);
+    const delArr = Array.from(rtPendingRemoved.current);
+    rtPendingTaken.current.clear();
+    rtPendingRemoved.current.clear();
+    if (addArr.length === 0 && delArr.length === 0) return;
+    setTaken(prev => {
+      let next = prev;
+      if (addArr.length > 0) next = Array.from(new Set([...next, ...addArr]));
+      if (delArr.length > 0) {
+        const stillMine = new Set(myCartelasRef.current.map(c => c.cartela_number));
+        next = next.filter(n => !delArr.includes(n) || stillMine.has(n));
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!selectedStake || !activeRtGameId) return;
+    const onInsert = (payload: any) => {
+      const gid = String(payload?.new?.game_id || '');
+      if (gid && gameIdRef.current && gid !== gameIdRef.current) {
+        // A different game started — the table we were on just flipped
+        fetchStateRef.current(true);
+        return;
+      }
+      const seat = Number(payload?.new?.cartela_number);
+      if (!seat) return;
+      rtPendingRemoved.current.delete(seat);
+      rtPendingTaken.current.add(seat);
+      if (!rtFlushTimerRef.current) {
+        rtFlushTimerRef.current = setTimeout(() => {
+          rtFlushTimerRef.current = null;
+          flushRtTaken();
+        }, 150); // ~150ms batch so bursty bot insert waves collapse into ONE re-render
+      }
+    };
+    const onDelete = (payload: any) => {
+      const gid = String(payload?.old?.game_id || '');
+      if (gid && gameIdRef.current && gid !== gameIdRef.current) return;
+      const seat = Number(payload?.old?.cartela_number);
+      if (!seat) return;
+      rtPendingTaken.current.delete(seat);
+      rtPendingRemoved.current.add(seat);
+      if (!rtFlushTimerRef.current) {
+        rtFlushTimerRef.current = setTimeout(() => {
+          rtFlushTimerRef.current = null;
+          flushRtTaken();
+        }, 150);
+      }
+    };
+    const ch = supabase.channel(`bingo-players-rt-${activeRtGameId}-${selectedStake}`)
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "bingo_players", filter: `game_id=eq.${activeRtGameId}` }, onInsert)
+      .on("postgres_changes", { event: "DELETE", schema: "public", table: "bingo_players", filter: `game_id=eq.${activeRtGameId}` }, onDelete)
+      .subscribe();
+    return () => {
+      if (rtFlushTimerRef.current) { clearTimeout(rtFlushTimerRef.current); rtFlushTimerRef.current = null; }
+      rtPendingTaken.current.clear();
+      rtPendingRemoved.current.clear();
+      supabase.removeChannel(ch);
+    };
+  }, [selectedStake, activeRtGameId, flushRtTaken]);
 
   useEffect(() => {
     if (!selectedStake) return;

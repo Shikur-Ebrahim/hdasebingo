@@ -436,7 +436,7 @@ class BingoEngine {
 
         // 2. Fallback path (pre-migration 056): optimistic Compare-And-Swap update loop
         if (useCasFallback) {
-          for (let casRound = 0; casRound < 6; casRound++) {
+          for (let casRound = 0; casRound < 10; casRound++) {
             const isUidUuid = cleanUid && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanUid);
             const { data: uRow, error: uErr } = await (cleanTid
               ? supabase.from('users').select('id, telegram_id, main_balance, total_wins').eq('telegram_id', cleanTid).maybeSingle()
@@ -476,7 +476,8 @@ class BingoEngine {
               this.pendingPayoutRetries.delete(dedupKey);
               return true;
             }
-            // CAS conflict due to concurrent write -> retry immediately with fresh balance!
+            // CAS conflict due to concurrent write -> brief jittered backoff & retry with fresh balance!
+            await new Promise((r) => setTimeout(r, 15 * (casRound + 1) + Math.floor(Math.random() * 20)));
           }
           throw new Error(`CAS conflict exhausted for ${dedupKey}`);
         }
@@ -906,10 +907,16 @@ class BingoEngine {
       // Hard pre-call verification guard:
       // During System-Only or Targeted-Winner games, NEVER emit a ball that makes any non-winner
       // real player fulfill a Bingo pattern as long as any safer uncalled number exists.
-      if (targetPlan && cachedPlayers.length > 0) {
-        const protectedPlayers = targetPlan.systemOnlyMode
+      const sysWindowGuardActive =
+        (!targetPlan || targetPlan.systemOnlyMode) &&
+        cachedPlayers.some((p) => p.is_system) &&
+        (await targetedWinnerService.isSystemWinWindowActiveForStake(Number(game.stake)));
+
+      if ((targetPlan || sysWindowGuardActive) && cachedPlayers.length > 0) {
+        const isSysOnly = targetPlan ? Boolean(targetPlan.systemOnlyMode) : true;
+        const protectedPlayers = isSysOnly
           ? cachedPlayers.filter((p) => !p.is_system)
-          : cachedPlayers.filter((p) => !p.is_system && String(p.telegram_id) !== String(targetPlan.telegramId));
+          : cachedPlayers.filter((p) => !p.is_system && String(p.telegram_id) !== String(targetPlan!.telegramId));
 
         if (protectedPlayers.length > 0) {
           const wouldRealComplete = (candidate: number) => {
@@ -926,15 +933,14 @@ class BingoEngine {
               }
             }
             if (safeAlternates.length > 0) {
-              // If System-Only is active, prefer an alternate that immediately lets a System Bot win cleanly
-              if (targetPlan.systemOnlyMode) {
+              if (isSysOnly) {
                 const sysBots = cachedPlayers.filter((p) => p.is_system);
                 const safeBotWin = safeAlternates.find((b) => {
                   const testCalled = [...called, b];
                   return sysBots.some((bot) => checkBingo(bot.card_matrix as number[][], testCalled));
                 });
                 nextNumber = safeBotWin ?? safeAlternates[Math.floor(Math.random() * safeAlternates.length)];
-              } else {
+              } else if (targetPlan) {
                 const targetRows = cachedPlayers.filter((p) => String(p.telegram_id) === String(targetPlan.telegramId));
                 const safeTargetWin = safeAlternates.find((b) => {
                   const testCalled = [...called, b];
@@ -1053,15 +1059,22 @@ class BingoEngine {
     const seenTelegramIds = new Set<string>();
     let winners: typeof winningRows = [];
     for (const row of orderedRows) {
-      if (!seenTelegramIds.has(row.telegram_id)) {
-        seenTelegramIds.add(row.telegram_id);
+      const cleanTid = String(row.telegram_id || '').trim();
+      if (!cleanTid) continue;
+      if (!seenTelegramIds.has(cleanTid)) {
+        seenTelegramIds.add(cleanTid);
         winners.push(row);
       }
     }
 
     // If a Targeted Winner hit Bingo on the same call as another player, give solo priority to the targeted user
-    if (activePlan && winners.length > 1 && winners.some(w => String(w.telegram_id) === activePlan.telegramId)) {
-      winners = winners.filter(w => String(w.telegram_id) === activePlan.telegramId);
+    if (activePlan && !activePlan.systemOnlyMode && winners.length > 1 && winners.some(w => String(w.telegram_id).trim() === String(activePlan.telegramId).trim())) {
+      winners = winners.filter(w => String(w.telegram_id).trim() === String(activePlan.telegramId).trim());
+    }
+
+    // Strictly guarantee during Bot-Only window that a real player and a bot NEVER share a win
+    if (sysOnlyWindow && winners.some(w => Boolean(w.is_system))) {
+      winners = winners.filter(w => Boolean(w.is_system));
     }
 
     const realPlayers = players.filter(p => !p.is_system);
@@ -1088,11 +1101,18 @@ class BingoEngine {
     const notify = async (chatId: string, text: string) => {
       try {
         if (token && !chatId.startsWith('sys_') && !chatId.startsWith('10000000')) {
-          await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ chat_id: chatId, text }),
-          });
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 3500);
+          try {
+            await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chat_id: chatId, text }),
+              signal: ctrl.signal,
+            });
+          } finally {
+            clearTimeout(tid);
+          }
         }
       } catch {}
     };
@@ -1219,7 +1239,7 @@ class BingoEngine {
         const msg = isEarlyCall
           ? `🚀 EARLY CALL BINGO (${called.length} calls)! You won ${finalPrize} ETB on Cartela #${w.cartela_number}!`
           : `🎉 BINGO! You won ${finalPrize} ETB on Cartela #${w.cartela_number}!`;
-        await notify(w.telegram_id, msg);
+        void notify(String(w.telegram_id), msg);
         console.log(`🏆 Real Player "${w.first_name}" won Game #${formatGameId(gameId)}: ${finalPrize} ETB (Credited: ${credited}, Risk: -${roomOwnerRiskAmount} ETB)`);
       }
 
@@ -1293,51 +1313,64 @@ class BingoEngine {
 
       if (claimErr || !claim || claim.length === 0) return;
 
-      for (const w of winners) {
-        if (w.is_system) {
-          if (w.system_player_id) {
-            try {
-              const { data: sp } = await supabase.from('system_players').select('total_won').eq('id', w.system_player_id).maybeSingle();
-              if (sp) {
-                await supabase.from('system_players').update({
-                  total_won: Number(sp.total_won || 0) + splitPrize
-                }).eq('id', w.system_player_id);
-              }
-            } catch {}
-          }
+      // Credit ALL winners concurrently FIRST before firing Telegram notifications so Winner #2/#3/#4 never wait!
+      await Promise.all(
+        winners.map(async (w) => {
+          if (w.is_system) {
+            if (w.system_player_id) {
+              try {
+                const { data: sp } = await supabase.from('system_players').select('total_won').eq('id', w.system_player_id).maybeSingle();
+                if (sp) {
+                  await supabase.from('system_players').update({
+                    total_won: Number(sp.total_won || 0) + splitPrize
+                  }).eq('id', w.system_player_id);
+                }
+              } catch {}
+            }
 
-          // If waiter bot tied: atomically credit split prize to the Agent's main_balance!
-          if ((w as any).is_waiter && (w as any).waiter_agent_id) {
+            // If waiter bot tied: atomically credit split prize to the Agent's main_balance!
+            if ((w as any).is_waiter && (w as any).waiter_agent_id) {
+              const credited = await this.creditBingoPayoutWithRetry({
+                gameId,
+                userId: String((w as any).waiter_agent_id),
+                amount: splitPrize,
+                winIncrement: 0,
+                payoutType: 'waiter_split_win',
+                cartelaNumber: w.cartela_number,
+              });
+              if (credited) {
+                console.log(`💰 Waiter Player Split Won: Agent ${(w as any).waiter_agent_id} credited +${splitPrize} ETB to main_balance!`);
+              }
+            }
+          } else {
             const credited = await this.creditBingoPayoutWithRetry({
               gameId,
-              userId: String((w as any).waiter_agent_id),
+              telegramId: String(w.telegram_id).trim(),
               amount: splitPrize,
-              winIncrement: 0,
-              payoutType: 'waiter_split_win',
+              winIncrement: 1,
+              payoutType: 'split_win',
               cartelaNumber: w.cartela_number,
             });
-            if (credited) {
-              console.log(`💰 Waiter Player Split Won: Agent ${(w as any).waiter_agent_id} credited +${splitPrize} ETB to main_balance!`);
+            if (!credited) {
+              console.error(`🚨 CRITICAL: Split winner ${w.telegram_id} credit queued on Game #${formatGameId(gameId)} (${splitPrize} ETB)`);
+            } else {
+              console.log(`💰 Split Winner ${w.telegram_id} (${w.first_name}) credited +${splitPrize} ETB on Game #${formatGameId(gameId)}`);
             }
           }
-        } else {
-          const credited = await this.creditBingoPayoutWithRetry({
-            gameId,
-            telegramId: String(w.telegram_id),
-            amount: splitPrize,
-            winIncrement: 1,
-            payoutType: 'split_win',
-            cartelaNumber: w.cartela_number,
-          });
-          if (!credited) {
-            console.error(`🚨 CRITICAL: Split winner ${w.telegram_id} credit queued on Game #${formatGameId(gameId)} (${splitPrize} ETB)`);
-          }
-          await notify(
-            w.telegram_id,
-            `🎉 BINGO! You tied with ${winners.length - 1} other player(s)! You each won ${splitPrize} ETB on Cartela #${w.cartela_number}!`
-          );
-        }
-      }
+        })
+      );
+
+      // Fire Telegram notifications in parallel non-blocking after all balances are updated
+      void Promise.allSettled(
+        winners
+          .filter((w) => !w.is_system)
+          .map((w) =>
+            notify(
+              String(w.telegram_id).trim(),
+              `🎉 BINGO! You tied with ${winners.length - 1} other player(s)! You each won ${splitPrize} ETB on Cartela #${w.cartela_number}!`
+            )
+          )
+      );
 
       console.log(`🤝 Game #${formatGameId(gameId)}: ${winners.length}-way tie — ${winnerNames} — ${splitPrize} ETB each`);
       await this.awardAgentCommission(roomId, realCartelasCount, stake, gameId, realUniqueCount);
@@ -1675,11 +1708,18 @@ class BingoEngine {
     const notify = async (chatId: string, text: string) => {
       try {
         if (token && !chatId.startsWith('sys_') && !chatId.startsWith('10000000')) {
-          await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ chat_id: chatId, text }),
-          });
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 3500);
+          try {
+            await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chat_id: chatId, text }),
+              signal: ctrl.signal,
+            });
+          } finally {
+            clearTimeout(tid);
+          }
         }
       } catch {}
     };
