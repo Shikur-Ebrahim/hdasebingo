@@ -1558,47 +1558,58 @@ export function selectTargetedNextNumber(
 
     const nonFinishingPlanBalls = remPattern.filter((b) => dangerCount[b] === 0 && botWinCount[b] === 0);
     const safePlanBalls = remPattern.filter((b) => dangerCount[b] === 0);
+    // Primary plan is only completable if EVERY remaining ball in remPattern has realDangerCount === 0!
+    const primaryPlanUnblocked = remPattern.length > 0 && remPattern.every((b) => realDangerCount[b] === 0);
 
-    const holdChance = realOpponentCount >= 140 ? 0.15 : realOpponentCount >= 80 ? 0.32 : 0.58;
-    const boostMinCall = realOpponentCount >= 80 ? 2 : 5;
+    const holdChance = realOpponentCount >= 140 ? 0.12 : realOpponentCount >= 80 ? 0.25 : 0.52;
+    const boostMinCall = realOpponentCount >= 80 ? 2 : 4;
 
-    // If still below desired longer call window and safe fillers exist, stay in safe non-threatening fillers (~58% for <=80 real, ~15-32% for heavy crowds)
+    // If still below desired longer call window and safe fillers exist, stay in safe non-threatening fillers
+    // while ensuring at least 1 bot reaches 1-away cleanly before safe headroom narrows!
     if (called.length + 1 < effectiveTargetCalls && !headroomLow) {
-      if (fillerPool.length > 0 && (nonFinishingPlanBalls.length === 0 || remPattern.length <= 1 || Math.random() < holdChance)) {
-        // Keep at least some bots advancing from 3-away -> 2-away -> 1-away so a safe bot win is guaranteed ready when needed!
+      if (fillerPool.length > 0 && (!primaryPlanUnblocked || nonFinishingPlanBalls.length === 0 || remPattern.length <= 1 || Math.random() < holdChance)) {
         const mildAdvance = fillerPool.filter((b) => bot1AwayBoost[b] > 0 || bot2AwayBoost[b] > 0);
-        const shouldAdvanceEarly = called.length >= boostMinCall || zeroDangerUncalledCount <= 44 || realThreatCount >= 1;
-        return pickBestFromList(mildAdvance.length > 0 && shouldAdvanceEarly ? mildAdvance : fillerPool);
+        const needBotReadiness = safeBotWinBalls.length === 0 && (called.length >= boostMinCall || zeroDangerUncalledCount <= 48 || realThreatCount >= 1);
+        return pickBestFromList(mildAdvance.length > 0 && needBotReadiness ? mildAdvance : fillerPool);
       }
-      if (nonFinishingPlanBalls.length > 0) {
+      if (primaryPlanUnblocked && nonFinishingPlanBalls.length > 0) {
         return pickBestFromList(nonFinishingPlanBalls);
       }
     }
 
-    // Ready to advance toward completion (`called.length + 1 >= effectiveTargetCalls` or `headroomLow`)
-    if (safePlanBalls.length > 0 && (safeFromAllOpponents.length > 0 || safePlanBalls.some((b) => realDangerCount[b] === 0))) {
+    // Ready to advance toward completion (`called.length + 1 >= effectiveTargetCalls` or `headroomLow`),
+    // ONLY advance primary bot if its full remaining pattern is unblocked (`primaryPlanUnblocked`).
+    if (primaryPlanUnblocked && safePlanBalls.length > 0 && (safeFromAllOpponents.length > 0 || safePlanBalls.some((b) => realDangerCount[b] === 0))) {
       if (called.length + 1 < minNaturalCalls && !headroomLow && fillerPool.length > 0 && remPattern.length <= 1) {
         return pickBestFromList(fillerPool);
       }
       return pickBestFromList(safePlanBalls);
     }
 
-    // 1C. Primary bot blocked -> immediately pivot across ALL 500 bots to push a safe bot to win!
+    // 1C. Primary bot blocked or missing 1-away bot -> immediately pivot across ALL 500 bots to push a safe bot to win,
+    // sorting LOWEST real-player near2Count FIRST so we NEVER collapse remaining safe balls!
     const botPushSafe = safeUniverse.filter(
       (b) => (bot1AwayBoost[b] > 0 || bot2AwayBoost[b] > 0) && (called.length + 1 >= minNaturalCalls || headroomLow || botWinCount[b] === 0)
     );
     if (botPushSafe.length > 0) {
       botPushSafe.sort((a, b) => {
         if (realDangerCount[a] !== realDangerCount[b]) return realDangerCount[a] - realDangerCount[b];
-        if (bot1AwayBoost[b] !== bot1AwayBoost[a]) return bot1AwayBoost[b] - bot1AwayBoost[a];
         if (near2Count[a] !== near2Count[b]) return near2Count[a] - near2Count[b];
-        if (bot2AwayBoost[b] !== bot2AwayBoost[a]) return bot2AwayBoost[b] - bot2AwayBoost[a];
-        return near3Count[a] - near3Count[b];
+        if (bot1AwayBoost[b] !== bot1AwayBoost[a]) return bot1AwayBoost[b] - bot1AwayBoost[a];
+        if (near3Count[a] !== near3Count[b]) return near3Count[a] - near3Count[b];
+        return bot2AwayBoost[b] - bot2AwayBoost[a];
       });
       return botPushSafe[0];
     }
 
     // 1D. Strict safety fallback: stay inside `safeUniverse` (`realDangerCount === 0`) so NO real player ever fulfills Bingo!
+    if (safeBotWinBalls.length > 0 && (headroomLow || called.length + 1 >= minNaturalCalls)) {
+      return [...safeBotWinBalls].sort((a, b) => {
+        if (realDangerCount[a] !== realDangerCount[b]) return realDangerCount[a] - realDangerCount[b];
+        if (botWinCount[a] !== botWinCount[b]) return botWinCount[a] - botWinCount[b];
+        return near2Count[a] - near2Count[b];
+      })[0];
+    }
     return pickBestFromList(nonFinishingFillers.length > 0 ? nonFinishingFillers : safeUniverse);
   }
 

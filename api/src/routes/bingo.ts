@@ -670,6 +670,10 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
       res.status(400).json({ error: `Insert error: ${insertErr.message}` }); return;
     }
 
+    // Immediately invalidate engine player snapshot & Bot-Only plan so any join right at kickoff is seen before Ball #1
+    engine.invalidateGamePlayersCache(game.id);
+    targetedWinnerService.clearGamePlan(game.id);
+
     const allRows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
       supabase
         .from('bingo_players')
