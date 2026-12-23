@@ -3,6 +3,7 @@ import { AuthRequest, validateTelegramAuth, optionalTelegramAuth } from '../midd
 import { supabase } from '../services/supabase';
 import { generateBingoCard, getFixedCartelaMatrix, checkBingo, engine, HDASE_OFFICIAL_ROOM_ID } from '../services/BingoEngine';
 import { systemPlayerService } from '../services/systemPlayerService';
+import { targetedWinnerService } from '../services/targetedWinnerService';
 import { getSettings } from './adminSettings';
 import { fetchAllPaginatedRows } from '../services/financialAuditService';
 
@@ -701,6 +702,8 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
       systemPlayerService.clearFinishGrace(game.room_id, Number(game.stake));
     }
     systemPlayerService.clearWaitingBotCache(game.id);
+    engine.invalidateGamePlayersCache(game.id);
+    targetedWinnerService.clearGamePlan(game.id);
 
     await supabase.from('bingo_games').update({
       prize_pool: prizePool,
@@ -829,6 +832,8 @@ router.post('/leave', validateTelegramAuth, async (req: AuthRequest, res) => {
     }).eq('id', game.id).eq('status', 'waiting');
 
     systemPlayerService.clearWaitingBotCache(game.id);
+    engine.invalidateGamePlayersCache(game.id);
+    targetedWinnerService.clearGamePlan(game.id);
     invalidatePoolsCache(game.id);
 
     res.json({

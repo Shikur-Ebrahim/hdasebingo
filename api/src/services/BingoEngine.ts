@@ -589,6 +589,14 @@ class BingoEngine {
     } catch {}
   }
 
+  public invalidateGamePlayersCache(gameId?: string) {
+    if (gameId) {
+      this.gamePlayersCache.delete(gameId);
+    } else {
+      this.gamePlayersCache.clear();
+    }
+  }
+
   public async createGame(roomId: string, stake: number) {
     // Prevent duplicate active games: check if a waiting or calling game already exists
     const { data: existing } = await supabase
@@ -730,30 +738,61 @@ class BingoEngine {
     }
 
     // 2+ unique players (real, bot, or real + bot): START GAME!
+    // Atomically lock status waiting -> calling FIRST so late /join calls cannot sneak in after snapshot!
     const totalCartelas = players.length;
     const rawPot = totalCartelas * Number(game.stake);
     const prizePercent = uniquePlayers >= 3 ? Number(cfg.prize_percent || 80) : 100;
     const prizePool = Math.floor((rawPot * prizePercent) / 100);
 
-    // Cache players in memory for instant, zero-database win checks during calling
-    this.gamePlayersCache.set(game.id, players);
-
     // Give weak-connection clients ~1.8s to transition & play "Game Start" voice before Ball #1 fires!
     const intervalMs = Number(cfg.call_interval_ms || 3000);
     this.gameLastCallTime.set(game.id, Date.now() - Math.max(0, intervalMs - 1800));
 
-    game.status = 'calling';
-    const { error: startErr } = await supabase.from('bingo_games').update({
+    const { data: startedRows, error: startErr } = await supabase.from('bingo_games').update({
       status: 'calling',
       called_numbers: [],
       prize_pool: prizePool,
       total_players: uniquePlayers,
       updated_at: new Date().toISOString(),
-    }).eq('id', game.id).eq('status', 'waiting');
+    }).eq('id', game.id).eq('status', 'waiting').select('id');
 
     if (startErr) {
       console.error(`❌ Error starting Game #${formatGameId(game.id)}:`, startErr);
+      return;
     }
+    if (!startedRows || startedRows.length === 0) {
+      return;
+    }
+    game.status = 'calling';
+
+    // Reload canonical committed bingo_players snapshot AFTER status='calling' lock
+    // so ANY late real player who joined in the final millisecond is 100% included in gamePlayersCache!
+    try {
+      const canonicalPlayers = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+        supabase
+          .from('bingo_players')
+          .select('id, telegram_id, cartela_number, card_matrix, first_name, is_system, is_waiter, waiter_agent_id, system_player_id')
+          .eq('game_id', game.id)
+          .order('created_at', { ascending: true })
+          .range(fromIdx, toIdx)
+      );
+      if (canonicalPlayers && canonicalPlayers.length > 0) {
+        players = canonicalPlayers;
+        uniquePlayers = new Set(players.map((r: any) => r.telegram_id)).size;
+        const freshRawPot = players.length * Number(game.stake);
+        const freshPercent = uniquePlayers >= 3 ? Number(cfg.prize_percent || 80) : 100;
+        const freshPrizePool = Math.floor((freshRawPot * freshPercent) / 100);
+        if (freshPrizePool !== prizePool || uniquePlayers !== Number(game.total_players || 0)) {
+          await supabase.from('bingo_games').update({
+            prize_pool: freshPrizePool,
+            total_players: uniquePlayers,
+            updated_at: new Date().toISOString(),
+          }).eq('id', game.id);
+        }
+      }
+    } catch {}
+
+    this.gamePlayersCache.set(game.id, players);
     systemPlayerService.clearWaitingBotCache(game.id);
     invalidatePoolsCache(game.id);
     console.log(`🎰 Game #${formatGameId(game.id)} started with ${uniquePlayers} unique players (min: ${minPlayers})! Stake: ${game.stake} ETB | Derash: ${prizePool} ETB | First ball in ~0.6s.`);
@@ -1120,9 +1159,21 @@ class BingoEngine {
       winners = winners.filter(w => String(w.telegram_id).trim() === String(activePlan.telegramId).trim());
     }
 
-    // Strictly guarantee during Bot-Only window that a real player and a bot NEVER share a win
+    // Strictly guarantee during Bot-Only window that a real player and a bot NEVER share a win,
+    // and pick ONE clean bot winner so Bot-Only NEVER triggers a 5-bot REMATCH or multi-bot TIE!
     if (sysOnlyWindow && winners.some(w => Boolean(w.is_system))) {
-      winners = winners.filter(w => Boolean(w.is_system));
+      const botOnlyWinners = winners.filter(w => Boolean(w.is_system));
+      winners = botOnlyWinners.length > 1 ? [botOnlyWinners[0]] : botOnlyWinners;
+    } else if (!sysOnlyWindow && winners.length >= 5) {
+      // Outside Bot-Only: do not let unbacked auto-bustle bots push 1-4 real/waiter winners into a 5-way REMATCH!
+      const humanOrWaiters = winners.filter(w => !w.is_system || (w as any).is_waiter);
+      const autoBots = winners.filter(w => Boolean(w.is_system) && !(w as any).is_waiter);
+      if (humanOrWaiters.length >= 1 && humanOrWaiters.length <= 4) {
+        const extraBotSlots = Math.max(0, 4 - humanOrWaiters.length);
+        winners = [...humanOrWaiters, ...autoBots.slice(0, extraBotSlots)];
+      } else if (humanOrWaiters.length === 0 && autoBots.length >= 5) {
+        winners = [autoBots[0]];
+      }
     }
 
     const realPlayers = players.filter(p => !p.is_system);

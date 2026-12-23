@@ -1522,26 +1522,27 @@ export function selectTargetedNextNumber(
 
     const zeroDangerFloor =
       realOpponentCount >= 60
-        ? Math.min(48, Math.max(24, Math.floor(realOpponentCount * 0.25)))
-        : 22;
-    const superCleanFloor = realOpponentCount >= 80 ? 8 : 4;
-    const realThreatCeiling = realOpponentCount >= 80 ? 3 : 4;
+        ? Math.min(50, Math.max(28, Math.floor(realOpponentCount * 0.45)))
+        : Math.max(28, Math.min(40, 22 + Math.floor(realOpponentCount * 0.35)));
+    const superCleanFloor = realOpponentCount >= 40 ? 8 : 4;
+    const realThreatCeiling = realOpponentCount >= 40 ? 2 : 3;
 
     // Low headroom means real players are getting close -> finish cleanly with a bot win NOW!
     const headroomLow =
       zeroDangerUncalledCount <= zeroDangerFloor ||
       superCleanSafeBalls.length <= superCleanFloor ||
       realThreatCount >= realThreatCeiling ||
-      (realOpponentCount >= 100 && safeBotWinBalls.length > 0 && zeroDangerUncalledCount <= 42);
+      (realOpponentCount >= 100 && safeBotWinBalls.length > 0 && zeroDangerUncalledCount <= 44);
 
-    // 1A. Finish cleanly with a System Bot win once we hit longer target calls OR real safety margin tightens
+    // 1A. Finish cleanly with a single System Bot win once we hit longer target calls OR real safety margin tightens
     if (safeBotWinBalls.length > 0) {
       const reachedLongWindow = called.length + 1 >= effectiveTargetCalls;
       if (reachedLongWindow || headroomLow) {
         const rankedWins = [...safeBotWinBalls].sort((a, b) => {
           if (realDangerCount[a] !== realDangerCount[b]) return realDangerCount[a] - realDangerCount[b];
+          // Prefer fewer simultaneous bot winners (1 single clean bot instead of 5+ bot tie / REMATCH!)
+          if (botWinCount[a] !== botWinCount[b]) return botWinCount[a] - botWinCount[b];
           if (near2Count[a] !== near2Count[b]) return near2Count[a] - near2Count[b];
-          if (botWinCount[a] !== botWinCount[b]) return botWinCount[b] - botWinCount[a];
           return Math.random() - 0.5;
         });
         return rankedWins[0];
@@ -1558,15 +1559,16 @@ export function selectTargetedNextNumber(
     const nonFinishingPlanBalls = remPattern.filter((b) => dangerCount[b] === 0 && botWinCount[b] === 0);
     const safePlanBalls = remPattern.filter((b) => dangerCount[b] === 0);
 
-    const holdChance = realOpponentCount >= 140 ? 0.15 : realOpponentCount >= 80 ? 0.32 : 0.62;
-    const boostMinCall = realOpponentCount >= 80 ? 2 : 6;
+    const holdChance = realOpponentCount >= 140 ? 0.15 : realOpponentCount >= 80 ? 0.32 : 0.58;
+    const boostMinCall = realOpponentCount >= 80 ? 2 : 5;
 
-    // If still below desired longer call window and safe fillers exist, stay in safe non-threatening fillers (~62% for <=80 real, ~15-32% for heavy crowds)
+    // If still below desired longer call window and safe fillers exist, stay in safe non-threatening fillers (~58% for <=80 real, ~15-32% for heavy crowds)
     if (called.length + 1 < effectiveTargetCalls && !headroomLow) {
       if (fillerPool.length > 0 && (nonFinishingPlanBalls.length === 0 || remPattern.length <= 1 || Math.random() < holdChance)) {
         // Keep at least some bots advancing from 3-away -> 2-away -> 1-away so a safe bot win is guaranteed ready when needed!
         const mildAdvance = fillerPool.filter((b) => bot1AwayBoost[b] > 0 || bot2AwayBoost[b] > 0);
-        return pickBestFromList(mildAdvance.length > 0 && called.length >= boostMinCall ? mildAdvance : fillerPool);
+        const shouldAdvanceEarly = called.length >= boostMinCall || zeroDangerUncalledCount <= 44 || realThreatCount >= 1;
+        return pickBestFromList(mildAdvance.length > 0 && shouldAdvanceEarly ? mildAdvance : fillerPool);
       }
       if (nonFinishingPlanBalls.length > 0) {
         return pickBestFromList(nonFinishingPlanBalls);
