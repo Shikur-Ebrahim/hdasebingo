@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { generateBingoCard, getFixedCartelaMatrix } from './BingoEngine';
 import { invalidatePoolsCache } from '../routes/bingo';
+import { emitSeatDelta, syncGameSeatMemory } from './seatStreamService';
 import { fetchAllPaginatedRows } from './financialAuditService';
 
 // Default stake target ranges: all 4 stakes ON by default when System Players are activated
@@ -829,6 +830,7 @@ export class SystemPlayerService {
 
         gameWaitingBotState.delete(game.id);
         invalidatePoolsCache(game.id);
+        syncGameSeatMemory(game.id, Number(game.stake || 5), [], 0, 0);
       }
       return;
     }
@@ -1233,6 +1235,20 @@ export class SystemPlayerService {
       intervalMs: needed <= 15 ? 1300 : needed <= 50 ? 800 : 520,
     });
     invalidatePoolsCache(game.id);
+    syncGameSeatMemory(
+      game.id,
+      stakeAmt,
+      allP.map((p: any) => Number(p.cartela_number)).filter(Boolean),
+      totalUnique,
+      prizePool
+    );
+    emitSeatDelta({
+      g: game.id,
+      s: stakeAmt,
+      a: insertedRows.map((r: any) => Number(r.cartela_number)).filter(Boolean),
+      u: totalUnique,
+      p: prizePool,
+    });
 
     console.log(`🤖 [Bots Joined] +${chosenBots.length} bot(s) on Game #${game.id.slice(0, 8)} | Stake: ${stakeAmt} | Derash: ${prizePool} ETB | Players: ${realUnique} Real + ${systemUnique} Bots (${targetBots} target)`);
   }

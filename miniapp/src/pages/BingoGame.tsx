@@ -1123,7 +1123,15 @@ export default function BingoGame() {
             }
             return incoming;
           });
-          setTaken(d.taken_cartelas ?? []);
+          const serverTaken: number[] = Array.isArray(d.taken_cartelas) ? d.taken_cartelas : [];
+          if (pendingPurchasesRef.current.size > 0 || pendingCancelsRef.current.size > 0) {
+            const nextSet = new Set<number>(serverTaken);
+            for (const s of pendingPurchasesRef.current) nextSet.add(s);
+            for (const s of pendingCancelsRef.current) nextSet.delete(s);
+            setTaken(Array.from(nextSet));
+          } else {
+            setTaken(serverTaken);
+          }
           setMyCard(d.my_card ?? null);
           if (d.game.id !== gameIdRef.current) {
             gameIdRef.current = d.game.id;
@@ -1173,12 +1181,107 @@ export default function BingoGame() {
 
   useEffect(() => { if (selectedStake) fetchState(true); }, [selectedStake, fetchState]);
 
-  // ── SCALE-SAFE SEAT SYNC: We intentionally DO NOT subscribe every connected player to
-  // `bingo_players` Postgres Realtime (at 500 real + 500 bot players per stake, per-row CDC
-  // broadcasts 500,000+ messages/round). Instead, `bingo-rt` listens to single-row `bingo_games`
-  // state updates, optimistic UI marks taps instantly, and the 450ms-cached `/bingo/current`
-  // poll refreshes all taken cartelas smoothly with minimal server/network load. ──
+  // ── INSTANT SSE SEAT SYNC (~15ms): Bots & other players' grabs/cancels mark seats ✕ immediately! ──
   const activeRtGameId = game?.id || gameIdRef.current || null;
+  const seatSseConnectedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!selectedStake || game?.status !== 'waiting') {
+      seatSseConnectedRef.current = false;
+      return;
+    }
+    let es: EventSource | null = null;
+    const pendingAdd = new Set<number>();
+    const pendingRem = new Set<number>();
+    let latestMeta: { u?: number; p?: number; g?: string } | null = null;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const flush = () => {
+      flushTimer = null;
+      const addArr = Array.from(pendingAdd);
+      const remArr = Array.from(pendingRem);
+      const meta = latestMeta;
+      pendingAdd.clear();
+      pendingRem.clear();
+      latestMeta = null;
+
+      if (meta?.g && gameIdRef.current && meta.g !== gameIdRef.current) {
+        fetchStateRef.current(false);
+        return;
+      }
+
+      if (addArr.length > 0 || remArr.length > 0) {
+        setTaken(prev => {
+          const nextSet = new Set(prev);
+          for (const s of addArr) nextSet.add(s);
+          const stillMine = new Set(myCartelasRef.current.map(c => c.cartela_number));
+          for (const s of remArr) {
+            if (!stillMine.has(s) && !pendingPurchasesRef.current.has(s)) {
+              nextSet.delete(s);
+            }
+          }
+          return Array.from(nextSet);
+        });
+      }
+      if (meta?.u !== undefined) setUniquePlayers(prev => Math.max(prev, Number(meta.u)));
+      if (meta?.p !== undefined) {
+        setGame(prev => prev && prev.status === 'waiting' ? { ...prev, prize_pool: Number(meta.p) } : prev);
+      }
+    };
+
+    try {
+      es = new EventSource(`${API}/bingo/seat-stream?stake=${selectedStake}`);
+      es.onopen = () => {
+        seatSseConnectedRef.current = true;
+      };
+      es.onmessage = (ev) => {
+        seatSseConnectedRef.current = true;
+        try {
+          const msg = JSON.parse(ev.data);
+          if (!msg) return;
+          if (msg.g && gameIdRef.current && msg.g !== gameIdRef.current) {
+            latestMeta = { g: msg.g };
+          } else {
+            if (Array.isArray(msg.a)) {
+              for (const n of msg.a) {
+                const seatNum = Number(n);
+                if (seatNum) {
+                  pendingRem.delete(seatNum);
+                  pendingAdd.add(seatNum);
+                }
+              }
+            }
+            if (Array.isArray(msg.r)) {
+              for (const n of msg.r) {
+                const seatNum = Number(n);
+                if (seatNum) {
+                  pendingAdd.delete(seatNum);
+                  pendingRem.add(seatNum);
+                }
+              }
+            }
+            latestMeta = {
+              g: msg.g,
+              u: msg.u !== undefined ? Number(msg.u) : latestMeta?.u,
+              p: msg.p !== undefined ? Number(msg.p) : latestMeta?.p,
+            };
+          }
+          if (!flushTimer) {
+            flushTimer = setTimeout(flush, 35);
+          }
+        } catch {}
+      };
+      es.onerror = () => {
+        seatSseConnectedRef.current = false;
+      };
+    } catch {}
+
+    return () => {
+      seatSseConnectedRef.current = false;
+      if (flushTimer) clearTimeout(flushTimer);
+      if (es) es.close();
+    };
+  }, [selectedStake, game?.status, activeRtGameId]);
 
   useEffect(() => {
     if (!selectedStake) return;
@@ -1275,14 +1378,15 @@ export default function BingoGame() {
     };
   }, [game?.status, game?.start_at, fetchState]);
 
-  // Fast polling fallback: keeps game state, balls, players, cartelas & finish status synced reliably (1000ms)
+  // Fast polling fallback: 550ms during waiting seat selection (if SSE drops/buffered) & 1000ms during calling
   useEffect(() => {
     if (!selectedStake) return;
+    const pollIntervalMs = game?.status === 'waiting' && !seatSseConnectedRef.current ? 550 : 1000;
     const pollId = setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       if (isFinishingRef.current || celebrationRef.current) return;
       fetchState(false);
-    }, 1000);
+    }, pollIntervalMs);
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && !isFinishingRef.current && !celebrationRef.current) {
@@ -1302,7 +1406,7 @@ export default function BingoGame() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('online', onOnline);
     };
-  }, [selectedStake, fetchState]);
+  }, [selectedStake, game?.status, fetchState]);
 
   const activeGame = (isFinishing || celebration) && finishingGameRef.current
     ? finishingGameRef.current
@@ -1686,11 +1790,18 @@ export default function BingoGame() {
         }
         refreshUser();
       } else {
-        // Rollback optimistic update on error (409 means calling round already started -> sync cleanly)
+        // Rollback user's cartela & balance on error, but KEEP taken seat locked ✕ on `seat_conflict` so they never re-tap it!
         setMyCartelas(prev => prev.filter(c => c.cartela_number !== seat));
-        setTaken(prev => prev.filter(n => n !== seat));
+        if (d.seat_conflict) {
+          setTaken(prev => prev.includes(seat) ? prev : [...prev, seat]);
+        } else {
+          setTaken(prev => prev.filter(n => n !== seat));
+        }
         useGameStore.setState(s => ({ user: s.user ? { ...s.user, main_balance: mainBal, bonus_balance: bonusBal } : s.user }));
         setErrMsg(d.error ?? "Could not join.");
+        if (d.seat_conflict) {
+          setTimeout(() => setErrMsg(prev => prev === (d.error ?? '') ? '' : prev), 2600);
+        }
         fetchState(true);
       }
     } catch {
@@ -2295,6 +2406,8 @@ export default function BingoGame() {
 
   const renderCartelaPicker = () => {
     const myNums = myCartelas.map(c => c.cartela_number);
+    const myNumsSet = new Set<number>(myNums);
+    const takenSet = new Set<number>(taken);
     const activeSeats = new Set<number>([
       ...myNums,
       ...Array.from(pendingPurchasesRef.current)
@@ -2321,7 +2434,7 @@ export default function BingoGame() {
             <div className="grid gap-[3px] p-[2px]" style={{ gridTemplateColumns: "repeat(10, 1fr)" }}>
               {Array.from({ length: maxPlayers }, (_, i) => {
                 const n = i + 1;
-                const isTaken = taken.includes(n), isMine = myNums.includes(n);
+                const isTaken = takenSet.has(n), isMine = myNumsSet.has(n);
                 if (isMine) {
                   return (
                     <button

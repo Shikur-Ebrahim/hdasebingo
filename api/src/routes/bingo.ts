@@ -6,6 +6,12 @@ import { systemPlayerService } from '../services/systemPlayerService';
 import { targetedWinnerService } from '../services/targetedWinnerService';
 import { getSettings } from './adminSettings';
 import { fetchAllPaginatedRows } from '../services/financialAuditService';
+import {
+  subscribeSeatStream,
+  syncGameSeatMemory,
+  getGameSeatMemory,
+  emitSeatDelta,
+} from '../services/seatStreamService';
 
 const router = Router();
 
@@ -263,6 +269,9 @@ async function buildCurrentSharedSnapshot(
   const finalDerash = Math.max(Number(game.prize_pool || 0), calculatedDerash);
   game.prize_pool = finalDerash;
   game.total_players = Math.max(Number(game.total_players || 0), unique_players);
+  if (game.status === 'waiting') {
+    syncGameSeatMemory(game.id, stake, taken_cartelas, unique_players, finalDerash);
+  }
 
   // Fetch recent finished game & participant set once per snapshot (0 per-player DB queries!)
   let recentFinished: any = null;
@@ -403,8 +412,9 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
   const cacheKey = `${stake}:${watchingGameId || ''}:${includeMatrices ? '1' : '0'}`;
   const cached = currentEndpointCache.get(cacheKey);
   let snap: CurrentSharedSnapshot;
+  const cacheTtlMs = cached?.game?.status === 'waiting' ? 220 : 450;
 
-  if (cached && Date.now() - cached.time < 450) {
+  if (cached && Date.now() - cached.time < cacheTtlMs) {
     snap = cached;
   } else {
     let pending = inFlightCurrentSnapshot.get(cacheKey);
@@ -480,6 +490,24 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
   });
 });
 
+// ── GET /api/bingo/seat-stream ── Real-time SSE push for cartela grabs/cancels (~10ms fanout) ──
+router.get('/seat-stream', (req, res) => {
+  const stake = Number(req.query.stake) || 5;
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof (res as any).flushHeaders === 'function') {
+    (res as any).flushHeaders();
+  }
+  res.write(`:connected stake=${stake}\n\n`);
+
+  const unsubscribe = subscribeSeatStream(stake, res);
+  req.on('close', () => {
+    unsubscribe();
+  });
+});
+
 // ── POST /api/bingo/join ────────────────────────────────────────────────────
 router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
   const telegramId = req.telegramUser!.id.toString();
@@ -498,9 +526,21 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
     const isManual = req.body.is_manual !== undefined ? Boolean(req.body.is_manual) : true;
     engine.setPlayerMode(telegramId, targetGameId, isManual);
 
+    // Sub-millisecond memory rejection if another user or bot already claimed this seat
+    if (targetGameId) {
+      const mem = getGameSeatMemory(String(targetGameId));
+      if (mem && mem.taken.has(seat)) {
+        res.status(409).json({
+          error: `Cartela #${seat} is already taken! Pick another.`,
+          seat_conflict: true,
+        });
+        return;
+      }
+    }
+
     let query = supabase
       .from('bingo_games')
-      .select('id, stake, status, start_at, room_id')
+      .select('id, stake, status, start_at, room_id, prize_pool, total_players')
       .eq('status', 'waiting')
       .eq('stake', Number(requestedStake));
 
@@ -508,14 +548,17 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
       query = query.eq('room_id', selectedRoomId);
     }
 
-    // Parallel fetch: Game + User balance in ONE round trip!
+    // Parallel fetch: Game + User balance (+ user's existing seats when targetGameId is known) in ONE round trip!
     const gameQuery = targetGameId
-      ? supabase.from('bingo_games').select('id, stake, status, start_at, room_id').eq('id', targetGameId).eq('status', 'waiting').maybeSingle()
+      ? supabase.from('bingo_games').select('id, stake, status, start_at, room_id, prize_pool, total_players').eq('id', targetGameId).eq('status', 'waiting').maybeSingle()
       : query.order('created_at', { ascending: false }).limit(1).maybeSingle();
 
     const userQuery = supabase.from('users').select('main_balance, bonus_balance, first_name').eq('telegram_id', telegramId).single();
+    const preExistingQuery = targetGameId
+      ? supabase.from('bingo_players').select('id').eq('game_id', String(targetGameId)).eq('telegram_id', telegramId)
+      : Promise.resolve({ data: null as any[] | null });
 
-    const [gameRes, userRes] = await Promise.all([gameQuery, userQuery]);
+    const [gameRes, userRes, preExistingRes] = await Promise.all([gameQuery, userQuery, preExistingQuery]);
     let game = (gameRes as any)?.data;
     const user = (userRes as any)?.data;
 
@@ -590,17 +633,14 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
     }
     if (!user) { res.status(404).json({ error: 'User not found' }); return; }
 
-    // Parallel check: User cartela limit + Seat conflict in ONE round trip!
-    const [existingRes, seatCheckRes] = await Promise.all([
-      supabase.from('bingo_players').select('id').eq('game_id', game.id).eq('telegram_id', telegramId),
-      supabase.from('bingo_players').select('id').eq('game_id', game.id).eq('cartela_number', seat).maybeSingle()
-    ]);
+    // Only query existing count if we didn't already fetch it in parallel (fallback game resolution);
+    // atomic seat uniqueness is enforced by UNIQUE(game_id, cartela_number) on insert below, saving 1 full DB roundtrip!
+    const existingRows =
+      preExistingRes?.data && targetGameId === game.id
+        ? preExistingRes.data
+        : (await supabase.from('bingo_players').select('id').eq('game_id', game.id).eq('telegram_id', telegramId)).data;
 
-    if (seatCheckRes.data) {
-      res.status(400).json({ error: `Cartela #${seat} is already taken! Pick another.` }); return;
-    }
-
-    const existingCount = existingRes.data?.length || 0;
+    const existingCount = existingRows?.length || 0;
     if (existingCount >= cfg.max_cartelas_per_user) {
       res.status(400).json({ error: `You can only pick ${cfg.max_cartelas_per_user} cartela${cfg.max_cartelas_per_user > 1 ? 's' : ''} per game` }); return;
     }
@@ -663,62 +703,89 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
     if (insertErr) {
       await refundJoinFailure();
       if (insertErr.code === '23505') {
-        // Lost the seat race to someone else — their insert committed first
+        // Lost the seat race to someone else — broadcast taken seat immediately & invalidate cache
         invalidatePoolsCache(game.id);
+        emitSeatDelta({ g: game.id, s: stakeAmt, a: [seat] });
         res.status(409).json({ error: `Cartela #${seat} is already taken! Pick another.`, seat_conflict: true }); return;
       }
       res.status(400).json({ error: `Insert error: ${insertErr.message}` }); return;
     }
 
-    // Immediately invalidate engine player snapshot & Bot-Only plan so any join right at kickoff is seen before Ball #1
+    // Immediately invalidate caches & push seat grab to all waiting players in <10ms!
     engine.invalidateGamePlayersCache(game.id);
     targetedWinnerService.clearGamePlan(game.id);
-
-    const allRows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
-      supabase
-        .from('bingo_players')
-        .select('telegram_id, is_system')
-        .eq('game_id', game.id)
-        .range(fromIdx, toIdx)
-    );
-    const realRows = allRows.filter((r: any) => !r.is_system);
-    const sysRows = allRows.filter((r: any) => r.is_system);
-
-    const unique_real = new Set(realRows.map((r: any) => r.telegram_id)).size;
-    const unique_sys = new Set(sysRows.map((r: any) => r.telegram_id)).size;
-    const unique_players = unique_real + unique_sys;
-    const total_cartelas = allRows.length;
-
-    // Derash (Prize Pool): If 2 players, 100% (0% commission). If 3+ players, prize_percent (default 80%)
-    const rawPool = total_cartelas * stakeAmt;
-    const prizePercent = unique_players >= 3 ? Number(cfg.prize_percent || 80) : 100;
-    const prizePool = Math.floor((rawPool * prizePercent) / 100);
-
-    let newStartAt = game.start_at;
-    const currentStartMs = new Date(game.start_at || 0).getTime();
-
-    // Trigger fresh 30s countdown ONLY when:
-    // 1) Game was idle with far-future start_at (>24h)
-    // 2) Only 1 player is in the game (waiting for a 2nd player to join)
-    // NEVER reset an already-ready 2+ player table back to 30s if a late real player joins near T=0!
-    if (currentStartMs > Date.now() + 86400000 || (unique_players <= 1 && currentStartMs <= Date.now())) {
-      newStartAt = new Date(Date.now() + 30000).toISOString();
-      systemPlayerService.clearFinishGrace(game.room_id, Number(game.stake));
-    }
     systemPlayerService.clearWaitingBotCache(game.id);
-    engine.invalidateGamePlayersCache(game.id);
-    targetedWinnerService.clearGamePlan(game.id);
-
-    await supabase.from('bingo_games').update({
-      prize_pool: prizePool,
-      total_players: unique_players,
-      real_players_count: unique_real,
-      system_players_count: unique_sys,
-      start_at: newStartAt,
-      updated_at: new Date().toISOString()
-    }).eq('id', game.id).eq('status', 'waiting');
-
     invalidatePoolsCache(game.id);
+
+    const memBefore = getGameSeatMemory(game.id);
+    const currentStartMs = new Date(game.start_at || 0).getTime();
+    const countdownAlreadyActive = currentStartMs <= Date.now() + 86400000 && currentStartMs > Date.now();
+    const canFastRespond = Boolean(memBefore && countdownAlreadyActive && (memBefore.uniquePlayers >= 2 || existingCount === 0));
+
+    const syncGameTotalsToDb = async () => {
+      const allRows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
+        supabase
+          .from('bingo_players')
+          .select('telegram_id, is_system')
+          .eq('game_id', game.id)
+          .range(fromIdx, toIdx)
+      );
+      const realRows = allRows.filter((r: any) => !r.is_system);
+      const sysRows = allRows.filter((r: any) => r.is_system);
+
+      const unique_real = new Set(realRows.map((r: any) => r.telegram_id)).size;
+      const unique_sys = new Set(sysRows.map((r: any) => r.telegram_id)).size;
+      const unique_players = unique_real + unique_sys;
+      const total_cartelas = allRows.length;
+
+      const rawPool = total_cartelas * stakeAmt;
+      const prizePercent = unique_players >= 3 ? Number(cfg.prize_percent || 80) : 100;
+      const prizePool = Math.floor((rawPool * prizePercent) / 100);
+
+      let newStartAt = game.start_at;
+      if (currentStartMs > Date.now() + 86400000 || (unique_players <= 1 && currentStartMs <= Date.now())) {
+        newStartAt = new Date(Date.now() + 30000).toISOString();
+        systemPlayerService.clearFinishGrace(game.room_id, Number(game.stake));
+      }
+
+      await supabase.from('bingo_games').update({
+        prize_pool: prizePool,
+        total_players: unique_players,
+        real_players_count: unique_real,
+        system_players_count: unique_sys,
+        start_at: newStartAt,
+        updated_at: new Date().toISOString()
+      }).eq('id', game.id).eq('status', 'waiting');
+
+      invalidatePoolsCache(game.id);
+      return { unique_players, prizePool, newStartAt };
+    };
+
+    if (canFastRespond && memBefore) {
+      const approxUnique = memBefore.uniquePlayers + (existingCount === 0 ? 1 : 0);
+      const approxTotal = memBefore.taken.size + (memBefore.taken.has(seat) ? 0 : 1);
+      const approxPercent = approxUnique >= 3 ? Number(cfg.prize_percent || 80) : 100;
+      const approxPrize = Math.floor((approxTotal * stakeAmt * approxPercent) / 100);
+
+      emitSeatDelta({ g: game.id, s: stakeAmt, a: [seat], u: approxUnique, p: approxPrize });
+      res.json({
+        success: true,
+        server_time: new Date().toISOString(),
+        cartela_number: seat,
+        card_matrix,
+        unique_players: approxUnique,
+        start_at: game.start_at,
+        prize_pool: approxPrize,
+        total_players: approxUnique,
+        game_id: game.id,
+      });
+
+      void syncGameTotalsToDb().catch(() => {});
+      return;
+    }
+
+    const { unique_players, prizePool, newStartAt } = await syncGameTotalsToDb();
+    emitSeatDelta({ g: game.id, s: stakeAmt, a: [seat], u: unique_players, p: prizePool });
 
     res.json({
       success: true,
@@ -839,6 +906,7 @@ router.post('/leave', validateTelegramAuth, async (req: AuthRequest, res) => {
     engine.invalidateGamePlayersCache(game.id);
     targetedWinnerService.clearGamePlan(game.id);
     invalidatePoolsCache(game.id);
+    emitSeatDelta({ g: game.id, s: stakeAmt, r: [seat], u: unique_players, p: prizePool });
 
     res.json({
       success: true,
