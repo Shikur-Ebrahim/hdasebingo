@@ -784,6 +784,8 @@ export default function BingoGame() {
   const isStatePollInFlightRef = useRef<boolean>(false);
   const stateFetchSeqRef = useRef<number>(0);
   const stateAbortCtrlRef = useRef<AbortController | null>(null);
+  const confirmedPurchasesRef = useRef<Map<number, { gameId: string; card_matrix: number[][]; confirmedAt: number }>>(new Map());
+  const confirmedCancelsRef = useRef<Map<number, { gameId: string; cancelledAt: number }>>(new Map());
   const readyBoardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [readyEnteredBoard, setReadyEnteredBoard] = useState<boolean>(false);
   const readyEnteredGameIdRef = useRef<string | null>(null);
@@ -1055,15 +1057,44 @@ export default function BingoGame() {
         if (d.max_players) setMaxPlayers(Number(d.max_players));
         if (d.max_cartelas_per_user) setMaxCartelasPerUser(Math.min(4, Number(d.max_cartelas_per_user) || 4));
         if (d.my_cartelas) {
+          const respGameId = String(d.game?.id || gameIdRef.current || '');
+          const nowMs = Date.now();
           setMyCartelas(prev => {
             const serverMap = new Map<number, any>(d.my_cartelas.map((c: any) => [c.cartela_number, c]));
-            const merged = d.my_cartelas.map((c: any) => ({
-              cartela_number: c.cartela_number,
-              card_matrix: c.card_matrix || getFixedCartelaMatrix(c.cartela_number)
-            }));
+            // Once server returns a purchased seat, prune its grace hold
+            for (const c of d.my_cartelas) {
+              confirmedPurchasesRef.current.delete(Number(c.cartela_number));
+            }
+            // Drop any recently cancelled seat even if a stale snapshot briefly included it
+            const merged = d.my_cartelas
+              .filter((c: any) => {
+                const canc = confirmedCancelsRef.current.get(Number(c.cartela_number));
+                return !(canc && canc.gameId === respGameId && nowMs - canc.cancelledAt < 3500);
+              })
+              .map((c: any) => ({
+                cartela_number: c.cartela_number,
+                card_matrix: c.card_matrix || getFixedCartelaMatrix(c.cartela_number)
+              }));
+            const mergedNums = new Set<number>(merged.map((c: any) => Number(c.cartela_number)));
+
             for (const local of prev) {
-              if (!serverMap.has(local.cartela_number) && pendingPurchasesRef.current.has(local.cartela_number)) {
+              const num = Number(local.cartela_number);
+              if (mergedNums.has(num) || serverMap.has(num)) continue;
+              const conf = confirmedPurchasesRef.current.get(num);
+              const keepConfirmed = Boolean(conf && conf.gameId === respGameId && nowMs - conf.confirmedAt < 4500);
+              if (pendingPurchasesRef.current.has(num) || keepConfirmed) {
                 merged.push(local);
+                mergedNums.add(num);
+              }
+            }
+            for (const [seatNum, conf] of confirmedPurchasesRef.current.entries()) {
+              if (nowMs - conf.confirmedAt >= 4500) {
+                confirmedPurchasesRef.current.delete(seatNum);
+                continue;
+              }
+              if (conf.gameId === respGameId && !mergedNums.has(seatNum)) {
+                merged.push({ cartela_number: seatNum, card_matrix: conf.card_matrix });
+                mergedNums.add(seatNum);
               }
             }
             return merged;
@@ -1124,14 +1155,22 @@ export default function BingoGame() {
             return incoming;
           });
           const serverTaken: number[] = Array.isArray(d.taken_cartelas) ? d.taken_cartelas : [];
-          if (pendingPurchasesRef.current.size > 0 || pendingCancelsRef.current.size > 0) {
-            const nextSet = new Set<number>(serverTaken);
-            for (const s of pendingPurchasesRef.current) nextSet.add(s);
-            for (const s of pendingCancelsRef.current) nextSet.delete(s);
-            setTaken(Array.from(nextSet));
-          } else {
-            setTaken(serverTaken);
+          const respGid = String(d.game.id || '');
+          const nowTakenMs = Date.now();
+          const nextSet = new Set<number>(serverTaken);
+          for (const s of pendingPurchasesRef.current) nextSet.add(s);
+          for (const [s, conf] of confirmedPurchasesRef.current.entries()) {
+            if (conf.gameId === respGid && nowTakenMs - conf.confirmedAt < 4500) nextSet.add(s);
           }
+          for (const s of pendingCancelsRef.current) nextSet.delete(s);
+          for (const [s, canc] of confirmedCancelsRef.current.entries()) {
+            if (canc.gameId === respGid && nowTakenMs - canc.cancelledAt < 3500 && !serverTaken.includes(s)) {
+              nextSet.delete(s);
+            } else if (nowTakenMs - canc.cancelledAt >= 3500 || !serverTaken.includes(s)) {
+              confirmedCancelsRef.current.delete(s);
+            }
+          }
+          setTaken(Array.from(nextSet));
           setMyCard(d.my_card ?? null);
           if (d.game.id !== gameIdRef.current) {
             gameIdRef.current = d.game.id;
@@ -1562,6 +1601,14 @@ export default function BingoGame() {
     if (!existing) return;
 
     pendingCancelsRef.current.add(seat);
+    confirmedPurchasesRef.current.delete(seat);
+    confirmedCancelsRef.current.set(seat, { gameId: String(game.id), cancelledAt: Date.now() });
+    // Cancel any older in-flight /current poll so it cannot restore the cancelled seat
+    stateFetchSeqRef.current += 1;
+    if (stateAbortCtrlRef.current) {
+      stateAbortCtrlRef.current.abort();
+      stateAbortCtrlRef.current = null;
+    }
     setErrMsg('');
     if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('medium');
 
@@ -1728,6 +1775,15 @@ export default function BingoGame() {
     }
 
     setErrMsg("");
+    // Invalidate any stale in-flight /current poll right when tapping so it can NEVER wipe this pick!
+    stateFetchSeqRef.current += 1;
+    if (stateAbortCtrlRef.current) {
+      stateAbortCtrlRef.current.abort();
+      stateAbortCtrlRef.current = null;
+    }
+    isStatePollInFlightRef.current = false;
+    confirmedCancelsRef.current.delete(seat);
+
     // INSTANT 0ms OPTIMISTIC UPDATE: Turn green with \u2713 immediately!
     const optimisticCard = { cartela_number: seat, card_matrix: matrix };
     setMyCartelas(prev => prev.some(c => c.cartela_number === seat) ? prev : [...prev, optimisticCard]);
@@ -1767,6 +1823,22 @@ export default function BingoGame() {
       });
       const d = await r.json().catch(() => ({}));
       if (r.ok) {
+        const effectiveGameId = String(d.game_id || game.id || '');
+        const finalMatrix = d.card_matrix || matrix;
+        confirmedPurchasesRef.current.set(seat, {
+          gameId: effectiveGameId,
+          card_matrix: finalMatrix,
+          confirmedAt: Date.now(),
+        });
+        // Drop any in-flight poll started before /join committed so green mark never flickers off
+        stateFetchSeqRef.current += 1;
+        const activePollCtrl = stateAbortCtrlRef.current as AbortController | null;
+        if (activePollCtrl) {
+          activePollCtrl.abort();
+          stateAbortCtrlRef.current = null;
+        }
+        isStatePollInFlightRef.current = false;
+
         if (d.server_time) {
           const st = new Date(d.server_time).getTime();
           if (Number.isFinite(st)) serverClockOffsetRef.current = st - Date.now();

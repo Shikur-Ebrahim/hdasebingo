@@ -38,8 +38,10 @@ interface CurrentSharedSnapshot {
 const currentEndpointCache = new Map<string, CurrentSharedSnapshot>();
 const inFlightCurrentSnapshot = new Map<string, Promise<CurrentSharedSnapshot>>();
 const finishedParticipantsCache = new Map<string, { time: number; set: Set<string> }>();
+let cacheEpoch = 0;
 
 export function invalidatePoolsCache(gameId?: string) {
+  cacheEpoch += 1;
   poolsCache = {};
   currentEndpointCache.clear();
   if (gameId) {
@@ -419,12 +421,15 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
   } else {
     let pending = inFlightCurrentSnapshot.get(cacheKey);
     if (!pending) {
+      const buildEpoch = cacheEpoch;
       pending = buildCurrentSharedSnapshot(stake, roomId, watchingGameId, includeMatrices)
         .then((result) => {
-          currentEndpointCache.set(cacheKey, result);
-          if (currentEndpointCache.size > 40) {
-            const oldestKey = currentEndpointCache.keys().next().value;
-            if (oldestKey) currentEndpointCache.delete(oldestKey);
+          if (buildEpoch === cacheEpoch) {
+            currentEndpointCache.set(cacheKey, result);
+            if (currentEndpointCache.size > 40) {
+              const oldestKey = currentEndpointCache.keys().next().value;
+              if (oldestKey) currentEndpointCache.delete(oldestKey);
+            }
           }
           return result;
         })
