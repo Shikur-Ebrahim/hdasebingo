@@ -2354,8 +2354,8 @@ export default function BingoGame() {
                     onClick={() => handleQuickBuy(n)}
                     className={`aspect-square flex items-center justify-center rounded-[7px] text-[10.5px] font-black transition-all duration-100 border ${
                       !canPickMore 
-                        ? 'bg-slate-50 dark:bg-slate-900 text-slate-300 dark:text-slate-600 border-slate-200 dark:border-slate-800 cursor-not-allowed' 
-                        : 'bg-gradient-to-b from-white via-[#fafbfe] to-[#ebeff8] dark:from-[#131b2e] dark:via-[#17223b] dark:to-[#0f172a] text-slate-800 dark:text-slate-100 border-slate-200/90 dark:border-slate-700/70 shadow-[0_2px_3px_rgba(0,0,0,0.08),inset_0_1px_0_rgba(255,255,255,1),inset_0_-1px_1px_rgba(0,0,0,0.05)] dark:shadow-[0_2px_4px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.08)] hover:border-amber-400 hover:from-amber-50 hover:to-amber-100/60 hover:dark:border-amber-400/70 hover:dark:from-[#19243f] hover:dark:to-[#1e2c4d] active:translate-y-0.5 active:shadow-[inset_0_1.5px_2px_rgba(0,0,0,0.15)] cursor-pointer select-none'
+                        ? 'bg-slate-50 dark:bg-[#3a2216] text-slate-300 dark:text-[#caa78e] border-slate-200 dark:border-[#5c3926] cursor-not-allowed' 
+                        : 'bg-gradient-to-b from-white via-[#fafbfe] to-[#ebeff8] dark:from-[#6b3e26] dark:via-[#56311d] dark:to-[#3e2213] text-slate-800 dark:text-amber-50 border-slate-200/90 dark:border-[#8d583b]/80 shadow-[0_2px_3px_rgba(0,0,0,0.08),inset_0_1px_0_rgba(255,255,255,1),inset_0_-1px_1px_rgba(0,0,0,0.05)] dark:shadow-[0_2px_4px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,220,185,0.22)] hover:border-amber-400 hover:from-amber-50 hover:to-amber-100/60 hover:dark:border-amber-400/80 hover:dark:from-[#7a472c] hover:dark:to-[#4b2917] active:translate-y-0.5 active:shadow-[inset_0_1.5px_2px_rgba(0,0,0,0.15)] cursor-pointer select-none'
                     }`}
                   >
                     {n}
