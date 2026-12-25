@@ -458,6 +458,20 @@ router.get('/support-contact', async (_req, res) => {
       // Safe fallback if support_videos query fails
     }
 
+    let minDepositAmount = 50;
+    try {
+      const { data: activeMethods } = await supabase
+        .from('deposit_methods')
+        .select('min_deposit')
+        .eq('is_active', true);
+      const mins = (activeMethods || [])
+        .map((m: any) => Number(m.min_deposit || 0))
+        .filter((n: number) => Number.isFinite(n) && n > 0);
+      if (mins.length > 0) {
+        minDepositAmount = Math.min(...mins);
+      }
+    } catch {}
+
     res.json({
       username,
       channel: getSetting('channel_link', 'https://t.me/HdasebingoG'),
@@ -465,6 +479,7 @@ router.get('/support-contact', async (_req, res) => {
       announcement_max_views: parseInt(getSetting('announcement_max_views', '2'), 10),
       support_phone_usa: getSetting('support_phone_usa', ''),
       support_phone_eth: ethPhone,
+      min_deposit: minDepositAmount,
       home_popup_video: homePopupVideo,
     });
   } catch {
@@ -473,6 +488,7 @@ router.get('/support-contact', async (_req, res) => {
       channel: 'https://t.me/HdasebingoG',
       announcement_message: '',
       announcement_max_views: 2,
+      min_deposit: 50,
       home_popup_video: null,
     });
   }

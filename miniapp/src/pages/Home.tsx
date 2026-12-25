@@ -130,6 +130,7 @@ export default function Home() {
   const [showHomeSearchBar, setShowHomeSearchBar] = useState(false);
   const [supportPhoneEth, setSupportPhoneEth] = useState('+251996598686');
   const [supportUsername, setSupportUsername] = useState('Mosque_Dona');
+  const [minDepositAmount, setMinDepositAmount] = useState<number>(50);
   const [liveProofItems, setLiveProofItems] = useState<Array<{ id: string; type: 'deposit' | 'withdrawal'; name: string; amount: number; timestamp: string }>>([]);
   const [insufficientModal, setInsufficientModal] = useState<{ open: boolean; requiredStake: number }>({
     open: false,
@@ -423,9 +424,12 @@ export default function Home() {
     })
       .then(r => r.json())
       .then(data => {
-        // Phone numbers from DB
+        // Phone numbers & min deposit from DB
         if (data?.support_phone_eth) setSupportPhoneEth(data.support_phone_eth);
         if (data?.username) setSupportUsername(data.username);
+        if (typeof data?.min_deposit === 'number' && data.min_deposit > 0) {
+          setMinDepositAmount(data.min_deposit);
+        }
 
         // Check for Home Video Guide Popup (only if authed; PWA auth modal handles guests)
         let isVideoShowing = false;
@@ -741,10 +745,9 @@ export default function Home() {
                   {t[language].home.insufficientTitle}
                 </h3>
                 <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 leading-relaxed px-1">
-                  {t[language].home.insufficientDesc.replace(
-                    '{amount}',
-                    insufficientModal.requiredStake.toLocaleString('en-US')
-                  )}
+                  {t[language].home.insufficientDesc
+                    .replace('{amount}', insufficientModal.requiredStake.toLocaleString('en-US'))
+                    .replace('{minDeposit}', minDepositAmount.toLocaleString('en-US'))}
                 </p>
               </div>
 
@@ -766,6 +769,17 @@ export default function Home() {
                     {insufficientModal.requiredStake.toLocaleString('en-US')} {t[language].home.etb}
                   </p>
                 </div>
+              </div>
+
+              {/* Dynamic Min Deposit Callout (e.g. 50 ETB and above) */}
+              <div className="rounded-xl bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 dark:from-emerald-950/40 dark:via-teal-950/30 dark:to-emerald-950/40 border border-emerald-200/90 dark:border-emerald-500/35 px-3 py-2 flex items-center justify-center gap-1.5">
+                <Sparkles size={13} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span className="text-[11px] font-black text-emerald-700 dark:text-emerald-300">
+                  {t[language].home.minDepositNotice.replace(
+                    '{minDeposit}',
+                    minDepositAmount.toLocaleString('en-US')
+                  )}
+                </span>
               </div>
 
               {/* 5-second animated auto-redirect countdown bar */}
@@ -796,7 +810,12 @@ export default function Home() {
                   className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 hover:from-amber-300 hover:to-rose-400 active:scale-[0.98] text-white font-black text-sm shadow-[0_8px_20px_rgba(249,115,22,0.4)] border border-amber-200/40 transition-all flex items-center justify-center gap-2"
                 >
                   <PlusCircle size={18} className="stroke-[2.5]" />
-                  <span>{t[language].home.depositToPlay}</span>
+                  <span>
+                    {t[language].home.depositToPlay.replace(
+                      '{minDeposit}',
+                      minDepositAmount.toLocaleString('en-US')
+                    )}
+                  </span>
                 </button>
                 <button
                   type="button"
