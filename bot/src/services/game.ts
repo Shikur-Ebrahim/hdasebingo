@@ -35,10 +35,10 @@ export async function upsertUser(
     const cleanRef = inviterId.replace('ref_', '').trim();
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanRef);
     const { data: inviterUser } = await (isUuid
-      ? supabase.from('users').select('id, room_id, role').eq('id', cleanRef).maybeSingle()
-      : supabase.from('users').select('id, room_id, role').eq('telegram_id', cleanRef).maybeSingle()
+      ? supabase.from('users').select('id, telegram_id, room_id, role').eq('id', cleanRef).maybeSingle()
+      : supabase.from('users').select('id, telegram_id, room_id, role').eq('telegram_id', cleanRef).maybeSingle()
     );
-    if (inviterUser?.id) {
+    if (inviterUser?.id && String(inviterUser.telegram_id) !== String(telegramId)) {
       resolvedInviterUuid = inviterUser.id;
       if ((inviterUser as any).role === 'inviter') {
         // Users invited by an Inviter always open the Official HDASE BINGO Room
@@ -71,10 +71,9 @@ export async function upsertUser(
       updatePayload.room_id = resolvedRoomId || HDASE_OFFICIAL_ROOM_ID;
     }
 
-    if (!existing.inviter_id && resolvedInviterUuid) {
-      updatePayload.inviter_id = resolvedInviterUuid;
-    }
-
+    // STRICT FIRST-TIME ATTRIBUTION: Only brand-new users (not already registered in users table)
+    // can be linked to an inviter. Users who already started the bot/app before must NEVER be
+    // retroactively assigned an inviter_id when clicking an invite link later.
     if (!existing.social_campaign_code && socialCampaignCode && socialCampaignCode > 0) {
       updatePayload.social_campaign_code = socialCampaignCode;
     }

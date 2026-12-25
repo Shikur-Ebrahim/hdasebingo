@@ -98,10 +98,10 @@ router.post('/register', async (req, res) => {
       const cleanRef = promoter_ref.replace('ref_', '').trim();
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanRef);
       const { data: promoterUser } = await (isUuid
-        ? supabase.from('users').select('id, room_id, role').eq('id', cleanRef).maybeSingle()
-        : supabase.from('users').select('id, room_id, role').eq('telegram_id', cleanRef).maybeSingle()
+        ? supabase.from('users').select('id, telegram_id, room_id, role').eq('id', cleanRef).maybeSingle()
+        : supabase.from('users').select('id, telegram_id, room_id, role').eq('telegram_id', cleanRef).maybeSingle()
       );
-      if (promoterUser?.id) {
+      if (promoterUser?.id && String(promoterUser.telegram_id) !== String(telegramId)) {
         resolvedInviterUuid = promoterUser.id;
         if (promoterUser.role === 'inviter') {
           inviterRoomId = 'd7c9114a-e112-426f-8f9b-13c00050279c';
@@ -132,13 +132,13 @@ router.post('/register', async (req, res) => {
       }
 
       // Existing user without password (e.g. registered via Telegram bot before): set password
+      // Never assign inviter_id to an already-existing user
       const updateData: any = {
         password_hash: hashPassword(safePassword),
         first_name: safeName || existingUser.first_name,
         phone_number: existingUser.phone_number || `+251${cleanPhone}`,
         room_id: effectiveRoomId,
       };
-      if (!existingUser.inviter_id && resolvedInviterUuid) updateData.inviter_id = resolvedInviterUuid;
 
       let { data: updated, error: updateErr } = await supabase
         .from('users')
@@ -478,7 +478,11 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
   if (startParam) {
     if (/^\d+$/.test(startParam)) {
       const code = parseInt(startParam, 10);
-      if (code > 0 && code < 1000000) socialCampaignCode = code;
+      if (code >= 1000000 && !rawPromoterRef) {
+        rawPromoterRef = startParam;
+      } else if (code > 0 && code < 1000000) {
+        socialCampaignCode = code;
+      }
     } else if (/sm_(\d+)/.test(startParam)) {
       const m = startParam.match(/sm_(\d+)/);
       if (m) socialCampaignCode = parseInt(m[1], 10);
@@ -508,10 +512,10 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
     const cleanRef = rawPromoterRef.replace('ref_', '').trim();
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanRef);
     const { data: promoterUser } = await (isUuid
-      ? supabase.from('users').select('id, room_id, role').eq('id', cleanRef).maybeSingle()
-      : supabase.from('users').select('id, room_id, role').eq('telegram_id', cleanRef).maybeSingle()
+      ? supabase.from('users').select('id, telegram_id, room_id, role').eq('id', cleanRef).maybeSingle()
+      : supabase.from('users').select('id, telegram_id, room_id, role').eq('telegram_id', cleanRef).maybeSingle()
     );
-    if (promoterUser?.id) {
+    if (promoterUser?.id && String(promoterUser.telegram_id) !== user.id.toString()) {
       resolvedInviterUuid = promoterUser.id;
       if (promoterUser.role === 'inviter') {
         inviterRoomId = 'd7c9114a-e112-426f-8f9b-13c00050279c';
@@ -536,10 +540,8 @@ router.post('/verify', validateTelegramAuth, async (req: AuthRequest, res) => {
       first_name: user.first_name,
       room_id: defaultRoomId,
     };
-    // Only set inviter_id if not already set (first-time promoter attribution)
-    if (!existing.inviter_id && resolvedInviterUuid) {
-      updatePayload.inviter_id = resolvedInviterUuid;
-    }
+    // STRICT FIRST-TIME ATTRIBUTION: Existing users (already started bot/app previously)
+    // must NEVER be linked to an inviter or grant inviter rewards when clicking an invite link later.
     // Only set social_campaign_code if not already set (first-time attribution)
     if (!existing.social_campaign_code && socialCampaignCode) {
       updatePayload.social_campaign_code = socialCampaignCode;
