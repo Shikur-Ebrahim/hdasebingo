@@ -130,6 +130,7 @@ export default function Home() {
   const [showHomeSearchBar, setShowHomeSearchBar] = useState(false);
   const [supportPhoneEth, setSupportPhoneEth] = useState('+251996598686');
   const [supportUsername, setSupportUsername] = useState('Mosque_Dona');
+  const [liveProofItems, setLiveProofItems] = useState<Array<{ id: string; type: 'deposit' | 'withdrawal'; name: string; amount: number; timestamp: string }>>([]);
 
   const formatEthPhone = (phone: string) => {
     if (!phone) return '+251996598686';
@@ -187,9 +188,31 @@ export default function Home() {
     }
   };
 
+  const fetchLiveProofs = async () => {
+    try {
+      const res = await fetch(`${API_URL}/player/live-proof-ticker`);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.items)) {
+          setLiveProofItems(data.items);
+        }
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    fetchLiveProofs();
+    const tickerInterval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchLiveProofs();
+      }
+    }, 20000);
+    return () => clearInterval(tickerInterval);
+  }, []);
+
   const handleManualRefresh = async () => {
     setManualRefreshing(true);
-    await Promise.allSettled([fetchRooms(), fetchPoolsRef.current()]);
+    await Promise.allSettled([fetchRooms(), fetchPoolsRef.current(), fetchLiveProofs()]);
     setTimeout(() => setManualRefreshing(false), 500);
   };
 
@@ -811,28 +834,47 @@ export default function Home() {
           {/* Top border neon accent */}
           <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-400 via-orange-400 to-amber-400 dark:from-amber-500 dark:via-orange-500 dark:to-amber-500 shadow-[0_0_10px_rgba(245,158,11,0.4)] pointer-events-none" />
 
-          {/* Scrolling marquee strip — live room names */}
+          {/* Scrolling marquee strip — unposted real-player approved deposits & withdrawals (display only) */}
           <div className="absolute top-1 left-0 right-0 overflow-hidden py-1.5 bg-amber-50/80 dark:bg-[#080d19]/85 border-b border-amber-200/60 dark:border-amber-500/20 pointer-events-none" style={{ top: '4px' }}>
-            {(() => {
-              const publicOrUserRooms = rooms.filter(r => !r.is_private || (activeRoomId && r.id === activeRoomId));
-              return publicOrUserRooms.length > 0 ? (
-                <div className="flex whitespace-nowrap animate-marquee">
-                  {[...publicOrUserRooms, ...publicOrUserRooms].map((room, i) => (
-                    <span key={i} className="text-amber-700 dark:text-amber-300 font-black text-[10px] uppercase tracking-[0.2em] px-4 shrink-0 flex items-center gap-1">
-                      🚪 {room.room_name} &nbsp;·&nbsp;
-                    </span>
-                  ))}
-                </div>
-              ) : (
-                <div className="flex whitespace-nowrap animate-marquee">
-                  {Array.from({ length: 6 }).map((_, i) => (
-                    <span key={i} className="text-amber-700 dark:text-amber-300 font-black text-[10px] uppercase tracking-[0.25em] px-5 shrink-0">
-                      🚪 {activeRoom?.room_name || `${t[language].home.brandFirst} ${t[language].home.brandSecond}`} &nbsp;·&nbsp; 🏆 {t[language].home.liveRooms} &nbsp;·&nbsp; 🔥 {t[language].home.playNow.replace(' →', '')} &nbsp;·&nbsp;
+            {liveProofItems.length > 0 ? (() => {
+              const repeatedBase = liveProofItems.length < 4
+                ? Array.from({ length: Math.ceil(4 / liveProofItems.length) }).flatMap(() => liveProofItems)
+                : liveProofItems;
+              const marqueeLoop = [...repeatedBase, ...repeatedBase];
+              return (
+                <div
+                  className="flex whitespace-nowrap w-max animate-marquee"
+                  style={{ animationDuration: `${Math.max(12, repeatedBase.length * 4)}s` }}
+                >
+                  {marqueeLoop.map((item, i) => (
+                    <span
+                      key={`${item.id}-${i}`}
+                      className="font-black text-[10px] tracking-[0.06em] px-4 shrink-0 flex items-center gap-1.5 text-slate-700 dark:text-amber-200"
+                    >
+                      <span className={item.type === 'deposit' ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-300'}>
+                        {item.type === 'deposit' ? '📥' : '📤'}
+                      </span>
+                      <span className="text-slate-800 dark:text-white">{item.name}</span>
+                      <span className={item.type === 'deposit' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                        {item.type === 'deposit' ? '+' : '-'}{Number(item.amount || 0).toLocaleString('en-US')} {t[language].home.etb}
+                      </span>
+                      <span className="text-[9px] font-bold text-slate-500 dark:text-slate-400">
+                        ({item.type === 'deposit' ? t[language].home.depositProofLabel : t[language].home.withdrawProofLabel})
+                      </span>
+                      <span className="text-amber-500/60 dark:text-amber-500/40">&nbsp;·&nbsp;</span>
                     </span>
                   ))}
                 </div>
               );
-            })()}
+            })() : (
+              <div className="flex whitespace-nowrap w-max animate-marquee">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <span key={i} className="text-amber-700 dark:text-amber-300 font-black text-[10px] uppercase tracking-[0.25em] px-5 shrink-0">
+                    🏆 {t[language].home.brandFirst} {t[language].home.brandSecond} &nbsp;·&nbsp; 🎱 {t[language].home.liveBingo} &nbsp;·&nbsp; 🔥 {t[language].home.playNow.replace(' →', '')} &nbsp;·&nbsp;
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Main content: LIVE BINGO, HDASE BINGO, PLAY NOW button */}
@@ -952,7 +994,7 @@ export default function Home() {
                     {displayPool || 0}
                   </span>
                   <div className="absolute top-2 right-2 bg-white/25 dark:bg-black/35 backdrop-blur-xs text-white text-[8.5px] font-black px-1.5 py-0.5 rounded tracking-wider border border-white/20 select-none">
-                    {t[language].home.etb}
+                    {t[language].home.derash}
                   </div>
                 </div>
 

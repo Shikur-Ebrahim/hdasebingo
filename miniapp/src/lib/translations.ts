@@ -105,6 +105,8 @@ export const t = {
       waiting: 'Waiting...',
       refresh: 'Refresh',
       gotItPlay: "Got it, Let's Play!",
+      depositProofLabel: 'Deposit',
+      withdrawProofLabel: 'Withdraw',
       active: 'Active',
       joinMatch: 'Join Match 🔥',
       joinRoom: 'Join Room'
@@ -520,6 +522,8 @@ export const t = {
       waiting: 'በመጠባበቅ ላይ...',
       refresh: 'አድስ',
       gotItPlay: 'ገባኝ፣ እንጫወት!',
+      depositProofLabel: 'ገንዘብ ገባ',
+      withdrawProofLabel: 'ገንዘብ ወጣ',
       active: 'በቀጥታ',
       joinMatch: 'ጨዋታ ይቀላቀሉ 🔥',
       joinRoom: 'ክፍሉን ይቀላቀሉ'

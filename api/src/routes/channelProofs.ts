@@ -261,7 +261,7 @@ export async function countUnpostedRealRows(
  * Fetches unposted approved real deposits or withdrawals in strict oldest-first (FIFO) order.
  * Uses deterministic ID tie-breaking so counts and rows stay 100% consistent across pages.
  */
-async function fetchUnpostedRealRows<T = any>(
+export async function fetchUnpostedRealRows<T = any>(
   table: 'deposits' | 'withdrawals',
   selectCols: string,
   postedIds: string[],

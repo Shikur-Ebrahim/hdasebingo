@@ -5,6 +5,7 @@ import { uploadToR2 } from '../services/r2';
 import { engine, DEFAULT_ROOM_STAKES, HDASE_OFFICIAL_ROOM_ID } from '../services/BingoEngine';
 import { getPendingRewardForUser, claimLoyaltyReward } from '../services/loyaltyService';
 import { fetchAllPaginatedRows } from '../services/financialAuditService';
+import { fetchUnpostedRealRows } from './channelProofs';
 import {
   getOnboardingStatus,
   saveOnboardingPhone,
@@ -65,6 +66,115 @@ router.get('/resolve-invite', async (req, res) => {
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Cache real-player unposted proof ticker briefly (12s) for high-concurrency Home page loads
+let liveProofTickerCache: { ts: number; items: Array<{ id: string; type: 'deposit' | 'withdrawal'; name: string; amount: number; timestamp: string }> } | null = null;
+
+// GET /player/live-proof-ticker — unposted real-player approved deposits & withdrawals (display-only, never marks posted)
+router.get('/live-proof-ticker', async (_req, res) => {
+  try {
+    const now = Date.now();
+    if (liveProofTickerCache && now - liveProofTickerCache.ts < 12000) {
+      return res.json({ items: liveProofTickerCache.items });
+    }
+
+    const { data: settingsRows } = await supabase
+      .from('settings')
+      .select('key, value')
+      .in('key', ['posted_deposit_ids', 'posted_withdraw_ids']);
+
+    const sMap = Object.fromEntries((settingsRows || []).map((r: any) => [r.key, r.value]));
+    let postedDepositIds: string[] = [];
+    let postedWithdrawIds: string[] = [];
+    try {
+      const parsed = JSON.parse(sMap.posted_deposit_ids || '[]');
+      if (Array.isArray(parsed)) postedDepositIds = parsed;
+    } catch {}
+    try {
+      const parsed = JSON.parse(sMap.posted_withdraw_ids || '[]');
+      if (Array.isArray(parsed)) postedWithdrawIds = parsed;
+    } catch {}
+
+    const [unpostedDepositsRaw, unpostedWithdrawalsRaw] = await Promise.all([
+      fetchUnpostedRealRows<any>(
+        'deposits',
+        'id, telegram_id, amount, status, created_at, updated_at',
+        postedDepositIds,
+        150
+      ),
+      fetchUnpostedRealRows<any>(
+        'withdrawals',
+        'id, telegram_id, amount, net_amount, status, created_at, updated_at',
+        postedWithdrawIds,
+        150
+      ),
+    ]);
+
+    const isRealTg = (tg: any): boolean => {
+      const s = String(tg || '').trim();
+      return Boolean(s && !s.startsWith('sys_') && !s.startsWith('10000000'));
+    };
+
+    const recentDeposits = unpostedDepositsRaw
+      .filter((d) => isRealTg(d.telegram_id) && Number(d.amount || 0) > 0)
+      .slice(-20)
+      .reverse();
+
+    const recentWithdrawals = unpostedWithdrawalsRaw
+      .filter((w) => isRealTg(w.telegram_id) && Number(w.net_amount || w.amount || 0) > 0)
+      .slice(-20)
+      .reverse();
+
+    const tgIds = [
+      ...new Set([
+        ...recentDeposits.map((d) => String(d.telegram_id)),
+        ...recentWithdrawals.map((w) => String(w.telegram_id)),
+      ]),
+    ];
+
+    const userMap: Record<string, { first_name?: string; username?: string }> = {};
+    if (tgIds.length > 0) {
+      const { data: usersData } = await supabase
+        .from('users')
+        .select('telegram_id, first_name, username')
+        .in('telegram_id', tgIds);
+      for (const u of usersData || []) {
+        userMap[String(u.telegram_id)] = u;
+      }
+    }
+
+    const resolvePlayerName = (tgId: string): string => {
+      const u = userMap[tgId];
+      const raw = (u?.first_name || u?.username || '').trim();
+      return raw || 'Player';
+    };
+
+    const combined = [
+      ...recentDeposits.map((d) => ({
+        id: String(d.id),
+        type: 'deposit' as const,
+        name: resolvePlayerName(String(d.telegram_id)),
+        amount: Number(d.amount || 0),
+        timestamp: String(d.updated_at || d.created_at || ''),
+      })),
+      ...recentWithdrawals.map((w) => ({
+        id: String(w.id),
+        type: 'withdrawal' as const,
+        name: resolvePlayerName(String(w.telegram_id)),
+        amount: Number(w.net_amount || w.amount || 0),
+        timestamp: String(w.updated_at || w.created_at || ''),
+      })),
+    ]
+      .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
+      .slice(0, 30);
+
+    liveProofTickerCache = { ts: now, items: combined };
+    return res.json({ items: combined });
+  } catch (err: any) {
+    console.error('Error loading live proof ticker:', err);
+    return res.json({ items: liveProofTickerCache?.items || [] });
   }
 });
 
