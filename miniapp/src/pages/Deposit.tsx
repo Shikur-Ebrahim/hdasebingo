@@ -119,34 +119,59 @@ export default function Deposit() {
     const rawPhone = selected?.worker_phone || assignedWorker?.phone_number || '';
     const cleanPhone = rawPhone.replace(/[\s()\-]/g, '');
     if (!cleanPhone) return null;
-    const workerLabel = (selected?.worker_name || assignedWorker?.name || '').split(' (@')[0].trim();
+    const isOver30 = secondsLeft !== null && secondsLeft <= 0;
 
     return (
-      <div className="rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 dark:from-emerald-950/50 dark:via-teal-950/40 dark:to-emerald-950/50 border border-emerald-300/80 dark:border-emerald-500/40 p-2.5 shadow-sm flex items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-md shrink-0">
-            <PhoneCall size={17} className="animate-pulse" />
+      <div className="rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-600 to-emerald-600 p-[1.5px] shadow-[0_8px_22px_-6px_rgba(16,185,129,0.45)]">
+        <div className="rounded-[14.5px] bg-gradient-to-r from-emerald-50 via-white to-teal-50 dark:from-[#0a1d1c] dark:via-[#0d1f22] dark:to-[#081a18] px-3 py-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <a
+              href={`tel:${cleanPhone}`}
+              className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-md shadow-emerald-500/35 shrink-0 active:scale-95 transition-transform"
+              aria-label="Call worker"
+            >
+              <PhoneCall size={19} className="animate-pulse" />
+            </a>
+            <div className="min-w-0">
+              <p className="text-[11px] font-black text-emerald-900 dark:text-emerald-200 leading-tight truncate">
+                {language === 'am'
+                  ? 'ለማስሞላት ቀጥታ ይደውሉልን'
+                  : 'Call Directly to Deposit'}
+              </p>
+              <a
+                href={`tel:${cleanPhone}`}
+                className="block text-[15px] font-black tracking-wide text-slate-950 dark:text-white leading-tight mt-0.5 tabular-nums truncate"
+              >
+                {rawPhone}
+              </a>
+              <p className="text-[9px] font-bold text-emerald-700/90 dark:text-emerald-300/80 leading-tight truncate mt-0.5">
+                {language === 'am' ? 'ያልገባዎት ነገር ካለ ይደውሉ' : 'Call anytime for deposit help'}
+              </p>
+            </div>
           </div>
-          <div className="min-w-0">
-            <p className="text-[10.5px] font-black text-emerald-900 dark:text-emerald-200 leading-tight truncate">
-              {language === 'am'
-                ? 'ለማስሞላት ቀጥታ ይደውሉልን'
-                : 'Call Directly to Deposit'}
-            </p>
-            <p className="text-[9.5px] font-bold text-emerald-700/90 dark:text-emerald-300/90 leading-tight truncate mt-0.5">
-              {language === 'am'
-                ? `ያልገባዎት ነገር ካለ ይደውሉ • ${rawPhone}`
-                : `${workerLabel ? `${workerLabel} • ` : ''}${rawPhone}`}
-            </p>
+
+          <div className="flex flex-col items-end gap-1.5 shrink-0">
+            {secondsLeft !== null && (
+              <div
+                className={`px-2 py-0.5 rounded-lg font-mono font-black text-[11px] tabular-nums border shadow-2xs flex items-center gap-1 ${
+                  isOver30
+                    ? 'bg-emerald-600 text-white border-emerald-500'
+                    : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-300/90 dark:border-amber-600/60'
+                }`}
+              >
+                <Clock size={10} />
+                <span>{isOver30 ? (language === 'am' ? 'ተጠብቋል' : 'LOCKED') : formatCountdown(secondsLeft)}</span>
+              </div>
+            )}
+            <a
+              href={`tel:${cleanPhone}`}
+              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-[11px] font-black shadow-md shadow-emerald-500/30 active:scale-95 transition-all flex items-center gap-1 whitespace-nowrap"
+            >
+              <PhoneCall size={12} />
+              <span>{language === 'am' ? 'ይደውሉ' : 'Call'}</span>
+            </a>
           </div>
         </div>
-        <a
-          href={`tel:${cleanPhone}`}
-          className="px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-[10.5px] font-black shadow-md active:scale-95 transition-all shrink-0 flex items-center gap-1 whitespace-nowrap"
-        >
-          <PhoneCall size={12} />
-          <span>{language === 'am' ? 'ይደውሉ' : 'Call'}</span>
-        </a>
       </div>
     );
   };
@@ -179,55 +204,21 @@ export default function Deposit() {
   };
 
   const renderSessionTimerBanner = () => {
+    const rawPhone = selected?.worker_phone || assignedWorker?.phone_number || '';
+    if (rawPhone.replace(/[\s()\-]/g, '')) return null; // Timer pill is integrated inside the bold call card
     if (secondsLeft === null) return null;
     const isOver30 = secondsLeft <= 0;
     return (
-      <div
-        className={`rounded-xl border px-2.5 py-1.5 flex items-center justify-between gap-2 transition-colors ${
-          isOver30
-            ? 'bg-emerald-50/90 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60'
-            : 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60'
-        }`}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          <div
-            className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${
-              isOver30
-                ? 'bg-emerald-600 text-white'
-                : 'bg-amber-500 text-white'
-            }`}
-          >
-            {isOver30 ? <UserCheck size={13} /> : <Clock size={13} />}
-          </div>
-          <div className="min-w-0">
-            <p
-              className={`text-[10px] font-black uppercase tracking-wide leading-tight truncate ${
-                isOver30 ? 'text-emerald-800 dark:text-emerald-200' : 'text-amber-800 dark:text-amber-200'
-              }`}
-            >
-              {language === 'am'
-                ? 'ተቀባይ አካውንት ለእርስዎ ተይዟል'
-                : 'Receiver Account Locked'}
-            </p>
-            <p
-              className={`text-[9px] font-semibold leading-tight truncate ${
-                isOver30 ? 'text-emerald-700/90 dark:text-emerald-300/90' : 'text-amber-700/90 dark:text-amber-300/90'
-              }`}
-            >
-              {language === 'am'
-                ? 'SMS / ፎቶ እስኪልኩ ድረስ አይቀየርም'
-                : 'Locked until you submit SMS/photo'}
-            </p>
-          </div>
-        </div>
+      <div className="flex justify-end">
         <div
-          className={`px-2 py-1 rounded-lg font-mono font-black text-[11px] tabular-nums shrink-0 shadow-2xs border ${
+          className={`px-2.5 py-1 rounded-lg font-mono font-black text-[11px] tabular-nums shrink-0 shadow-2xs border flex items-center gap-1 ${
             isOver30
               ? 'bg-emerald-600 text-white border-emerald-500'
-              : 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-700'
+              : 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-700'
           }`}
         >
-          {isOver30 ? (language === 'am' ? 'ተጠብቋል' : 'LOCKED') : formatCountdown(secondsLeft)}
+          <Clock size={11} />
+          <span>{isOver30 ? (language === 'am' ? 'ተጠብቋል' : 'LOCKED') : formatCountdown(secondsLeft)}</span>
         </div>
       </div>
     );
