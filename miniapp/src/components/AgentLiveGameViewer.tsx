@@ -96,7 +96,7 @@ const AMHARIC_NUM: Record<number, string> = {
 
 const DEFAULT_STAKES = [5, 10, 20, 35];
 
-// ── Winning-cell helpers (mirrored from BingoGame.tsx) ──────────────────────
+// ── Winning-cell helpers (mirrored from BingoGame.tsx — ONLY 6 official patterns) ──
 const getWinningCells = (matrix: number[][], called: number[]) => {
   const winCells = new Set<string>();
   if (!matrix || !called) return winCells;
@@ -105,21 +105,23 @@ const getWinningCells = (matrix: number[][], called: number[]) => {
     const val = Number(matrix[r]?.[c] ?? -1);
     return val === 0 || calledSet.has(val);
   };
-  for (let r = 0; r < 5; r++) {
-    if ([0, 1, 2, 3, 4].every(c => m(r, c)))
-      for (let c = 0; c < 5; c++) winCells.add(`${r}-${c}`);
-  }
-  for (let c = 0; c < 5; c++) {
-    if ([0, 1, 2, 3, 4].every(r => m(r, c)))
-      for (let r = 0; r < 5; r++) winCells.add(`${r}-${c}`);
-  }
+  // 1. Middle Horizontal Line (Row 3)
+  if ([0, 1, 2, 3, 4].every(c => m(2, c)))
+    for (let c = 0; c < 5; c++) winCells.add(`2-${c}`);
+  // 2. Middle Vertical Line (Column N)
+  if ([0, 1, 2, 3, 4].every(r => m(r, 2)))
+    for (let r = 0; r < 5; r++) winCells.add(`${r}-2`);
+  // 3. Main Diagonal
   if ([0, 1, 2, 3, 4].every(i => m(i, i)))
     for (let i = 0; i < 5; i++) winCells.add(`${i}-${i}`);
+  // 4. Anti-Diagonal
   if ([0, 1, 2, 3, 4].every(i => m(i, 4 - i)))
     for (let i = 0; i < 5; i++) winCells.add(`${i}-${4 - i}`);
+  // 5. Outer 4 Corners
   if (m(0, 0) && m(0, 4) && m(4, 0) && m(4, 4)) {
     ['0-0', '0-4', '4-0', '4-4'].forEach(k => winCells.add(k));
   }
+  // 6. Center 4 Corners
   if (m(1, 1) && m(1, 3) && m(3, 1) && m(3, 3)) {
     ['1-1', '1-3', '3-1', '3-3'].forEach(k => winCells.add(k));
   }
@@ -135,13 +137,17 @@ const getWinningPatternTitle = (matrix: number[][], called: number[]): string =>
   };
   const isOuterCorners = m(0, 0) && m(0, 4) && m(4, 0) && m(4, 4);
   const isInnerCorners = m(1, 1) && m(1, 3) && m(3, 1) && m(3, 3);
-  const isRow = [0, 1, 2, 3, 4].some(r => [0, 1, 2, 3, 4].every(c => m(r, c)));
-  const isCol = [0, 1, 2, 3, 4].some(c => [0, 1, 2, 3, 4].every(r => m(r, c)));
+  const isMidRow = [0, 1, 2, 3, 4].every(c => m(2, c));
+  const isMidCol = [0, 1, 2, 3, 4].every(r => m(r, 2));
   const isDiag =
     [0, 1, 2, 3, 4].every(i => m(i, i)) || [0, 1, 2, 3, 4].every(i => m(i, 4 - i));
-  if (isInnerCorners && !isRow && !isCol && !isDiag) return '🎯 2ND CORNER BINGO!';
-  if (isOuterCorners && !isRow && !isCol && !isDiag) return '🎯 4 CORNERS BINGO!';
+  if (isInnerCorners && !isMidRow && !isMidCol && !isDiag) return '🎯 CENTER CORNERS BINGO!';
+  if (isOuterCorners && !isMidRow && !isMidCol && !isDiag) return '🎯 4 CORNERS BINGO!';
   if (isInnerCorners || isOuterCorners) return '🎯 CORNER BINGO!';
+  if (isMidRow && !isMidCol && !isDiag) return '🎯 MIDDLE HORIZONTAL BINGO!';
+  if (isMidCol && !isMidRow && !isDiag) return '🎯 MIDDLE VERTICAL BINGO!';
+  if (isDiag && !isMidRow && !isMidCol) return '🎯 DIAGONAL BINGO!';
+  if (isMidRow || isMidCol || isDiag) return '🎯 MIDDLE LINE BINGO!';
   return 'BINGO!';
 };
 
