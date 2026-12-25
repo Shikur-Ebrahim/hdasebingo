@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { ArrowLeft, ChevronRight, CheckCircle2, UploadCloud, X, Clock, AlertCircle, Copy, Check, MessageCircle, Play, ChevronLeft, Video as VideoIcon, Sparkles, Volume2, VolumeX, FileText, UserCheck, Loader2, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ChevronRight, CheckCircle2, UploadCloud, X, Clock, AlertCircle, Copy, Check, MessageCircle, Play, ChevronLeft, Video as VideoIcon, Sparkles, Volume2, VolumeX, FileText, UserCheck, Loader2, RefreshCw, PhoneCall } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
@@ -27,6 +27,7 @@ interface DepositMethod {
   min_deposit: number;
   worker_telegram_id?: string | null;
   worker_name?: string | null;
+  worker_phone?: string | null;
 }
 
 const typeLabels: Record<string, string> = {
@@ -112,6 +113,43 @@ export default function Deposit() {
   // Priority per-user assigned worker session lock & display timer
   const [sessionDeadlineMs, setSessionDeadlineMs] = useState<number | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+  const [assignedWorker, setAssignedWorker] = useState<{ telegram_id: string; name: string | null; phone_number: string | null } | null>(null);
+
+  const renderWorkerCallBanner = () => {
+    const rawPhone = selected?.worker_phone || assignedWorker?.phone_number || '';
+    const cleanPhone = rawPhone.replace(/[\s()\-]/g, '');
+    if (!cleanPhone) return null;
+    const workerLabel = (selected?.worker_name || assignedWorker?.name || '').split(' (@')[0].trim();
+
+    return (
+      <div className="rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-emerald-50 dark:from-emerald-950/50 dark:via-teal-950/40 dark:to-emerald-950/50 border border-emerald-300/80 dark:border-emerald-500/40 p-2.5 shadow-sm flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-md shrink-0">
+            <PhoneCall size={17} className="animate-pulse" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[10.5px] font-black text-emerald-900 dark:text-emerald-200 leading-tight truncate">
+              {language === 'am'
+                ? 'ለማስሞላት ቀጥታ ይደውሉልን'
+                : 'Call Directly to Deposit'}
+            </p>
+            <p className="text-[9.5px] font-bold text-emerald-700/90 dark:text-emerald-300/90 leading-tight truncate mt-0.5">
+              {language === 'am'
+                ? `ያልገባዎት ነገር ካለ ይደውሉ • ${rawPhone}`
+                : `${workerLabel ? `${workerLabel} • ` : ''}${rawPhone}`}
+            </p>
+          </div>
+        </div>
+        <a
+          href={`tel:${cleanPhone}`}
+          className="px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-[10.5px] font-black shadow-md active:scale-95 transition-all shrink-0 flex items-center gap-1 whitespace-nowrap"
+        >
+          <PhoneCall size={12} />
+          <span>{language === 'am' ? 'ይደውሉ' : 'Call'}</span>
+        </a>
+      </div>
+    );
+  };
 
   const trackMethodOpen = (methodId?: string | null) => {
     try {
@@ -334,6 +372,11 @@ export default function Deposit() {
           : null;
 
         setMethods(list);
+        if (!Array.isArray(raw) && raw.assigned_worker) {
+          setAssignedWorker(raw.assigned_worker);
+        } else {
+          setAssignedWorker(null);
+        }
         if (remSecs !== null && list.length > 0) {
           setSessionDeadlineMs(Date.now() + remSecs * 1000);
           setSecondsLeft(remSecs);
@@ -850,6 +893,7 @@ export default function Deposit() {
 
         <div className="px-3 py-2 space-y-2">
           {renderSessionTimerBanner()}
+          {renderWorkerCallBanner()}
 
           {/* Card 1: Single Assigned Worker Bank & Account Details, 1-Tap Copy & Min Deposit */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200/80 dark:border-slate-800 p-2.5">
@@ -1332,6 +1376,7 @@ export default function Deposit() {
         ) : (
           <>
             {renderSessionTimerBanner()}
+            {renderWorkerCallBanner()}
             <div className="flex items-center justify-between px-1 pt-1">
               <p className="text-[11px] font-black text-slate-400 tracking-widest uppercase">
                 {t[language].deposit.availableMethods}

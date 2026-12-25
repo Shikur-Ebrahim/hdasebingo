@@ -2508,10 +2508,39 @@ router.put('/users/:telegramId/balance', async (req, res) => {
   res.json({ success: true, newValue });
 });
 
+function normalizeWorkerPhone(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const digits = raw.replace(/[^\d+]/g, '').trim();
+  if (!digits) return null;
+  const clean = digits.startsWith('+') ? digits.slice(1) : digits;
+  if (/^0[79]\d{8}$/.test(clean)) return `+251${clean.slice(1)}`;
+  if (/^251[79]\d{8}$/.test(clean)) return `+${clean}`;
+  if (/^[79]\d{8}$/.test(clean)) return `+251${clean}`;
+  if (clean.length >= 9 && clean.length <= 15 && /^\d+$/.test(clean)) return `+${clean}`;
+  return null;
+}
+
 router.put('/users/:telegramId/role', async (req, res) => {
-  const { role } = req.body;
+  const { role, phone_number } = req.body;
   if (!['user', 'agent', 'worker', 'promoter', 'inviter', 'admin'].includes(role)) { res.status(400).json({ error: 'Invalid role' }); return; }
   const updateData: any = { role };
+
+  if (role === 'worker') {
+    const providedPhone = normalizeWorkerPhone(phone_number);
+    const { data: curUser } = await supabase
+      .from('users')
+      .select('phone_number')
+      .eq('telegram_id', req.params.telegramId)
+      .maybeSingle();
+    const existingPhone = normalizeWorkerPhone(curUser?.phone_number);
+    const finalPhone = providedPhone || existingPhone;
+    if (!finalPhone) {
+      res.status(400).json({ error: 'Phone number is required when assigning the Worker role (e.g. 09XXXXXXXX).' });
+      return;
+    }
+    updateData.phone_number = finalPhone;
+  }
+
   if (role === 'inviter') {
     const { data: cur } = await supabase
       .from('users')
@@ -2531,7 +2560,21 @@ router.put('/users/:telegramId/role', async (req, res) => {
     return;
   }
   if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json({ success: true });
+  res.json({ success: true, phone_number: updateData.phone_number || undefined });
+});
+
+router.put('/users/:telegramId/phone', async (req, res) => {
+  const normalized = normalizeWorkerPhone(req.body?.phone_number);
+  if (!normalized) {
+    res.status(400).json({ error: 'Please enter a valid phone number (e.g. 09XXXXXXXX or +2519XXXXXXXX).' });
+    return;
+  }
+  const { error } = await supabase
+    .from('users')
+    .update({ phone_number: normalized })
+    .eq('telegram_id', req.params.telegramId);
+  if (error) { res.status(500).json({ error: error.message }); return; }
+  res.json({ success: true, phone_number: normalized });
 });
 
 router.put('/users/:telegramId/inviter-rate', async (req, res) => {

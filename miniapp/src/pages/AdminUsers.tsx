@@ -143,6 +143,9 @@ export default function AdminUsers() {
 
   // Role change state
   const [roleSaving, setRoleSaving] = useState(false);
+  const [showWorkerPhonePrompt, setShowWorkerPhonePrompt] = useState(false);
+  const [workerPhoneInput, setWorkerPhoneInput] = useState('');
+  const [workerPhoneSaving, setWorkerPhoneSaving] = useState(false);
   const [inviterRateInput, setInviterRateInput] = useState('10');
   const [inviterRateSaving, setInviterRateSaving] = useState(false);
 
@@ -313,18 +316,26 @@ export default function AdminUsers() {
     finally { setAdjSaving(false); }
   };
 
-  const changeRole = async (role: string) => {
+  const changeRole = async (role: string, phoneOverride?: string) => {
     if (!selected) return;
+    if (role === 'worker' && !selected.phone_number && !phoneOverride) {
+      setWorkerPhoneInput('');
+      setShowWorkerPhonePrompt(true);
+      return;
+    }
     setRoleSaving(true);
     try {
+      const payload: Record<string, string> = { role };
+      if (phoneOverride) payload.phone_number = phoneOverride.trim();
       const res = await fetch(`${API_URL}/admin/users/${selected.telegram_id}/role`, {
         method: 'PUT', headers: getHeaders(),
-        body: JSON.stringify({ role }),
+        body: JSON.stringify(payload),
       });
       const d = await res.json();
       if (res.ok) {
         showToast('success', `Role changed to ${role}`);
-        setSelected(prev => prev ? { ...prev, role } : prev);
+        setShowWorkerPhonePrompt(false);
+        setSelected(prev => prev ? { ...prev, role, phone_number: d.phone_number || prev.phone_number } : prev);
         fetchUsers(search, 1, selectedRole);
         fetchDetail(selected.telegram_id);
       } else {
@@ -332,6 +343,37 @@ export default function AdminUsers() {
       }
     } catch { showToast('error', 'Network error'); }
     finally { setRoleSaving(false); }
+  };
+
+  const saveWorkerPhone = async () => {
+    if (!selected) return;
+    const trimmed = workerPhoneInput.trim();
+    if (!trimmed) {
+      showToast('error', 'Enter a valid phone number (e.g. 09XXXXXXXX).');
+      return;
+    }
+    setWorkerPhoneSaving(true);
+    try {
+      const res = await fetch(`${API_URL}/admin/users/${selected.telegram_id}/phone`, {
+        method: 'PUT',
+        headers: getHeaders(),
+        body: JSON.stringify({ phone_number: trimmed }),
+      });
+      const d = await res.json();
+      if (res.ok) {
+        showToast('success', `Phone saved: ${d.phone_number}`);
+        setSelected(prev => prev ? { ...prev, phone_number: d.phone_number } : prev);
+        setWorkerPhoneInput('');
+        fetchUsers(search, 1, selectedRole);
+        fetchDetail(selected.telegram_id);
+      } else {
+        showToast('error', d.error || 'Failed to save phone number');
+      }
+    } catch {
+      showToast('error', 'Network error');
+    } finally {
+      setWorkerPhoneSaving(false);
+    }
   };
 
   const saveInviterRate = async () => {
@@ -967,8 +1009,8 @@ export default function AdminUsers() {
                 </div>
 
                 {/* ─── CHANGE ROLE ─── */}
-                <div className="bg-white border border-slate-200 rounded-2xl p-3 mb-3">
-                  <p className="text-[11px] font-black text-slate-700 mb-2">🛡️ Change Role</p>
+                <div className="bg-white border border-slate-200 rounded-2xl p-3 mb-3 space-y-2.5">
+                  <p className="text-[11px] font-black text-slate-700">🛡️ Change Role</p>
                   <div className="grid grid-cols-3 gap-1.5">
                     {['user', 'agent', 'promoter', 'inviter', 'worker', 'admin'].map(r => (
                       <button key={r} onClick={() => changeRole(r)} disabled={roleSaving || selected.role === r}
@@ -977,6 +1019,68 @@ export default function AdminUsers() {
                       </button>
                     ))}
                   </div>
+
+                  {/* Required Phone Prompt when promoting a user with no phone to Worker */}
+                  {showWorkerPhonePrompt && selected.role !== 'worker' && (
+                    <div className="rounded-xl bg-orange-50 border border-orange-200 p-2.5 space-y-2">
+                      <p className="text-[10.5px] font-black text-orange-800">
+                        📞 Phone Number Required for Worker
+                      </p>
+                      <p className="text-[9.5px] font-semibold text-orange-700/90 leading-snug">
+                        Customers will call this number directly on the Deposit page for fast approval &amp; help.
+                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="tel"
+                          placeholder="09XXXXXXXX"
+                          value={workerPhoneInput}
+                          onChange={e => setWorkerPhoneInput(e.target.value)}
+                          className="flex-1 bg-white border border-orange-300 rounded-xl px-2.5 py-2 text-xs font-black text-slate-800 outline-none focus:border-orange-500"
+                        />
+                        <button
+                          type="button"
+                          disabled={roleSaving || !workerPhoneInput.trim()}
+                          onClick={() => changeRole('worker', workerPhoneInput)}
+                          className="px-3 py-2 rounded-xl bg-orange-600 text-white text-[10.5px] font-black active:scale-95 disabled:opacity-50 shrink-0"
+                        >
+                          {roleSaving ? 'Saving...' : 'Assign Worker'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Existing Worker Phone Editor */}
+                  {selected.role === 'worker' && (
+                    <div className="rounded-xl bg-emerald-50/80 border border-emerald-200 p-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-[10.5px] font-black text-emerald-800">
+                          📞 Worker Deposit Call Number
+                        </p>
+                        {!selected.phone_number && (
+                          <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-rose-100 text-rose-700">
+                            REQUIRED
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="tel"
+                          placeholder={selected.phone_number || '09XXXXXXXX'}
+                          value={workerPhoneInput}
+                          onChange={e => setWorkerPhoneInput(e.target.value)}
+                          className="flex-1 bg-white border border-emerald-300 rounded-xl px-2.5 py-1.5 text-xs font-black text-slate-800 outline-none focus:border-emerald-500"
+                        />
+                        <button
+                          type="button"
+                          disabled={workerPhoneSaving || !workerPhoneInput.trim()}
+                          onClick={saveWorkerPhone}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-[10.5px] font-black active:scale-95 disabled:opacity-50 shrink-0"
+                        >
+                          {workerPhoneSaving ? '...' : 'Save'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* ─── INVITER SETTINGS & ANALYTICS (When Role = Inviter) ─── */}

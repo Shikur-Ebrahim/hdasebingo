@@ -441,7 +441,7 @@ export async function getOrAssignUserDepositMethods(
   nowMs: number = Date.now()
 ): Promise<{
   methods: any[];
-  assigned_worker: { telegram_id: string; name: string | null } | null;
+  assigned_worker: { telegram_id: string; name: string | null; phone_number: string | null } | null;
   session_expires_at: string | null;
   remaining_seconds: number | null;
   sticky_until_submit: boolean;
@@ -451,7 +451,7 @@ export async function getOrAssignUserDepositMethods(
 
     const [{ data: rawMethods, error: mErr }, usersRes, pendingDepsRes, sessionsStore, lastWorkerMap] = await Promise.all([
       supabase.from('deposit_methods').select('*').eq('is_active', true).order('created_at', { ascending: true }),
-      supabase.from('users').select('telegram_id, first_name, username, role, status, permissions').eq('role', 'worker'),
+      supabase.from('users').select('telegram_id, first_name, username, phone_number, role, status, permissions').eq('role', 'worker'),
       supabase.from('deposits').select('id, method_id, assigned_worker_id').eq('status', 'pending'),
       loadSessionsStore(),
       readJsonSetting<Record<string, string>>(LAST_WORKER_HISTORY_KEY),
@@ -469,14 +469,14 @@ export async function getOrAssignUserDepositMethods(
     const inShiftMethods = allEnrichedMethods.filter(m => m.is_in_shift);
     const allMethods = inShiftMethods.length > 0 ? inShiftMethods : allEnrichedMethods;
 
-    // Handle workers fetch fallback if permissions/status missing
+    // Handle workers fetch fallback if permissions/phone_number/status missing
     let workerRows = usersRes.data;
-    if (usersRes.error && usersRes.error.message?.includes('permissions')) {
+    if (usersRes.error && (usersRes.error.message?.includes('permissions') || usersRes.error.message?.includes('phone_number'))) {
       const fb = await supabase.from('users').select('telegram_id, first_name, username, role, status').eq('role', 'worker');
-      workerRows = (fb.data || []).map((w: any) => ({ ...w, permissions: {} }));
+      workerRows = (fb.data || []).map((w: any) => ({ ...w, permissions: {}, phone_number: null }));
     }
 
-    const activeWorkerMap = new Map<string, { telegram_id: string; name: string }>();
+    const activeWorkerMap = new Map<string, { telegram_id: string; name: string; phone_number: string | null }>();
     for (const w of workerRows || []) {
       const wid = String(w.telegram_id || '').trim();
       if (!wid) continue;
@@ -485,7 +485,8 @@ export async function getOrAssignUserDepositMethods(
       const wName = w.first_name?.trim()
         ? `${w.first_name.trim()}${w.username ? ` (@${w.username.replace(/^@/, '')})` : ''}`
         : (w.username ? `@${w.username.replace(/^@/, '')}` : wid);
-      activeWorkerMap.set(wid, { telegram_id: wid, name: wName });
+      const rawPhone = typeof w.phone_number === 'string' && w.phone_number.trim() ? w.phone_number.trim() : null;
+      activeWorkerMap.set(wid, { telegram_id: wid, name: wName, phone_number: rawPhone });
     }
 
     // Group active deposit methods by assigned active worker
@@ -498,7 +499,7 @@ export async function getOrAssignUserDepositMethods(
         if (!methodsByWorker.has(wid)) methodsByWorker.set(wid, []);
         methodsByWorker.get(wid)!.push(m);
         if (!activeWorkerMap.has(wid)) {
-          activeWorkerMap.set(wid, { telegram_id: wid, name: m.worker_name || wid });
+          activeWorkerMap.set(wid, { telegram_id: wid, name: m.worker_name || wid, phone_number: null });
         }
       } else {
         unassignedMethods.push(m);
@@ -614,12 +615,20 @@ export async function getOrAssignUserDepositMethods(
       0,
       Math.ceil((Date.parse(activeSession.expires_at) - nowMs) / 1000)
     );
+    const assignedWorkerMeta = activeWorkerMap.get(activeSession.worker_telegram_id);
+    const assignedPhone = assignedWorkerMeta?.phone_number || null;
 
     return {
-      methods: visibleMethods,
+      methods: visibleMethods.map(m => ({
+        ...m,
+        worker_phone: m.worker_telegram_id
+          ? (activeWorkerMap.get(String(m.worker_telegram_id))?.phone_number || assignedPhone)
+          : assignedPhone,
+      })),
       assigned_worker: {
         telegram_id: activeSession.worker_telegram_id,
-        name: activeSession.worker_name,
+        name: assignedWorkerMeta?.name || activeSession.worker_name,
+        phone_number: assignedPhone,
       },
       session_expires_at: activeSession.expires_at,
       remaining_seconds: remainingSeconds,
