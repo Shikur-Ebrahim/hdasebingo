@@ -23,6 +23,7 @@ export const t = {
     nav: {
       games: 'Games',
       deposit: 'Deposit',
+      rules: 'Rules',
       leaderboard: 'Leaderboard',
       bonus: 'Bonus',
       profile: 'Profile'
@@ -448,6 +449,7 @@ export const t = {
     nav: {
       games: 'ጨዋታዎች',
       deposit: 'ገንዘብ ማስገቢያ',
+      rules: 'ደንቦች',
       leaderboard: 'ደረጃ',
       bonus: 'ቦነስ',
       profile: 'ፕሮፋይል'

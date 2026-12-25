@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { MemoryRouter, Routes, Route, Link, useLocation, Navigate, useNavigate } from 'react-router-dom';
-import { Gamepad2, Wallet, Trophy, User, Headphones, ShieldAlert, MessageCircle, Gift } from 'lucide-react';
+import { Gamepad2, BookOpen, Trophy, User, Headphones, ShieldAlert, MessageCircle, Gift } from 'lucide-react';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from './store/gameStore';
 import { syncManifestWithRoom } from './lib/pwa';
@@ -83,7 +83,7 @@ function Navigation() {
 
   const navItems: Array<{ path: string; label: string; icon: any; isBonus?: boolean }> = [
     { path: '/', label: t[language].nav.games, icon: Gamepad2 },
-    { path: '/deposit', label: t[language].nav.deposit, icon: Wallet },
+    { path: '/rules', label: t[language].nav.rules, icon: BookOpen },
     { path: '/leaderboard', label: t[language].nav.leaderboard, icon: Trophy },
     ...(showBonusTab ? [{ path: '/bonus', label: t[language].nav.bonus, icon: Gift, isBonus: true }] : []),
     { path: '#', label: t[language].nav.profile, icon: User },

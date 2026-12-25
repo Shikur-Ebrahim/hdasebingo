@@ -1,188 +1,384 @@
-import { ArrowLeft, Trophy, Clock, Users, Coins, Star, AlertCircle, CheckCircle2, Zap, Gift } from 'lucide-react';
+import { useState } from 'react';
+import {
+  ArrowLeft,
+  Trophy,
+  Zap,
+  Hand,
+  Sparkles,
+  Power,
+} from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useGameStore } from '../store/gameStore';
 import { t } from '../lib/translations';
 
+interface PatternCard3D {
+  id: string;
+  number: number;
+  titleEn: string;
+  titleAm: string;
+  descEn: string;
+  descAm: string;
+  cells: Set<string>;
+  accentFrom: string;
+  accentTo: string;
+  tileBg: string;
+  tileEdge: string;
+  badgeClass: string;
+  glowColor: string;
+}
+
+const BINGO_HEADER_COLORS = ['#3b82f6', '#8b5cf6', '#ec4899', '#10b981', '#f59e0b'];
+const BINGO_LETTERS = ['B', 'I', 'N', 'G', 'O'];
+
+const SIX_PATTERNS_3D: PatternCard3D[] = [
+  {
+    id: 'col_2',
+    number: 1,
+    titleEn: 'Middle Vertical',
+    titleAm: 'መሃል ቀጥተኛ መስመር',
+    descEn: 'Column N (top to bottom)',
+    descAm: 'የ N አምድ (ከላይ ወደ ታች)',
+    cells: new Set(['0-2', '1-2', '2-2', '3-2', '4-2']),
+    accentFrom: 'from-emerald-500',
+    accentTo: 'to-teal-600',
+    tileBg: 'linear-gradient(145deg, #34d399 0%, #059669 100%)',
+    tileEdge: '#047857',
+    badgeClass: 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30',
+    glowColor: 'rgba(16,185,129,0.45)',
+  },
+  {
+    id: 'row_2',
+    number: 2,
+    titleEn: 'Middle Horizontal',
+    titleAm: 'መሃል አግድም መስመር',
+    descEn: 'Row 3 (left to right)',
+    descAm: '3ኛው ረድፍ (ከግራ ወደ ቀኝ)',
+    cells: new Set(['2-0', '2-1', '2-2', '2-3', '2-4']),
+    accentFrom: 'from-sky-500',
+    accentTo: 'to-blue-600',
+    tileBg: 'linear-gradient(145deg, #38bdf8 0%, #2563eb 100%)',
+    tileEdge: '#1d4ed8',
+    badgeClass: 'bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-500/30',
+    glowColor: 'rgba(14,165,233,0.45)',
+  },
+  {
+    id: 'diag_anti',
+    number: 3,
+    titleEn: 'Diagonal ↙',
+    titleAm: 'ሰያፍ መስመር ↙',
+    descEn: 'Top-right to bottom-left',
+    descAm: 'ከቀኝ ላይ ወደ ግራ ታች',
+    cells: new Set(['0-4', '1-3', '2-2', '3-1', '4-0']),
+    accentFrom: 'from-violet-500',
+    accentTo: 'to-purple-600',
+    tileBg: 'linear-gradient(145deg, #a78bfa 0%, #7c3aed 100%)',
+    tileEdge: '#5b21b6',
+    badgeClass: 'bg-violet-100 dark:bg-violet-950/70 text-violet-700 dark:text-violet-300 border-violet-200 dark:border-violet-500/30',
+    glowColor: 'rgba(139,92,246,0.45)',
+  },
+  {
+    id: 'diag_main',
+    number: 4,
+    titleEn: 'Diagonal ↘',
+    titleAm: 'ሰያፍ መስመር ↘',
+    descEn: 'Top-left to bottom-right',
+    descAm: 'ከግራ ላይ ወደ ቀኝ ታች',
+    cells: new Set(['0-0', '1-1', '2-2', '3-3', '4-4']),
+    accentFrom: 'from-amber-500',
+    accentTo: 'to-orange-600',
+    tileBg: 'linear-gradient(145deg, #fbbf24 0%, #ea580c 100%)',
+    tileEdge: '#c2410c',
+    badgeClass: 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-500/30',
+    glowColor: 'rgba(245,158,11,0.48)',
+  },
+  {
+    id: 'outer_corners',
+    number: 5,
+    titleEn: '4 Outer Corners',
+    titleAm: '4 የውጭ ማዕዘኖች',
+    descEn: 'All 4 edge corners',
+    descAm: '4ቱ የውጭ ጫፍ ማዕዘኖች',
+    cells: new Set(['0-0', '0-4', '4-0', '4-4']),
+    accentFrom: 'from-rose-500',
+    accentTo: 'to-pink-600',
+    tileBg: 'linear-gradient(145deg, #fb7185 0%, #e11d48 100%)',
+    tileEdge: '#9f1239',
+    badgeClass: 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-500/30',
+    glowColor: 'rgba(244,63,94,0.45)',
+  },
+  {
+    id: 'inner_corners',
+    number: 6,
+    titleEn: '4 Center Corners',
+    titleAm: '4 የውስጥ ማዕዘኖች',
+    descEn: 'Inner 4 corner frame',
+    descAm: '4ቱ የመሃል/ውስጥ ማዕዘኖች',
+    cells: new Set(['1-1', '1-3', '3-1', '3-3']),
+    accentFrom: 'from-cyan-500',
+    accentTo: 'to-indigo-600',
+    tileBg: 'linear-gradient(145deg, #22d3ee 0%, #4f46e5 100%)',
+    tileEdge: '#3730a3',
+    badgeClass: 'bg-cyan-100 dark:bg-cyan-950/70 text-cyan-800 dark:text-cyan-300 border-cyan-200 dark:border-cyan-500/30',
+    glowColor: 'rgba(6,182,212,0.45)',
+  },
+];
+
 export default function Rules() {
   const navigate = useNavigate();
   const { language } = useGameStore();
-  
-  const rules = [
-    {
-      icon: Users,
-      color: 'bg-blue-50 dark:bg-blue-950/60 text-blue-500 dark:text-blue-400 border border-transparent dark:border-blue-500/30',
-      title: t[language].rules.rule1Title,
-      body: t[language].rules.rule1Body,
-    },
-    {
-      icon: Clock,
-      color: 'bg-purple-50 dark:bg-purple-950/60 text-purple-500 dark:text-purple-400 border border-transparent dark:border-purple-500/30',
-      title: t[language].rules.rule2Title,
-      body: t[language].rules.rule2Body,
-    },
-    {
-      icon: Star,
-      color: 'bg-yellow-50 dark:bg-amber-950/60 text-yellow-500 dark:text-amber-400 border border-transparent dark:border-amber-500/30',
-      title: t[language].rules.rule3Title,
-      body: t[language].rules.rule3Body,
-    },
-    {
-      icon: Trophy,
-      color: 'bg-green-50 dark:bg-emerald-950/60 text-green-500 dark:text-emerald-400 border border-transparent dark:border-emerald-500/30',
-      title: t[language].rules.rule4Title,
-      body: t[language].rules.rule4Body,
-    },
-    {
-      icon: Coins,
-      color: 'bg-orange-50 dark:bg-orange-950/60 text-orange-500 dark:text-orange-400 border border-transparent dark:border-orange-500/30',
-      title: t[language].rules.rule5Title,
-      body: t[language].rules.rule5Body,
-    },
-    {
-      icon: AlertCircle,
-      color: 'bg-rose-50 dark:bg-rose-950/60 text-rose-500 dark:text-rose-400 border border-transparent dark:border-rose-500/30',
-      title: t[language].rules.rule6Title,
-      body: t[language].rules.rule6Body,
-    },
-    {
-      icon: CheckCircle2,
-      color: 'bg-teal-50 dark:bg-teal-950/60 text-teal-500 dark:text-teal-400 border border-transparent dark:border-teal-500/30',
-      title: t[language].rules.rule7Title,
-      body: t[language].rules.rule7Body,
-    },
-  ];
+  const isAm = language === 'am';
 
-  const bonusRules = [
-    {
-      icon: Zap,
-      color: 'bg-amber-50 dark:bg-amber-950/60 text-amber-500 dark:text-amber-400 border border-transparent dark:border-amber-500/30',
-      badge: '⚡ ' + t[language].rules.bonus1Badge,
-      title: t[language].rules.bonus1Title,
-      body: t[language].rules.bonus1Body,
-      highlight: true,
-    },
-    {
-      icon: Zap,
-      color: 'bg-violet-50 dark:bg-violet-950/60 text-violet-500 dark:text-violet-400 border border-transparent dark:border-violet-500/30',
-      badge: '⚡ ' + t[language].rules.bonus2Badge,
-      title: t[language].rules.bonus2Title,
-      body: t[language].rules.bonus2Body,
-      highlight: true,
-    },
-    {
-      icon: Gift,
-      color: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-500 dark:text-emerald-400 border border-transparent dark:border-emerald-500/30',
-      badge: '🎁 ' + t[language].rules.bonus3Badge,
-      title: t[language].rules.bonus3Title,
-      body: t[language].rules.bonus3Body,
-      highlight: true,
-    },
-    {
-      icon: Gift,
-      color: 'bg-pink-50 dark:bg-pink-950/60 text-pink-500 dark:text-pink-400 border border-transparent dark:border-pink-500/30',
-      badge: '🎁 ' + t[language].rules.bonus4Badge,
-      title: t[language].rules.bonus4Title,
-      body: t[language].rules.bonus4Body,
-      highlight: true,
-    },
-  ];
+  const [previewManualOn, setPreviewManualOn] = useState(true);
+  const [activePatternId, setActivePatternId] = useState<string | null>(null);
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-[#070b14] pb-10 text-slate-800 dark:text-slate-100 transition-colors">
-
-      {/* Header */}
-      <div className="bg-white dark:bg-[#0b1020]/95 backdrop-blur-md sticky top-0 z-10 px-4 pt-5 pb-4 border-b border-gray-100 dark:border-slate-800/80 shadow-xs transition-colors">
+    <div className="min-h-screen bg-slate-50 dark:bg-[#070b14] pb-24 text-slate-800 dark:text-slate-100 transition-colors">
+      {/* Sticky Header */}
+      <div className="bg-white/95 dark:bg-[#0b1020]/95 backdrop-blur-md sticky top-0 z-20 px-4 pt-4 pb-3 border-b border-slate-100 dark:border-slate-800/80 shadow-xs transition-colors">
         <div className="flex items-center gap-3">
-          <button onClick={() => navigate(-1)}
-            className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-[#12192c] hover:bg-slate-200 dark:hover:bg-[#19233d] border border-transparent dark:border-slate-700/80 flex items-center justify-center active:scale-90 transition-all shrink-0">
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-[#12192c] hover:bg-slate-200 dark:hover:bg-[#19233d] border border-transparent dark:border-slate-700/80 flex items-center justify-center active:scale-90 transition-all shrink-0"
+          >
             <ArrowLeft size={18} className="text-slate-600 dark:text-slate-200" />
           </button>
-          <div>
-            <h1 className="text-lg font-black text-slate-800 dark:text-white leading-tight">{t[language].rules.title}</h1>
-            <p className="text-xs text-slate-400 dark:text-slate-400">{t[language].rules.subtitle}</p>
+          <div className="min-w-0">
+            <h1 className="text-lg font-black text-slate-900 dark:text-white leading-tight flex items-center gap-1.5">
+              <span>{t[language].rules.title}</span>
+              <Sparkles size={15} className="text-amber-500" />
+            </h1>
+            <p className="text-[11px] font-semibold text-slate-400 truncate">
+              {isAm ? 'ማንዋል/አውቶ እና 6ቱ የቢንጎ ማሸነፊያ ህጎች' : 'Manual ON/OFF & The 6 Official 3D Winning Patterns'}
+            </p>
           </div>
         </div>
       </div>
 
-      {/* Hero banner */}
-      <div className="mx-4 mt-4 bg-gradient-to-br from-amber-500 via-orange-500 to-amber-600 rounded-2xl px-5 py-5 shadow-[0_4px_20px_rgba(245,158,11,0.25)] border border-amber-300/30 flex items-center gap-4 relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-32 h-32 bg-white/10 rounded-full blur-2xl -translate-y-8 translate-x-8 pointer-events-none" />
-        <div className="w-14 h-14 bg-white/20 backdrop-blur-md rounded-2xl flex items-center justify-center shrink-0 border border-white/25 shadow-inner">
-          <Trophy size={30} className="text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.3)]" />
-        </div>
-        <div className="relative z-10">
-          <p className="text-white font-black text-base leading-tight drop-shadow-xs">{t[language].rules.heroTitle}</p>
-          <p className="text-white/90 text-xs mt-0.5">{t[language].rules.heroDesc}</p>
-        </div>
-      </div>
+      <div className="max-w-lg mx-auto px-3.5 pt-4 space-y-5">
+        {/* ═══ TOP SECTION: MANUAL ON & OFF ═══ */}
+        <div
+          className="relative overflow-hidden rounded-3xl p-4 border border-amber-300/60 dark:border-amber-500/30 shadow-[0_14px_30px_-8px_rgba(245,158,11,0.28)]"
+          style={{
+            background:
+              'linear-gradient(145deg, rgba(255,251,235,1) 0%, rgba(254,243,199,0.92) 48%, rgba(255,255,255,1) 100%)',
+          }}
+        >
+          <div className="absolute inset-0 hidden dark:block bg-gradient-to-br from-[#0f172a] via-[#131d36] to-[#090e1c]" />
+          <div className="absolute -top-8 -right-8 w-32 h-32 rounded-full bg-amber-400/20 dark:bg-amber-500/15 blur-2xl pointer-events-none" />
 
-      {/* Rules list */}
-      <div className="px-4 mt-4 space-y-3">
-        {rules.map((rule, i) => {
-          const Icon = rule.icon;
-          return (
-            <div key={i} className="bg-white dark:bg-[#0c1222] rounded-2xl p-4 border border-gray-100 dark:border-slate-800/80 shadow-xs dark:shadow-[0_4px_20px_rgba(0,0,0,0.35)] flex gap-3 transition-all">
-              <div className={`w-9 h-9 rounded-xl ${rule.color} flex items-center justify-center shrink-0 mt-0.5 shadow-xs`}>
-                <Icon size={16} />
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="w-5 h-5 rounded-full bg-slate-100 dark:bg-[#141d33] text-slate-500 dark:text-slate-300 text-[10px] font-black flex items-center justify-center shrink-0 border border-transparent dark:border-slate-700/60">{i + 1}</span>
-                  <p className="font-black text-slate-800 dark:text-white text-sm">{rule.title}</p>
+          <div className="relative z-10 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-amber-400 to-orange-600 text-white flex items-center justify-center shadow-[0_4px_12px_rgba(245,158,11,0.4)] shrink-0">
+                  <Hand size={19} />
                 </div>
-                <p className="text-slate-500 dark:text-slate-300 text-[11px] leading-relaxed">{rule.body}</p>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-black text-slate-900 dark:text-white leading-tight">
+                    {isAm ? 'ማንዋል ON / OFF' : 'Manual ON & OFF'}
+                  </h2>
+                  <p className="text-[10px] font-bold text-amber-700 dark:text-amber-300 truncate">
+                    {isAm ? 'በጨዋታ ጊዜ ማብራት ወይም ማጥፋት ይችላሉ' : 'Switch anytime inside the game screen'}
+                  </p>
+                </div>
               </div>
-            </div>
-          );
-        })}
 
-        {/* Bonus Rewards Section */}
-        <div className="mt-6">
-          {/* Section header */}
-          <div className="flex items-center gap-3 mb-3">
-            <div className="flex-1 h-px bg-gradient-to-r from-yellow-300 dark:from-yellow-500/40 to-orange-300 dark:to-orange-500/40" />
-            <div className="bg-gradient-to-r from-yellow-400 to-orange-400 rounded-full px-3 py-1 flex items-center gap-1.5 shadow-sm border border-amber-300/30">
-              <Gift size={13} className="text-white" />
-              <span className="text-white font-black text-[11px] uppercase tracking-wide">{t[language].rules.bonusRewardsTitle}</span>
+              <button
+                type="button"
+                onClick={() => setPreviewManualOn(prev => !prev)}
+                className={`relative px-3 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 border transition-all active:scale-95 shrink-0 shadow-md cursor-pointer ${
+                  previewManualOn
+                    ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white border-emerald-300/60 shadow-emerald-500/30'
+                    : 'bg-gradient-to-r from-indigo-500 to-violet-600 text-white border-indigo-300/60 shadow-indigo-500/30'
+                }`}
+              >
+                <Power size={12} />
+                <span>{previewManualOn ? (isAm ? 'ማንዋል ON' : 'MANUAL ON') : (isAm ? 'አውቶ ON' : 'AUTO ON')}</span>
+              </button>
             </div>
-            <div className="flex-1 h-px bg-gradient-to-l from-yellow-300 dark:from-yellow-500/40 to-orange-300 dark:to-orange-500/40" />
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setPreviewManualOn(true)}
+                className={`text-left rounded-2xl p-3 border transition-all cursor-pointer ${
+                  previewManualOn
+                    ? 'bg-white dark:bg-[#0b1224] border-emerald-400 shadow-[0_6px_16px_rgba(16,185,129,0.22)] -translate-y-0.5'
+                    : 'bg-white/70 dark:bg-[#0b1224]/60 border-slate-200/80 dark:border-slate-700/60 opacity-80'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-[9.5px] font-black px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300">
+                    {isAm ? 'ማንዋል ON' : 'MANUAL ON'}
+                  </span>
+                  <Hand size={13} className="text-emerald-500" />
+                </div>
+                <p className="text-[10.5px] font-bold text-slate-700 dark:text-slate-200 leading-snug mt-1">
+                  {isAm
+                    ? 'የተጠሩ ቁጥሮችን በራስዎ ካርቴላ ላይ ይጫኑ። ከ6ቱ ህግ አንዱ ሲሞላ BINGO የሚለውን ይጫኑ!'
+                    : 'Tap called numbers yourself on your cartela. Press BINGO when you finish any of the 6 rules!'}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPreviewManualOn(false)}
+                className={`text-left rounded-2xl p-3 border transition-all cursor-pointer ${
+                  !previewManualOn
+                    ? 'bg-white dark:bg-[#0b1224] border-indigo-400 shadow-[0_6px_16px_rgba(99,102,241,0.22)] -translate-y-0.5'
+                    : 'bg-white/70 dark:bg-[#0b1224]/60 border-slate-200/80 dark:border-slate-700/60 opacity-80'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-[9.5px] font-black px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300">
+                    {isAm ? 'ማንዋል OFF' : 'AUTO ON'}
+                  </span>
+                  <Zap size={13} className="text-indigo-500" />
+                </div>
+                <p className="text-[10.5px] font-bold text-slate-700 dark:text-slate-200 leading-snug mt-1">
+                  {isAm
+                    ? 'ስርዓቱ የተጠሩ ቁጥሮችን በራስ-ሰር ይመርጣል እና ቢንጎ ሲሆን በራስ-ሰር ያሳውቃል!'
+                    : 'The game automatically marks called numbers and claims Bingo the instant you win!'}
+                </p>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* ═══ 6 OFFICIAL 3D BINGO WINNING PATTERNS (2 SIDE-BY-SIDE) ═══ */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between px-0.5">
+            <div>
+              <h2 className="text-sm font-black text-slate-900 dark:text-white tracking-wide flex items-center gap-1.5">
+                <Trophy size={15} className="text-amber-500" />
+                <span>{isAm ? '6ቱ የቢንጎ ማሸነፊያ ህጎች' : '6 Official Winning Patterns'}</span>
+              </h2>
+              <p className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
+                {isAm
+                  ? 'ማሸነፍ የሚቻለው በእነዚህ 6 ህጎች ብቻ ነው'
+                  : 'Only these 6 patterns win in Hdase Bingo'}
+              </p>
+            </div>
+            <span className="text-[10px] font-black px-2.5 py-1 rounded-full bg-gradient-to-r from-amber-400 to-orange-500 text-white shadow-sm shrink-0">
+              6 RULES
+            </span>
           </div>
 
-          <div className="space-y-3">
-            {bonusRules.map((rule, i) => {
-              const Icon = rule.icon;
+          {/* 2-Column Side-by-Side 3D Grid */}
+          <div className="grid grid-cols-2 gap-3">
+            {SIX_PATTERNS_3D.map((pat) => {
+              const isSelected = activePatternId === pat.id;
               return (
-                <div key={i} className="bg-gradient-to-br from-white to-amber-50/30 dark:from-[#0c1222] dark:to-[#131b2e] rounded-2xl p-4 border border-amber-100 dark:border-amber-500/25 shadow-xs dark:shadow-[0_4px_20px_rgba(0,0,0,0.35)] flex gap-3 relative overflow-hidden transition-all">
-                  {/* Subtle glow accent */}
-                  <div className="absolute top-0 right-0 w-24 h-24 bg-yellow-400/5 dark:bg-amber-400/10 rounded-full blur-xl -translate-y-6 translate-x-6 pointer-events-none" />
-                  <div className={`w-9 h-9 rounded-xl ${rule.color} flex items-center justify-center shrink-0 mt-0.5 shadow-xs`}>
-                    <Icon size={16} />
+                <button
+                  key={pat.id}
+                  type="button"
+                  onClick={() => setActivePatternId(isSelected ? null : pat.id)}
+                  className={`group relative rounded-3xl p-3 text-left transition-all duration-300 border cursor-pointer overflow-hidden ${
+                    isSelected
+                      ? 'bg-white dark:bg-[#0f172a] border-amber-400 dark:border-amber-400/70 -translate-y-1 shadow-[0_14px_28px_-8px_rgba(245,158,11,0.35)]'
+                      : 'bg-white dark:bg-[#0c1222] border-slate-200/80 dark:border-slate-800/90 shadow-[0_8px_20px_-6px_rgba(15,23,42,0.12)] dark:shadow-[0_10px_24px_-6px_rgba(0,0,0,0.55)] hover:-translate-y-0.5'
+                  }`}
+                >
+                  <div
+                    className="absolute -top-8 -right-8 w-24 h-24 rounded-full blur-2xl opacity-30 pointer-events-none transition-opacity group-hover:opacity-50"
+                    style={{ background: pat.glowColor }}
+                  />
+
+                  <div className="relative z-10 flex items-center justify-between mb-2">
+                    <span className={`text-[9.5px] font-black px-2 py-0.5 rounded-full border ${pat.badgeClass}`}>
+                      #{pat.number}
+                    </span>
+                    <span className={`w-2 h-2 rounded-full bg-gradient-to-r ${pat.accentFrom} ${pat.accentTo} shadow-sm animate-pulse`} />
                   </div>
-                  <div className="flex-1 min-w-0 relative z-10">
-                    <div className="flex items-center gap-2 mb-1 flex-wrap">
-                      <span className="bg-gradient-to-r from-amber-400 to-orange-400 text-white text-[9px] font-black px-2 py-0.5 rounded-full shrink-0 shadow-xs">
-                        {rule.badge}
-                      </span>
+
+                  {/* 3D Tilted Bingo Mini-Board */}
+                  <div
+                    className="relative z-10 flex items-center justify-center py-2 mb-2"
+                    style={{ perspective: '620px' }}
+                  >
+                    <div
+                      className="w-full max-w-[132px] rounded-xl p-[3px] transition-transform duration-300"
+                      style={{
+                        transform: isSelected
+                          ? 'rotateX(2deg) rotateY(0deg) scale(1.04)'
+                          : 'rotateX(16deg) rotateY(-5deg)',
+                        transformStyle: 'preserve-3d',
+                        background: 'linear-gradient(160deg, #1e293b 0%, #0f172a 100%)',
+                        boxShadow: `0 10px 0 -2px rgba(15,23,42,0.45), 0 14px 20px -4px ${pat.glowColor}`,
+                      }}
+                    >
+                      <div className="grid grid-cols-5 gap-[2px] mb-[2px]">
+                        {BINGO_LETTERS.map((letter, idx) => (
+                          <div
+                            key={letter}
+                            className="h-3.5 rounded-[3px] flex items-center justify-center text-[7px] font-black text-white shadow-inner"
+                            style={{ background: BINGO_HEADER_COLORS[idx] }}
+                          >
+                            {letter}
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-5 gap-[2px]">
+                        {Array.from({ length: 5 }).flatMap((_, r) =>
+                          Array.from({ length: 5 }).map((_, c) => {
+                            const key = `${r}-${c}`;
+                            const isCenter = r === 2 && c === 2;
+                            const isWinCell = pat.cells.has(key);
+
+                            return (
+                              <div
+                                key={key}
+                                className="aspect-square rounded-[4px] flex items-center justify-center relative transition-transform duration-300"
+                                style={
+                                  isWinCell
+                                    ? {
+                                        background: pat.tileBg,
+                                        boxShadow: `0 2.5px 0 ${pat.tileEdge}, 0 0 8px ${pat.glowColor}, inset 0 1px 1px rgba(255,255,255,0.55)`,
+                                        transform: isSelected ? 'translateZ(8px) scale(1.06)' : 'translateZ(4px)',
+                                      }
+                                    : isCenter
+                                    ? {
+                                        background: 'linear-gradient(145deg, #fde047 0%, #f59e0b 100%)',
+                                        boxShadow: '0 2px 0 #b45309, inset 0 1px 1px rgba(255,255,255,0.6)',
+                                      }
+                                    : {
+                                        background: 'linear-gradient(145deg, #334155 0%, #1e293b 100%)',
+                                        boxShadow: '0 1.5px 0 #0f172a',
+                                      }
+                                }
+                              >
+                                {isCenter ? (
+                                  <span className="text-[7px] font-black text-white drop-shadow-xs leading-none">
+                                    ★
+                                  </span>
+                                ) : isWinCell ? (
+                                  <span className="w-1.5 h-1.5 rounded-full bg-white shadow-[0_0_4px_#fff]" />
+                                ) : (
+                                  <span className="w-1 h-1 rounded-full bg-slate-500/60" />
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
                     </div>
-                    <p className="font-black text-slate-800 dark:text-white text-sm mb-1">{rule.title}</p>
-                    <p className="text-slate-500 dark:text-slate-300 text-[11px] leading-relaxed">{rule.body}</p>
                   </div>
-                </div>
+
+                  <div className="relative z-10 text-center space-y-0.5 pt-1">
+                    <p className="text-[11.5px] font-black text-slate-900 dark:text-white leading-tight truncate">
+                      {isAm ? pat.titleAm : pat.titleEn}
+                    </p>
+                    <p className="text-[9.5px] font-semibold text-slate-500 dark:text-slate-400 leading-tight truncate">
+                      {isAm ? pat.descAm : pat.descEn}
+                    </p>
+                  </div>
+                </button>
               );
             })}
           </div>
         </div>
-      
-        {/* Footer note */}
-        <div className="bg-slate-800 dark:bg-[#0c1222] border border-slate-700/80 rounded-2xl px-4 py-3.5 flex items-start gap-3 mt-2 shadow-md">
-          <AlertCircle size={16} className="text-yellow-400 shrink-0 mt-0.5" />
-          <p className="text-white/90 dark:text-slate-200 text-[11px] leading-relaxed">
-            {t[language].rules.footerNote}
-          </p>
-        </div>
-        <div className="h-2" />
       </div>
     </div>
   );
 }
-
