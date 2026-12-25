@@ -48,19 +48,31 @@ export default function Bonus() {
   }, [activeBonusDrop?.id, activeBonusDrop?.status, claiming, fetchActiveBonusDrop]);
 
   useEffect(() => {
-    if (!activeBonusDrop || activeBonusDrop.status !== 'scheduled') return;
+    if (!activeBonusDrop) return;
+    const isSched = activeBonusDrop.status === 'scheduled';
+    const hasEnd = activeBonusDrop.status === 'active' && Boolean(activeBonusDrop.ends_at);
+    if (!isSched && !hasEnd) return;
+
     setClockNowMs(Date.now());
     const t = setInterval(() => {
       const now = Date.now();
       setClockNowMs(now);
-      const startMs = new Date(activeBonusDrop.starts_at).getTime();
-      if (now >= startMs && unlockedSyncRef.current !== activeBonusDrop.id) {
-        unlockedSyncRef.current = activeBonusDrop.id;
-        fetchActiveBonusDrop();
+      if (isSched) {
+        const startMs = new Date(activeBonusDrop.starts_at).getTime();
+        if (now >= startMs && unlockedSyncRef.current !== `start-${activeBonusDrop.id}`) {
+          unlockedSyncRef.current = `start-${activeBonusDrop.id}`;
+          fetchActiveBonusDrop();
+        }
+      } else if (hasEnd && activeBonusDrop.ends_at) {
+        const endMs = new Date(activeBonusDrop.ends_at).getTime();
+        if (now >= endMs && unlockedSyncRef.current !== `end-${activeBonusDrop.id}`) {
+          unlockedSyncRef.current = `end-${activeBonusDrop.id}`;
+          fetchActiveBonusDrop();
+        }
       }
     }, 1000);
     return () => clearInterval(t);
-  }, [activeBonusDrop, fetchActiveBonusDrop]);
+  }, [activeBonusDrop?.id, activeBonusDrop?.status, activeBonusDrop?.starts_at, activeBonusDrop?.ends_at, fetchActiveBonusDrop]);
 
   const formatCountdown = (ms: number): string => {
     const secTotal = Math.max(0, Math.floor(ms / 1000));
@@ -195,8 +207,21 @@ export default function Bonus() {
 
   const totalSlots = activeBonusDrop?.max_claims || 10;
   const remainingSlots = activeBonusDrop?.remaining_claims ?? 0;
-  const claimedSlots = Math.max(0, totalSlots - remainingSlots);
+  const claimedSlots = activeBonusDrop
+    ? Math.min(totalSlots, Math.max(activeBonusDrop.claimed_count ?? 0, totalSlots - remainingSlots))
+    : 0;
   const fillPct = totalSlots > 0 ? Math.min(100, Math.round((claimedSlots / totalSlots) * 100)) : 0;
+  const isAllClaimed = Boolean(
+    activeBonusDrop &&
+      activeBonusDrop.status === 'active' &&
+      (activeBonusDrop.all_claimed ||
+        remainingSlots <= 0 ||
+        (activeBonusDrop.real_remaining_claims !== undefined && activeBonusDrop.real_remaining_claims <= 0))
+  );
+  const endsAtMs = activeBonusDrop?.ends_at ? new Date(activeBonusDrop.ends_at).getTime() : NaN;
+  const hasValidEndCountdown = Boolean(
+    activeBonusDrop?.status === 'active' && !isNaN(endsAtMs) && endsAtMs > clockNowMs
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#070b14] pb-24 transition-colors">
@@ -231,34 +256,58 @@ export default function Bonus() {
 
       <div className="max-w-md mx-auto px-4 pt-5 space-y-4">
         {isClaimed ? (
-          /* ── CELEBRATION CLAIMED CARD ── */
-          <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-500 via-teal-600 to-emerald-700 p-6 text-white text-center shadow-2xl border border-emerald-300/40 space-y-4">
-            <div className="w-16 h-16 mx-auto rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center shadow-lg">
-              <CheckCircle2 size={36} className="text-white" />
+          /* ── CELEBRATION CLAIMED CARD + LIVE PROGRESS UNTIL END TIME ── */
+          <div className="space-y-4">
+            <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-500 via-teal-600 to-emerald-700 p-6 text-white text-center shadow-2xl border border-emerald-300/40 space-y-4">
+              <div className="w-16 h-16 mx-auto rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center shadow-lg">
+                <CheckCircle2 size={36} className="text-white" />
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="inline-block px-3 py-1 rounded-full bg-white/20 text-[10px] font-black uppercase tracking-wider">
+                  {isAm ? '🎉 ስጦታዎ ደርሷል!' : '🎉 REWARD CLAIMED!'}
+                </span>
+                <h2 className="text-3xl font-black tracking-tight">
+                  +{claimedInfo?.amount ?? activeBonusDrop?.reward_amount ?? 30} ETB
+                </h2>
+                <p className="text-xs font-bold text-emerald-100 leading-relaxed">
+                  {isAm
+                    ? 'ሽልማትዎ በተሳካ ሁኔታ ወደ ሂሳብዎ ገብቷል። መልካም ጨዋታ!'
+                    : 'Your reward has been added to your account. Good luck and enjoy playing!'}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="w-full py-3.5 rounded-2xl bg-white text-emerald-700 font-black text-sm shadow-xl active:scale-95 transition-transform cursor-pointer flex items-center justify-center gap-2"
+              >
+                <Flame size={17} className="text-orange-500 fill-orange-500" />
+                <span>{isAm ? 'አሁኑኑ ይጫወቱ →' : 'Play Bingo Now →'}</span>
+              </button>
             </div>
 
-            <div className="space-y-1.5">
-              <span className="inline-block px-3 py-1 rounded-full bg-white/20 text-[10px] font-black uppercase tracking-wider">
-                {isAm ? '🎉 ስጦታዎ ደርሷል!' : '🎉 REWARD CLAIMED!'}
-              </span>
-              <h2 className="text-3xl font-black tracking-tight">
-                +{claimedInfo?.amount ?? activeBonusDrop?.reward_amount ?? 30} ETB
-              </h2>
-              <p className="text-xs font-bold text-emerald-100 leading-relaxed">
-                {isAm
-                  ? 'ሽልማትዎ በተሳካ ሁኔታ ወደ ሂሳብዎ ገብቷል። መልካም ጨዋታ!'
-                  : 'Your reward has been added to your account. Good luck and enjoy playing!'}
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => navigate('/')}
-              className="w-full py-3.5 rounded-2xl bg-white text-emerald-700 font-black text-sm shadow-xl active:scale-95 transition-transform cursor-pointer flex items-center justify-center gap-2"
-            >
-              <Flame size={17} className="text-orange-500 fill-orange-500" />
-              <span>{isAm ? 'አሁኑኑ ይጫወቱ →' : 'Play Bingo Now →'}</span>
-            </button>
+            {activeBonusDrop && (
+              <div className="bg-white dark:bg-[#0f172a] rounded-3xl p-4 border border-slate-200/90 dark:border-slate-800 shadow-sm space-y-2.5">
+                <div className="flex items-center justify-between text-[11px] font-black">
+                  <span className="text-slate-600 dark:text-slate-300">
+                    {isAm ? 'የቦነስ ሂደት' : 'Bonus Progress'}: {claimedSlots} / {totalSlots} ({fillPct}%)
+                  </span>
+                  {hasValidEndCountdown && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-700/50 font-mono text-[10px]">
+                      <Clock size={11} />
+                      <span>{formatCountdown(endsAtMs - clockNowMs)}</span>
+                    </span>
+                  )}
+                </div>
+                <div className="h-2.5 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-amber-400 via-orange-500 to-emerald-500 rounded-full transition-all duration-500"
+                    style={{ width: `${fillPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         ) : activeBonusDrop && activeBonusDrop.status === 'scheduled' ? (
           /* ── SCHEDULED UPCOMING COUNTDOWN CARD ── */
@@ -316,18 +365,34 @@ export default function Bonus() {
           /* ── ACTIVE DROP CLAIM CARD ── */
           <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-[#0f172a] border-2 border-amber-300/80 dark:border-amber-500/40 shadow-2xl p-5 space-y-5">
             {/* Ambient Top Ribbon */}
-            <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-rose-500 to-orange-500 text-white text-[10px] font-black uppercase tracking-wider shadow-sm">
-                <span className="w-2 h-2 rounded-full bg-white animate-ping" />
-                <span>{isAm ? 'አሁን ክፍት ነው' : 'LIVE NOW'}</span>
-              </span>
-
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10.5px] font-black">
-                <Users size={12} />
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-white text-[10px] font-black uppercase tracking-wider shadow-sm ${
+                isAllClaimed
+                  ? 'bg-gradient-to-r from-slate-600 to-slate-700'
+                  : 'bg-gradient-to-r from-rose-500 to-orange-500'
+              }`}>
+                {!isAllClaimed && <span className="w-2 h-2 rounded-full bg-white animate-ping" />}
                 <span>
-                  {remainingSlots}/{totalSlots} {isAm ? 'ቀርቷል' : 'left'}
+                  {isAllClaimed
+                    ? (isAm ? 'ሁሉም ቦታዎች ተወስደዋል' : 'ALL SPOTS CLAIMED')
+                    : (isAm ? 'አሁን ክፍት ነው' : 'LIVE NOW')}
                 </span>
               </span>
+
+              <div className="flex items-center gap-1.5">
+                {hasValidEndCountdown && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-mono font-black border border-indigo-200/80 dark:border-indigo-700/50">
+                    <Clock size={11} />
+                    <span>{formatCountdown(endsAtMs - clockNowMs)}</span>
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10.5px] font-black">
+                  <Users size={12} />
+                  <span>
+                    {remainingSlots}/{totalSlots} {isAm ? 'ቀርቷል' : 'left'}
+                  </span>
+                </span>
+              </div>
             </div>
 
             {/* Hero Gift Icon & 2 Announcements */}
@@ -379,14 +444,20 @@ export default function Bonus() {
 
             <button
               type="button"
-              disabled={claiming || remainingSlots <= 0}
+              disabled={claiming || isAllClaimed}
               onClick={handleClaim}
-              className="w-full py-4 rounded-2xl bg-gradient-to-r from-orange-500 via-amber-500 to-rose-500 hover:from-orange-600 hover:to-rose-600 text-white font-black text-base shadow-[0_8px_24px_rgba(249,115,22,0.4)] active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer flex items-center justify-center gap-2"
+              className={`w-full py-4 rounded-2xl font-black text-base transition-all flex items-center justify-center gap-2 ${
+                isAllClaimed
+                  ? 'bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 cursor-not-allowed'
+                  : 'bg-gradient-to-r from-orange-500 via-amber-500 to-rose-500 hover:from-orange-600 hover:to-rose-600 text-white shadow-[0_8px_24px_rgba(249,115,22,0.4)] active:scale-[0.98] disabled:opacity-50 cursor-pointer'
+              }`}
             >
               <Gift size={20} />
               <span>
                 {claiming
                   ? (isAm ? 'እየተወሰደ ነው...' : 'Claiming...')
+                  : isAllClaimed
+                  ? (isAm ? 'ሁሉም ቦታዎች ተወስደዋል' : 'All Spots Claimed')
                   : (isAm
                     ? `🎁 ${activeBonusDrop.reward_amount} ብር አሁን ውሰድ`
                     : `🎁 Tap to Claim ${activeBonusDrop.reward_amount} ETB`)}

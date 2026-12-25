@@ -154,7 +154,7 @@ export default function AdminBonus() {
   const [systemMaxClaims, setSystemMaxClaims] = useState('10');
   const [mode, setMode] = useState<'now' | 'scheduled'>('now');
   const [startsAtEat, setStartsAtEat] = useState(() => toEatLocalInputValue(Date.now() + 15 * 60 * 1000));
-  const [endsAtEat, setEndsAtEat] = useState('');
+  const [endsAtEat, setEndsAtEat] = useState(() => toEatLocalInputValue(Date.now() + 2 * 60 * 60 * 1000));
   const [titleEn, setTitleEn] = useState('🎁 Special 30 ETB Gift! First 20 Players Only');
   const [subtitleEn, setSubtitleEn] = useState('Tap now to claim your reward before spots fill up!');
   const [titleAm, setTitleAm] = useState('🎁 ለመጀመሪያ 20 ተጫዋቾች 30 ብር ስጦታ!');
@@ -220,8 +220,9 @@ export default function AdminBonus() {
     setRealMaxClaims('10');
     setSystemMaxClaims('10');
     setMode('now');
-    setStartsAtEat(toEatLocalInputValue(Date.now() + 10 * 60 * 1000));
-    setEndsAtEat('');
+    const nowMs = Date.now();
+    setStartsAtEat(toEatLocalInputValue(nowMs + 10 * 60 * 1000));
+    setEndsAtEat(toEatLocalInputValue(nowMs + 2 * 60 * 60 * 1000));
     setCustomTextsEdited(false);
     setTitleEn('🎁 Special 30 ETB Gift! First 20 Players Only');
     setSubtitleEn('Tap now to claim your reward before spots fill up!');
@@ -237,12 +238,13 @@ export default function AdminBonus() {
     setSystemMaxClaims(String(d.system_max_claims ?? 0));
     const isSched = d.status === 'scheduled' || d.mode === 'scheduled';
     setMode(isSched ? 'scheduled' : 'now');
-    setStartsAtEat(
-      d.starts_at
-        ? toEatLocalInputValue(new Date(d.starts_at).getTime())
-        : toEatLocalInputValue(Date.now() + 10 * 60 * 1000)
+    const startMs = d.starts_at ? new Date(d.starts_at).getTime() : Date.now() + 10 * 60 * 1000;
+    setStartsAtEat(toEatLocalInputValue(startMs));
+    setEndsAtEat(
+      d.ends_at
+        ? toEatLocalInputValue(new Date(d.ends_at).getTime())
+        : toEatLocalInputValue(Math.max(Date.now(), startMs) + 2 * 60 * 60 * 1000)
     );
-    setEndsAtEat(d.ends_at ? toEatLocalInputValue(new Date(d.ends_at).getTime()) : '');
     setTitleEn(d.title || '');
     setSubtitleEn(d.subtitle || '');
     setTitleAm(d.title_am || '');
@@ -272,6 +274,15 @@ export default function AdminBonus() {
     }
 
     const endsIso = endsAtEat ? eatInputToIso(endsAtEat) : null;
+    if (!endsIso) {
+      showToast('error', 'End Date & Time is required.');
+      return;
+    }
+    const compareStartMs = startsIso ? new Date(startsIso).getTime() : Date.now();
+    if (new Date(endsIso).getTime() <= compareStartMs || new Date(endsIso).getTime() <= Date.now()) {
+      showToast('error', 'End time must be in the future and after the start time.');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -576,10 +587,18 @@ export default function AdminBonus() {
                   </div>
 
                   {/* Timing + Quick Controls */}
-                  <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-slate-500">
-                    <div className="flex items-center gap-1">
-                      <Calendar size={12} className="text-slate-400" />
-                      <span>Start: {fmtEatDateTime(d.starts_at)} EAT</span>
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-slate-500 flex-wrap">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-1">
+                        <Calendar size={12} className="text-slate-400" />
+                        <span>Start: {fmtEatDateTime(d.starts_at)} EAT</span>
+                      </div>
+                      {d.ends_at && (
+                        <div className="flex items-center gap-1 text-amber-700">
+                          <Clock size={12} className="text-amber-500" />
+                          <span>End: {fmtEatDateTime(d.ends_at)} EAT</span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5">
@@ -784,7 +803,17 @@ export default function AdminBonus() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMode('scheduled')}
+                  onClick={() => {
+                    setMode('scheduled');
+                    const baseMs = Date.now() + 15 * 60 * 1000;
+                    const sIso = eatInputToIso(startsAtEat);
+                    const sMs = sIso && new Date(sIso).getTime() > Date.now() ? new Date(sIso).getTime() : baseMs;
+                    setStartsAtEat(toEatLocalInputValue(sMs));
+                    const eIso = eatInputToIso(endsAtEat);
+                    if (!eIso || new Date(eIso).getTime() <= sMs) {
+                      setEndsAtEat(toEatLocalInputValue(sMs + 2 * 60 * 60 * 1000));
+                    }
+                  }}
                   className={`py-2.5 px-3 rounded-xl text-xs font-black border flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
                     mode === 'scheduled'
                       ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
@@ -884,77 +913,85 @@ export default function AdminBonus() {
                     </select>
                   </div>
                 </div>
-
-                {/* Optional 24-Hour End Time Picker */}
-                <div className="space-y-1.5 pt-2 border-t border-amber-200/70">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[10px] font-black text-amber-800 uppercase">
-                      End Time (Optional • 00–24h EAT)
-                    </label>
-                    {endsAtEat ? (
-                      <button
-                        type="button"
-                        onClick={() => setEndsAtEat('')}
-                        className="text-[10px] font-black text-rose-600 underline cursor-pointer"
-                      >
-                        Clear End Time
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const startIso = eatInputToIso(startsAtEat);
-                          const baseMs = startIso ? new Date(startIso).getTime() : Date.now();
-                          setEndsAtEat(toEatLocalInputValue(baseMs + 60 * 60 * 1000));
-                        }}
-                        className="text-[10px] font-black text-amber-700 underline cursor-pointer"
-                      >
-                        + Set End Time
-                      </button>
-                    )}
-                  </div>
-
-                  {endsAtEat && (
-                    <div className="grid grid-cols-12 gap-1.5">
-                      <input
-                        type="date"
-                        value={getEatDatePart(endsAtEat)}
-                        onChange={e => setEndsAtEat(prev => setEatDateTimePart(prev, 'date', e.target.value))}
-                        className="col-span-6 bg-white border border-amber-200 rounded-xl px-2.5 py-2 text-xs font-bold text-slate-800 outline-none"
-                      />
-                      <select
-                        value={getEatHourPart(endsAtEat)}
-                        onChange={e => setEndsAtEat(prev => setEatDateTimePart(prev, 'hour', e.target.value))}
-                        className="col-span-3 bg-white border border-amber-200 rounded-xl px-2 py-2 text-xs font-black text-slate-800 text-center outline-none"
-                      >
-                        {Array.from({ length: 24 }, (_, h) => {
-                          const hh = String(h).padStart(2, '0');
-                          return (
-                            <option key={hh} value={hh}>
-                              {hh}h
-                            </option>
-                          );
-                        })}
-                      </select>
-                      <select
-                        value={getEatMinutePart(endsAtEat)}
-                        onChange={e => setEndsAtEat(prev => setEatDateTimePart(prev, 'minute', e.target.value))}
-                        className="col-span-3 bg-white border border-amber-200 rounded-xl px-2 py-2 text-xs font-black text-slate-800 text-center outline-none"
-                      >
-                        {Array.from({ length: 60 }, (_, m) => {
-                          const mm = String(m).padStart(2, '0');
-                          return (
-                            <option key={mm} value={mm}>
-                              :{mm}
-                            </option>
-                          );
-                        })}
-                      </select>
-                    </div>
-                  )}
-                </div>
               </div>
             )}
+
+            {/* Required 24-Hour End Time Picker (keeps Bonus button & claims visible until End Time) */}
+            <div className="space-y-2 bg-indigo-50/70 border border-indigo-200 rounded-2xl p-3">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[10px] font-black text-indigo-900 uppercase">
+                  End Date & Time (Required • 00–24h EAT) *
+                </label>
+                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-white text-indigo-800 border border-indigo-200">
+                  {getEatDatePart(endsAtEat)} • {getEatHourPart(endsAtEat)}:{getEatMinutePart(endsAtEat)} EAT
+                </span>
+              </div>
+              <p className="text-[10px] font-semibold text-indigo-700/90 leading-snug">
+                Bonus button, progress bar &amp; claimed players list stay visible to users until this End Time even if all spots fill early.
+              </p>
+
+              {/* Quick Duration Presets from Start Time */}
+              <div className="flex items-center gap-1 flex-wrap">
+                {[
+                  { label: '+30m', mins: 30 },
+                  { label: '+1h', mins: 60 },
+                  { label: '+2h', mins: 120 },
+                  { label: '+6h', mins: 360 },
+                  { label: '+24h', mins: 1440 },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      const startIso = mode === 'scheduled' ? eatInputToIso(startsAtEat) : null;
+                      const baseMs = startIso ? new Date(startIso).getTime() : Date.now();
+                      setEndsAtEat(toEatLocalInputValue(baseMs + preset.mins * 60 * 1000));
+                    }}
+                    className="px-2 py-1 rounded-lg bg-white border border-indigo-200 text-[10px] font-black text-indigo-800 active:scale-95 cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-12 gap-1.5">
+                <input
+                  type="date"
+                  value={getEatDatePart(endsAtEat)}
+                  onChange={e => setEndsAtEat(prev => setEatDateTimePart(prev, 'date', e.target.value))}
+                  className="col-span-6 bg-white border border-indigo-200 rounded-xl px-2.5 py-2 text-xs font-bold text-slate-800 outline-none"
+                  required
+                />
+                <select
+                  value={getEatHourPart(endsAtEat)}
+                  onChange={e => setEndsAtEat(prev => setEatDateTimePart(prev, 'hour', e.target.value))}
+                  className="col-span-3 bg-white border border-indigo-200 rounded-xl px-2 py-2 text-xs font-black text-slate-800 text-center outline-none"
+                >
+                  {Array.from({ length: 24 }, (_, h) => {
+                    const hh = String(h).padStart(2, '0');
+                    return (
+                      <option key={hh} value={hh}>
+                        {hh}h
+                      </option>
+                    );
+                  })}
+                </select>
+                <select
+                  value={getEatMinutePart(endsAtEat)}
+                  onChange={e => setEndsAtEat(prev => setEatDateTimePart(prev, 'minute', e.target.value))}
+                  className="col-span-3 bg-white border border-indigo-200 rounded-xl px-2 py-2 text-xs font-black text-slate-800 text-center outline-none"
+                >
+                  {Array.from({ length: 60 }, (_, m) => {
+                    const mm = String(m).padStart(2, '0');
+                    return (
+                      <option key={mm} value={mm}>
+                        :{mm}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+            </div>
 
             {/* Two Home Announcements */}
             <div className="space-y-2.5 border-t border-slate-100 pt-3">

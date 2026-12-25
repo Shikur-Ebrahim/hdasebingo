@@ -77,8 +77,7 @@ function Navigation() {
 
   const showBonusTab = Boolean(
     (activeBonusDrop &&
-      ((activeBonusDrop.status === 'active' && activeBonusDrop.remaining_claims > 0) ||
-        activeBonusDrop.status === 'scheduled')) ||
+      (activeBonusDrop.status === 'active' || activeBonusDrop.status === 'scheduled')) ||
     location.pathname === '/bonus'
   );
 
@@ -98,7 +97,12 @@ function Navigation() {
           const isProfileTab = item.icon === User;
           const isActive = isProfileTab ? isProfileOpen : (!isProfileOpen && location.pathname === item.path);
           const hasUnclaimedBonus = Boolean(
-            item.isBonus && activeBonusDrop && activeBonusDrop.status === 'active' && !activeBonusDrop.already_claimed
+            item.isBonus &&
+              activeBonusDrop &&
+              activeBonusDrop.status === 'active' &&
+              !activeBonusDrop.already_claimed &&
+              !activeBonusDrop.all_claimed &&
+              activeBonusDrop.remaining_claims > 0
           );
           const hasScheduledBonus = Boolean(
             item.isBonus && activeBonusDrop && activeBonusDrop.status === 'scheduled'

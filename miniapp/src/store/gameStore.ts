@@ -68,6 +68,8 @@ export interface ActiveBonusDrop {
   max_claims: number;
   claimed_count: number;
   remaining_claims: number;
+  real_remaining_claims?: number;
+  all_claimed?: boolean;
   starts_at: string;
   ends_at?: string | null;
   status: 'scheduled' | 'active' | 'completed' | 'cancelled';

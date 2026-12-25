@@ -163,9 +163,16 @@ function isBotClaimRow(c: Partial<BonusDropClaim>): boolean {
 
 function computeEffectiveStatus(drop: BonusDrop, nowMs: number = Date.now()): BonusDropStatus {
   if (drop.status === 'cancelled') return 'cancelled';
-  if (Number(drop.claimed_count || 0) >= Number(drop.max_claims || 1)) return 'completed';
-  if (drop.ends_at && nowMs >= new Date(drop.ends_at).getTime()) return 'completed';
   const startMs = new Date(drop.starts_at).getTime();
+  if (drop.ends_at) {
+    const endMs = new Date(drop.ends_at).getTime();
+    if (!isNaN(endMs)) {
+      if (nowMs >= endMs) return 'completed';
+      // Stay visible & active until ends_at even after all slots are claimed
+      return nowMs < startMs ? 'scheduled' : 'active';
+    }
+  }
+  if (Number(drop.claimed_count || 0) >= Number(drop.max_claims || 1)) return 'completed';
   if (drop.status === 'scheduled') {
     return nowMs >= startMs ? 'active' : 'scheduled';
   }
@@ -229,7 +236,8 @@ async function loadAllDropsAndClaims(options?: { activeOrScheduledOnly?: boolean
     .order('created_at', { ascending: false });
 
   if (options?.activeOrScheduledOnly) {
-    dropsQuery = dropsQuery.in('status', ['active', 'scheduled']);
+    // Include 'completed' rows whose ends_at is still in the future (e.g., if legacy RPC wrote completed early)
+    dropsQuery = dropsQuery.in('status', ['active', 'scheduled', 'completed']);
   }
 
   const { data: dropRows, error: dropErr } = await dropsQuery;
@@ -252,7 +260,20 @@ async function loadAllDropsAndClaims(options?: { activeOrScheduledOnly?: boolean
     throw dropErr;
   }
 
-  const dropIds = (dropRows || []).map((r: any) => r.id).filter(Boolean);
+  const nowMs = Date.now();
+  const filteredDropRows = options?.activeOrScheduledOnly
+    ? (dropRows || []).filter((r: any) => {
+        if (r.status === 'cancelled') return false;
+        if (r.ends_at) {
+          const endMs = new Date(r.ends_at).getTime();
+          if (!isNaN(endMs) && nowMs >= endMs) return false;
+          return true;
+        }
+        return r.status === 'active' || r.status === 'scheduled';
+      })
+    : (dropRows || []);
+
+  const dropIds = filteredDropRows.map((r: any) => r.id).filter(Boolean);
   const [claimRows, metaMap] = await Promise.all([
     (async () => {
       if (dropIds.length === 0) return [];
@@ -293,7 +314,7 @@ async function loadAllDropsAndClaims(options?: { activeOrScheduledOnly?: boolean
     claimed_at: c.claimed_at,
   }));
 
-  const drops = (dropRows || []).map((row: any) => {
+  const drops = filteredDropRows.map((row: any) => {
     const d = normalizeDrop(row, metaMap);
     const dropClaims = claims.filter((c) => c.drop_id === d.id);
     const realCount = dropClaims.filter((c) => !c.is_system).length;
@@ -331,6 +352,7 @@ export async function getActiveBonusDropForUser(telegramId?: string | null): Pro
   activeDrop: (BonusDrop & {
     remaining_claims: number;
     real_remaining_claims: number;
+    all_claimed: boolean;
     already_claimed: boolean;
     claimed_at: string | null;
     server_now: string;
@@ -351,7 +373,8 @@ export async function getActiveBonusDropForUser(telegramId?: string | null): Pro
       ? dropClaims.find((c) => !c.is_system && String(c.telegram_id) === String(telegramId)) || null
       : null;
 
-    const recentClaims: PublicBonusClaimItem[] = dropClaims.slice(0, 40).map((c) => ({
+    // Show all claimed players (real + system seamlessly as normal players) until ends_at
+    const recentClaims: PublicBonusClaimItem[] = dropClaims.slice(0, 200).map((c) => ({
       id: c.id,
       first_name: (c.first_name || 'Player').trim(),
       username: c.is_system ? null : (c.username || null),
@@ -366,6 +389,7 @@ export async function getActiveBonusDropForUser(telegramId?: string | null): Pro
       claimed_count: totalCount,
       remaining_claims: totalRemaining,
       real_remaining_claims: realRemaining,
+      all_claimed: realRemaining <= 0 || totalRemaining <= 0,
       already_claimed: Boolean(myClaim),
       claimed_at: myClaim?.claimed_at || null,
       server_now: nowIso,
@@ -373,16 +397,15 @@ export async function getActiveBonusDropForUser(telegramId?: string | null): Pro
     };
   };
 
-  // 1. Prefer any live ACTIVE drop first
+  // 1. Prefer any live ACTIVE drop (keep visible even when all spots are filled until ends_at!)
   const activeDrops = drops.filter((d) => d.status === 'active');
-  for (const chosen of activeDrops) {
-    const built = buildResponseDrop(chosen);
-    if (built.real_remaining_claims <= 0 && !built.already_claimed) continue;
-    if (built.remaining_claims <= 0 && !built.already_claimed) continue;
-    return { activeDrop: built };
+  if (activeDrops.length > 0) {
+    const builtList = activeDrops.map(buildResponseDrop);
+    const openOrMine = builtList.find((b) => !b.all_claimed || b.already_claimed);
+    return { activeDrop: openOrMine || builtList[0] };
   }
 
-  // 2. Otherwise surface the nearest upcoming SCHEDULED drop so users see the attractive countdown notification
+  // 2. Otherwise surface the nearest upcoming SCHEDULED drop so users see the countdown notification
   const scheduledDrops = drops
     .filter((d) => d.status === 'scheduled')
     .sort((a, b) => new Date(a.starts_at).getTime() - new Date(b.starts_at).getTime());
@@ -625,10 +648,12 @@ export async function claimActiveBonusDrop(
     const rewardAmt = Number(target.reward_amount || 30);
     const newRealCount = realClaimsCount + 1;
     const newTotalCount = newRealCount + sysClaimsCount;
-    const nextStatus: BonusDropStatus =
-      newRealCount >= target.real_max_claims && sysClaimsCount >= target.system_max_claims
-        ? 'completed'
-        : 'active';
+    const hasFutureEnd = Boolean(target.ends_at && Date.now() < new Date(target.ends_at).getTime());
+    const nextStatus: BonusDropStatus = hasFutureEnd
+      ? 'active'
+      : newRealCount >= target.real_max_claims && sysClaimsCount >= target.system_max_claims
+      ? 'completed'
+      : 'active';
     const nowIso = new Date().toISOString();
 
     const newClaim: BonusDropClaim = {
@@ -923,18 +948,28 @@ export async function tickSystemPlayerBonusClaims(): Promise<void> {
   if (botTickRunning) return;
   botTickRunning = true;
   try {
+    // Auto-complete any active/scheduled DB rows whose ends_at has now elapsed
+    try {
+      await supabase
+        .from('bonus_drops')
+        .update({ status: 'completed', updated_at: new Date().toISOString() })
+        .in('status', ['active', 'scheduled'])
+        .not('ends_at', 'is', null)
+        .lte('ends_at', new Date().toISOString());
+    } catch {}
+
     const { drops, claims, useFallback } = await loadAllDropsAndClaims({ activeOrScheduledOnly: true });
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
 
     for (const drop of drops) {
-      // Persist scheduled -> active transition when start time arrives
-      if (!useFallback && drop.status === 'active' && drop.mode === 'scheduled') {
+      // Persist scheduled -> active (or restore active if ends_at is still in future)
+      if (!useFallback && drop.status === 'active') {
         await supabase
           .from('bonus_drops')
           .update({ status: 'active', updated_at: nowIso })
           .eq('id', drop.id)
-          .eq('status', 'scheduled');
+          .in('status', ['scheduled', 'completed']);
       }
 
       if (drop.status !== 'active') {
@@ -949,7 +984,8 @@ export async function tickSystemPlayerBonusClaims(): Promise<void> {
       const sysRemaining = Math.max(0, drop.system_max_claims - sysCount);
 
       if (sysRemaining <= 0) {
-        if (realCount >= drop.real_max_claims && drop.status === 'active') {
+        const hasFutureEnd = Boolean(drop.ends_at && nowMs < new Date(drop.ends_at).getTime());
+        if (!hasFutureEnd && realCount >= drop.real_max_claims && drop.status === 'active') {
           if (useFallback) {
             await writeFallback(
               DROPS_FALLBACK_KEY,
@@ -1028,10 +1064,12 @@ export async function tickSystemPlayerBonusClaims(): Promise<void> {
         }
         const safeSysCount = Math.min(drop.system_max_claims, latestSysCount + botClaims.length);
         const newTotalCount = latestRealCount + safeSysCount;
-        const nextStatus: BonusDropStatus =
-          latestRealCount >= drop.real_max_claims && safeSysCount >= drop.system_max_claims
-            ? 'completed'
-            : 'active';
+        const hasFutureEnd = Boolean(drop.ends_at && nowMs < new Date(drop.ends_at).getTime());
+        const nextStatus: BonusDropStatus = hasFutureEnd
+          ? 'active'
+          : latestRealCount >= drop.real_max_claims && safeSysCount >= drop.system_max_claims
+          ? 'completed'
+          : 'active';
 
         await persistBatchBotClaimsAndUpdateDrop(
           botClaims,
@@ -1157,6 +1195,15 @@ export async function createBonusDropAdmin(input: {
     if (!isNaN(parsedEnd.getTime())) {
       endsAtIso = parsedEnd.toISOString();
     }
+  }
+  if (!endsAtIso) {
+    throw new Error('End time is required. Please set when this bonus drop should end.');
+  }
+  if (new Date(endsAtIso).getTime() <= new Date(startsAtIso).getTime()) {
+    throw new Error('End time must be after start time.');
+  }
+  if (new Date(endsAtIso).getTime() <= Date.now()) {
+    throw new Error('End time must be in the future.');
   }
 
   const dropId = crypto.randomUUID();
@@ -1284,18 +1331,22 @@ export async function editBonusDropAdmin(
     }
   }
 
-  let endsAtIso: string | null = null;
+  let endsAtIso: string | null = target.ends_at || null;
   if (input.ends_at) {
     const parsedEnd = new Date(input.ends_at);
     if (!isNaN(parsedEnd.getTime())) {
       endsAtIso = parsedEnd.toISOString();
     }
   }
+  if (!endsAtIso) {
+    throw new Error('End time is required. Please set when this bonus drop should end.');
+  }
+  if (new Date(endsAtIso).getTime() <= new Date(startsAtIso).getTime()) {
+    throw new Error('End time must be after start time.');
+  }
 
   let nextStatus: BonusDropStatus = 'active';
-  if (existingReal >= realMaxClaims && existingSys >= systemMaxClaims) {
-    nextStatus = 'completed';
-  } else if (endsAtIso && Date.now() >= new Date(endsAtIso).getTime()) {
+  if (endsAtIso && Date.now() >= new Date(endsAtIso).getTime()) {
     nextStatus = 'completed';
   } else if (mode === 'scheduled' && new Date(startsAtIso).getTime() > Date.now()) {
     nextStatus = 'scheduled';
@@ -1364,9 +1415,15 @@ export async function updateBonusDropAdmin(id: string, action: 'start_now' | 'st
   const target = drops.find((d) => d.id === id);
   if (!target) throw new Error('Bonus drop not found');
 
+  const targetEndMs = target.ends_at ? new Date(target.ends_at).getTime() : NaN;
+  const fallbackEndIso =
+    !isNaN(targetEndMs) && targetEndMs > Date.now()
+      ? target.ends_at
+      : new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+
   const updates: Partial<BonusDrop> =
     action === 'start_now'
-      ? { mode: 'now', starts_at: nowIso, status: 'active', updated_at: nowIso }
+      ? { mode: 'now', starts_at: nowIso, ends_at: fallbackEndIso, status: 'active', updated_at: nowIso }
       : { status: 'cancelled', updated_at: nowIso };
 
   if (action === 'stop') {

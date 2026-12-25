@@ -951,7 +951,7 @@ export default function Home() {
           </button>
         )}
 
-        {activeBonusDrop && activeBonusDrop.status === 'active' && activeBonusDrop.remaining_claims > 0 && !activeBonusDrop.already_claimed && (
+        {activeBonusDrop && activeBonusDrop.status === 'active' && (
           <button
             type="button"
             onClick={() => {
@@ -961,7 +961,7 @@ export default function Home() {
             className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500 text-white shadow-[0_6px_18px_rgba(244,63,94,0.38)] border border-amber-200/70 active:scale-[0.98] transition-all cursor-pointer"
           >
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-7 h-7 rounded-xl bg-white/20 flex items-center justify-center shrink-0 animate-bounce">
+              <span className={`w-7 h-7 rounded-xl bg-white/20 flex items-center justify-center shrink-0 ${!activeBonusDrop.already_claimed && activeBonusDrop.remaining_claims > 0 ? 'animate-bounce' : ''}`}>
                 <Gift size={15} className="text-white" />
               </span>
               <div className="text-left min-w-0">
@@ -970,12 +970,16 @@ export default function Home() {
                 </p>
                 <p className="text-[9.5px] font-bold text-amber-100 leading-tight truncate">
                   {(language === 'am' ? activeBonusDrop.subtitle_am : activeBonusDrop.subtitle)}{' '}
-                  • {activeBonusDrop.remaining_claims}/{activeBonusDrop.max_claims} {language === 'am' ? 'ቀርቷል' : 'left'}
+                  • {activeBonusDrop.claimed_count}/{activeBonusDrop.max_claims} {language === 'am' ? 'ተወስዷል' : 'claimed'}
                 </p>
               </div>
             </div>
             <span className="px-2.5 py-1 rounded-xl bg-white text-rose-600 text-[10px] font-black uppercase tracking-wide shrink-0 shadow-xs">
-              {language === 'am' ? `${activeBonusDrop.reward_amount} ብር ውሰድ →` : `Claim ${activeBonusDrop.reward_amount} ETB →`}
+              {activeBonusDrop.already_claimed
+                ? (language === 'am' ? '✓ ተወስዷል →' : '✓ Claimed →')
+                : activeBonusDrop.all_claimed || activeBonusDrop.remaining_claims <= 0
+                ? (language === 'am' ? 'ዝርዝር ይመልከቱ →' : 'View List →')
+                : (language === 'am' ? `${activeBonusDrop.reward_amount} ብር ውሰድ →` : `Claim ${activeBonusDrop.reward_amount} ETB →`)}
             </span>
           </button>
         )}
