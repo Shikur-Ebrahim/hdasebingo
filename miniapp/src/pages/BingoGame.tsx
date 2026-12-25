@@ -2642,21 +2642,11 @@ export default function BingoGame() {
             <div className="flex items-center gap-1.5 mb-2">
               <button 
                 onClick={() => {
-                  setSelectedStake(null);
-                  setSearchParams(params => {
-                    params.delete('stake');
-                    return params;
-                  });
-                  setGame(null);
-                  setMyCard(null);
-                  setMyCartelas([]);
-                  pendingPurchasesRef.current.clear();
-      pendingCancelsRef.current.clear();
-                  setActiveCartelaIdx(0);
-                  setTaken([]);
+                  if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('light');
+                  navigate('/');
                 }} 
                 className="h-9 w-9 flex items-center justify-center bg-white dark:bg-[#12192c] border border-amber-200/80 dark:border-slate-700/80 rounded-xl shrink-0 active:scale-95 transition-transform shadow-xs text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-[#1a233d]"
-                title={language === 'am' ? 'ወደ ዕጣዎች ተመለስ' : 'Back to stakes'}
+                title={language === 'am' ? 'ወደ ዋና ገጽ ተመለስ' : 'Back to Home'}
               >
                 <ArrowLeft size={16} className="text-slate-700 dark:text-slate-200" />
               </button>
