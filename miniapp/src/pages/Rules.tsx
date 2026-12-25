@@ -273,7 +273,7 @@ export default function Rules() {
                   key={pat.id}
                   type="button"
                   onClick={() => setActivePatternId(isSelected ? null : pat.id)}
-                  className={`group relative rounded-3xl p-3 text-left transition-all duration-300 border cursor-pointer overflow-hidden ${
+                  className={`group relative rounded-3xl px-3 pt-1.5 pb-3 text-left transition-all duration-300 border cursor-pointer overflow-hidden ${
                     isSelected
                       ? 'bg-white dark:bg-[#0f172a] border-amber-400 dark:border-amber-400/70 -translate-y-1 shadow-[0_14px_28px_-8px_rgba(245,158,11,0.35)]'
                       : 'bg-white dark:bg-[#0c1222] border-slate-200/80 dark:border-slate-800/90 shadow-[0_8px_20px_-6px_rgba(15,23,42,0.12)] dark:shadow-[0_10px_24px_-6px_rgba(0,0,0,0.55)] hover:-translate-y-0.5'
@@ -284,16 +284,9 @@ export default function Rules() {
                     style={{ background: pat.glowColor }}
                   />
 
-                  <div className="relative z-10 flex items-center justify-between mb-2">
-                    <span className={`text-[9.5px] font-black px-2 py-0.5 rounded-full border ${pat.badgeClass}`}>
-                      #{pat.number}
-                    </span>
-                    <span className={`w-2 h-2 rounded-full bg-gradient-to-r ${pat.accentFrom} ${pat.accentTo} shadow-sm animate-pulse`} />
-                  </div>
-
                   {/* 3D Tilted Bingo Mini-Board */}
                   <div
-                    className="relative z-10 flex items-center justify-center py-2 mb-2"
+                    className="relative z-10 flex items-center justify-center pt-1 pb-2.5"
                     style={{ perspective: '620px' }}
                   >
                     <div
@@ -365,9 +358,12 @@ export default function Rules() {
                     </div>
                   </div>
 
-                  <div className="relative z-10 text-center space-y-0.5 pt-1">
-                    <p className="text-[11.5px] font-black text-slate-900 dark:text-white leading-tight truncate">
-                      {isAm ? pat.titleAm : pat.titleEn}
+                  <div className="relative z-10 text-center space-y-0.5 pt-0.5">
+                    <p className="text-[11px] font-black text-slate-900 dark:text-white leading-tight flex items-center justify-center gap-1 min-w-0">
+                      <span className={`text-[9px] font-black px-1.5 py-0.2 rounded-full border shrink-0 ${pat.badgeClass}`}>
+                        #{pat.number}
+                      </span>
+                      <span className="truncate">{isAm ? pat.titleAm : pat.titleEn}</span>
                     </p>
                     <p className="text-[9.5px] font-semibold text-slate-500 dark:text-slate-400 leading-tight truncate">
                       {isAm ? pat.descAm : pat.descEn}
