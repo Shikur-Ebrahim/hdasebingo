@@ -91,6 +91,106 @@ async function sendTelegramSafe(chatId: string, text: string): Promise<void> {
   }
 }
 
+// Per-user / per-inviter async mutexes to eliminate lost updates during parallel game finishes
+const wagerUserLocks = new Map<string, Promise<void>>();
+async function withInvitedWagerLock<T>(telegramId: string, fn: () => Promise<T>): Promise<T> {
+  const key = String(telegramId);
+  const prev = wagerUserLocks.get(key) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => current);
+  wagerUserLocks.set(key, chained);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (wagerUserLocks.get(key) === chained) {
+      wagerUserLocks.delete(key);
+    }
+  }
+}
+
+const inviterCreditLocks = new Map<string, Promise<void>>();
+async function withInviterCreditLock<T>(inviterKey: string, fn: () => Promise<T>): Promise<T> {
+  const key = String(inviterKey);
+  const prev = inviterCreditLocks.get(key) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => current);
+  inviterCreditLocks.set(key, chained);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (inviterCreditLocks.get(key) === chained) {
+      inviterCreditLocks.delete(key);
+    }
+  }
+}
+
+/**
+ * Atomically credits an unlocked commission amount to an inviter's main_balance.
+ * Tries SQL RPC `increment_user_balance` first, with serialized CAS retry fallback.
+ */
+async function creditInviterMainBalance(inviterId: string, inviterTelegramId: string, amount: number): Promise<boolean> {
+  const safeAmt = Number(Number(amount || 0).toFixed(2));
+  if (safeAmt <= 0) return true;
+
+  return withInviterCreditLock(inviterId || inviterTelegramId, async () => {
+    try {
+      const { error: rpcErr } = await supabase.rpc('increment_user_balance', {
+        p_telegram_id: String(inviterTelegramId),
+        p_amount: safeAmt,
+      });
+      if (!rpcErr) return true;
+    } catch {}
+
+    // CAS fallback retry loop (5 attempts)
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const { data: u } = await supabase
+        .from('users')
+        .select('id, main_balance')
+        .eq('id', inviterId)
+        .maybeSingle();
+      if (!u) return false;
+      const curBal = Number(u.main_balance || 0);
+      const nextBal = Number((curBal + safeAmt).toFixed(2));
+      const { data: upd, error: updErr } = await supabase
+        .from('users')
+        .update({ main_balance: nextBal })
+        .eq('id', u.id)
+        .eq('main_balance', u.main_balance)
+        .select('id')
+        .maybeSingle();
+      if (!updErr && upd) return true;
+    }
+    return false;
+  });
+}
+
+export function getInviterSinceSettingKey(telegramId: string): string {
+  return `inviter_since_${String(telegramId).trim()}`;
+}
+
+export async function recordInviterActivationTimestamp(telegramId: string, iso?: string): Promise<void> {
+  try {
+    const key = getInviterSinceSettingKey(telegramId);
+    const { data: existing } = await supabase.from('settings').select('value').eq('key', key).maybeSingle();
+    if (existing?.value) return;
+    await supabase.from('settings').upsert({
+      key,
+      value: iso || new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+  } catch {}
+}
+
 /**
  * Resolves a depositor's inviter user.
  * When inviter has role === 'inviter', records a pending commission requiring 85% cartela playthrough
@@ -199,83 +299,85 @@ export async function recordInviterWager(invitedTelegramId: string, wagerAmount:
   if (!invitedTelegramId || wagerAmount <= 0) return;
   if (invitedTelegramId.startsWith('sys_') || invitedTelegramId.startsWith('10000000')) return;
 
-  try {
-    const { data: pendingRows, error } = await supabase
-      .from('inviter_commissions')
-      .select('*')
-      .eq('invited_telegram_id', String(invitedTelegramId))
-      .eq('status', 'pending')
-      .order('created_at', { ascending: true });
+  await withInvitedWagerLock(invitedTelegramId, async () => {
+    try {
+      const { data: pendingRows, error } = await supabase
+        .from('inviter_commissions')
+        .select('*')
+        .eq('invited_telegram_id', String(invitedTelegramId))
+        .eq('status', 'pending')
+        .order('created_at', { ascending: true });
 
-    if (error || !pendingRows || pendingRows.length === 0) {
-      return;
-    }
-
-    const steps = allocateWagerFifo(pendingRows, wagerAmount);
-
-    for (const step of steps) {
-      const row = step.row as any;
-      if (!step.unlocked) {
-        await supabase
-          .from('inviter_commissions')
-          .update({ wagered_amount: step.nextWagered })
-          .eq('id', row.id)
-          .eq('status', 'pending');
-        continue;
+      if (error || !pendingRows || pendingRows.length === 0) {
+        return;
       }
 
-      // Atomic conditional transition: pending -> released (guarantees no double payout)
-      const { data: claimed, error: claimErr } = await supabase
-        .from('inviter_commissions')
-        .update({
-          wagered_amount: step.nextWagered,
-          status: 'released',
-          released_at: new Date().toISOString(),
-        })
-        .eq('id', row.id)
-        .eq('status', 'pending')
-        .select('*')
-        .maybeSingle();
+      const steps = allocateWagerFifo(pendingRows, wagerAmount);
 
-      if (claimErr || !claimed) continue;
+      for (const step of steps) {
+        const row = step.row as any;
+        if (!step.unlocked) {
+          await supabase
+            .from('inviter_commissions')
+            .update({ wagered_amount: step.nextWagered })
+            .eq('id', row.id)
+            .eq('status', 'pending');
+          continue;
+        }
 
-      const commAmount = Number(claimed.commission_amount || 0);
-      if (commAmount <= 0) continue;
+        // Atomic conditional transition: pending -> released (guarantees no double payout)
+        const { data: claimed, error: claimErr } = await supabase
+          .from('inviter_commissions')
+          .update({
+            wagered_amount: step.nextWagered,
+            status: 'released',
+            released_at: new Date().toISOString(),
+          })
+          .eq('id', row.id)
+          .eq('status', 'pending')
+          .select('*')
+          .maybeSingle();
 
-      const { data: invUser } = await supabase
-        .from('users')
-        .select('id, telegram_id, main_balance, first_name')
-        .eq('id', claimed.inviter_id)
-        .maybeSingle();
+        if (claimErr || !claimed) continue;
 
-      if (!invUser) continue;
+        const commAmount = Number(claimed.commission_amount || 0);
+        if (commAmount <= 0) continue;
 
-      const nextMain = Number((Number(invUser.main_balance || 0) + commAmount).toFixed(2));
-      await supabase
-        .from('users')
-        .update({ main_balance: nextMain })
-        .eq('id', invUser.id);
+        const invTgId = String(claimed.inviter_telegram_id || '').trim();
+        let resolvedInvTg = invTgId;
+        if (!resolvedInvTg) {
+          const { data: invRow } = await supabase
+            .from('users')
+            .select('telegram_id')
+            .eq('id', claimed.inviter_id)
+            .maybeSingle();
+          resolvedInvTg = String(invRow?.telegram_id || '');
+        }
+        if (!resolvedInvTg) continue;
 
-      const { data: invitedUser } = await supabase
-        .from('users')
-        .select('first_name, username')
-        .eq('telegram_id', String(invitedTelegramId))
-        .maybeSingle();
+        await creditInviterMainBalance(String(claimed.inviter_id), resolvedInvTg, commAmount);
 
-      const invitedLabel = invitedUser?.first_name || invitedUser?.username || `ID ${invitedTelegramId}`;
+        const { data: invitedUser } = await supabase
+          .from('users')
+          .select('first_name, username')
+          .eq('telegram_id', String(invitedTelegramId))
+          .maybeSingle();
 
-      await sendTelegramSafe(
-        String(invUser.telegram_id),
-        `💰 *Inviter Commission Unlocked!*\n\n` +
-        `👤 Player: *${invitedLabel.replace(/[*_`[\]]/g, '')}*\n` +
-        `🎯 Playthrough Completed: *${Number(claimed.required_wager).toLocaleString('en-US')} ETB* (85% of ${Number(claimed.deposit_amount).toLocaleString('en-US')} ETB deposit)\n` +
-        `✅ Commission Added: *+${commAmount.toLocaleString('en-US')} ETB* (${claimed.commission_rate}%)\n\n` +
-        `💵 Added directly to your *Main Balance* (Withdrawable)!`
-      );
+        const invitedLabel = invitedUser?.first_name || invitedUser?.username || `ID ${invitedTelegramId}`;
+
+        await sendTelegramSafe(
+          resolvedInvTg,
+          `💰 *Inviter Commission Unlocked!*\n\n` +
+          `👤 Player: *${invitedLabel.replace(/[*_`[\]]/g, '')}*\n` +
+          `🎯 Playthrough Completed: *${Number(claimed.required_wager).toLocaleString('en-US')} ETB* (85% of ${Number(claimed.deposit_amount).toLocaleString('en-US')} ETB deposit)\n` +
+          `✅ Commission Added: *+${commAmount.toLocaleString('en-US')} ETB* (${claimed.commission_rate}%)\n\n` +
+          `💵 Added directly to your *Main Balance* (Withdrawable)!`
+        );
+      }
+    } catch (err) {
+      console.error('recordInviterWager error:', err);
     }
-  } catch (err) {
-    console.error('recordInviterWager error:', err);
-  }
+  });
 }
 
 /**
@@ -354,8 +456,205 @@ export function resolvePeriodCutoffIso(period?: string): string | null {
   return null;
 }
 
+export interface SyncMissingCommissionsResult {
+  syncedCount: number;
+  syncedAmount: number;
+  unlockedCount: number;
+  unlockedAmount: number;
+}
+
 /**
- * Fetch an inviter's full analytics (invited players, deposits, 85%-playthrough commissions, recent withdrawals).
+ * Reconciles approved deposits for an inviter's referred users that are missing rows in `inviter_commissions`,
+ * and applies any unallocated player wager history FIFO so earned rewards unlock cleanly.
+ */
+export async function syncMissingInviterCommissionsForInviter(
+  inviter: any,
+  options?: { includeAllHistorical?: boolean }
+): Promise<SyncMissingCommissionsResult> {
+  const result: SyncMissingCommissionsResult = {
+    syncedCount: 0,
+    syncedAmount: 0,
+    unlockedCount: 0,
+    unlockedAmount: 0,
+  };
+  if (!inviter || inviter.role !== 'inviter') return result;
+
+  const telegramId = String(inviter.telegram_id);
+  const commissionRate = Math.max(
+    0,
+    Math.min(100, Number((inviter as any).inviter_commission_rate ?? DEFAULT_INVITER_RATE_PCT))
+  );
+
+  // 1. Load all invited users (with total_wagered if column exists)
+  let allInvitedUsers: any[] = [];
+  try {
+    allInvitedUsers = await fetchAllPaginatedRows<any>(async (fromIdx, toIdx) =>
+      supabase
+        .from('users')
+        .select('id, telegram_id, first_name, username, total_wagered, created_at')
+        .or(`inviter_id.eq.${inviter.id},inviter_id.eq.${telegramId}`)
+        .order('id', { ascending: true })
+        .range(fromIdx, toIdx)
+    );
+  } catch (err: any) {
+    if (err?.message?.includes('total_wagered')) {
+      allInvitedUsers = await fetchAllPaginatedRows<any>(async (fromIdx, toIdx) =>
+        supabase
+          .from('users')
+          .select('id, telegram_id, first_name, username, created_at')
+          .or(`inviter_id.eq.${inviter.id},inviter_id.eq.${telegramId}`)
+          .order('id', { ascending: true })
+          .range(fromIdx, toIdx)
+      );
+    } else {
+      throw err;
+    }
+  }
+
+  if (allInvitedUsers.length === 0) return result;
+  const userByTg = new Map<string, any>();
+  for (const u of allInvitedUsers) {
+    if (u.telegram_id) userByTg.set(String(u.telegram_id), u);
+  }
+
+  // 2. Load existing inviter_commissions across all time
+  const existingCommissions = await fetchAllPaginatedRows<any>(async (fromIdx, toIdx) =>
+    supabase
+      .from('inviter_commissions')
+      .select('id, deposit_id, invited_telegram_id, wagered_amount, commission_amount, status, created_at')
+      .or(`inviter_id.eq.${inviter.id},inviter_telegram_id.eq.${telegramId}`)
+      .order('id', { ascending: true })
+      .range(fromIdx, toIdx)
+  ).catch(() => []);
+
+  const trackedDepositIds = new Set<string>(
+    existingCommissions.map((c: any) => String(c.deposit_id || '')).filter(Boolean)
+  );
+  const trackedWagerByUser = new Map<string, number>();
+  let earliestCommIso: string | null = null;
+  for (const c of existingCommissions) {
+    const tg = String(c.invited_telegram_id || '');
+    if (tg) {
+      trackedWagerByUser.set(tg, (trackedWagerByUser.get(tg) || 0) + Number(c.wagered_amount || 0));
+    }
+    if (c.created_at && (!earliestCommIso || c.created_at < earliestCommIso)) {
+      earliestCommIso = c.created_at;
+    }
+  }
+
+  let effectiveStartIso: string | null = null;
+  if (!options?.includeAllHistorical) {
+    const { data: sinceSetting } = await supabase
+      .from('settings')
+      .select('value')
+      .eq('key', getInviterSinceSettingKey(telegramId))
+      .maybeSingle()
+      .then((r) => r, () => ({ data: null }));
+    const sinceVal = sinceSetting?.value ? String(sinceSetting.value) : null;
+    if (sinceVal && earliestCommIso) {
+      effectiveStartIso = sinceVal < earliestCommIso ? sinceVal : earliestCommIso;
+    } else {
+      effectiveStartIso = sinceVal || earliestCommIso;
+    }
+    // Without an activation timestamp or prior commission, skip retroactive backfill unless admin explicitly syncs
+    if (!effectiveStartIso) return result;
+  }
+
+  // 3. Load approved deposits for all invited users and find untracked ones
+  const invitedTgIds = Array.from(userByTg.keys());
+  const missingDeposits: any[] = [];
+  for (let i = 0; i < invitedTgIds.length; i += 500) {
+    const chunk = invitedTgIds.slice(i, i + 500);
+    const depRows = await fetchAllPaginatedRows<any>(async (fromIdx, toIdx) => {
+      let q = supabase
+        .from('deposits')
+        .select('id, telegram_id, amount, created_at')
+        .in('telegram_id', chunk)
+        .eq('status', 'approved')
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(fromIdx, toIdx);
+      if (effectiveStartIso) {
+        q = q.gte('created_at', effectiveStartIso);
+      }
+      return q;
+    });
+    for (const d of depRows) {
+      if (!trackedDepositIds.has(String(d.id)) && Number(d.amount || 0) > 0) {
+        missingDeposits.push(d);
+      }
+    }
+  }
+
+  if (missingDeposits.length === 0) return result;
+
+  const affectedTgIds = new Set<string>();
+  for (const d of missingDeposits) {
+    const u = userByTg.get(String(d.telegram_id));
+    if (!u || u.id === inviter.id || String(u.telegram_id) === telegramId) continue;
+
+    const depAmt = Number(d.amount || 0);
+    const terms = calculateInviterCommissionTerms(depAmt, commissionRate);
+    if (terms.commissionAmount <= 0) continue;
+
+    const { error: insErr } = await supabase.from('inviter_commissions').insert({
+      inviter_id: inviter.id,
+      inviter_telegram_id: telegramId,
+      invited_user_id: u.id,
+      invited_telegram_id: String(u.telegram_id),
+      deposit_id: d.id,
+      deposit_amount: Number(depAmt.toFixed(2)),
+      commission_rate: terms.ratePercent,
+      commission_amount: terms.commissionAmount,
+      required_wager: terms.requiredWager,
+      wagered_amount: 0,
+      status: 'pending',
+      created_at: d.created_at || new Date().toISOString(),
+    });
+
+    if (!insErr) {
+      result.syncedCount += 1;
+      result.syncedAmount = Number((result.syncedAmount + depAmt).toFixed(2));
+      affectedTgIds.add(String(u.telegram_id));
+    }
+  }
+
+  // 4. Apply any unallocated historical wager (users.total_wagered - existing tracked wager) FIFO
+  for (const tgId of affectedTgIds) {
+    const u = userByTg.get(tgId);
+    const totalWagered = Number(u?.total_wagered || 0);
+    const alreadyAllocated = trackedWagerByUser.get(tgId) || 0;
+    const unallocatedWager = Number((totalWagered - alreadyAllocated).toFixed(2));
+    if (unallocatedWager > 0) {
+      const { data: beforeReleased } = await supabase
+        .from('inviter_commissions')
+        .select('id')
+        .eq('invited_telegram_id', tgId)
+        .eq('status', 'released');
+      const beforeSet = new Set((beforeReleased || []).map((r: any) => r.id));
+
+      await recordInviterWager(tgId, unallocatedWager);
+
+      const { data: afterReleased } = await supabase
+        .from('inviter_commissions')
+        .select('id, commission_amount')
+        .eq('invited_telegram_id', tgId)
+        .eq('status', 'released');
+      for (const r of afterReleased || []) {
+        if (!beforeSet.has(r.id)) {
+          result.unlockedCount += 1;
+          result.unlockedAmount = Number((result.unlockedAmount + Number(r.commission_amount || 0)).toFixed(2));
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Fetch an inviter's full analytics (invited players, deposits, 85%-playthrough commissions,
+ * per-user grouped rewards, and recent withdrawals).
  * Reused by both `/api/inviter/dashboard` and `/api/admin/inviters/:telegramId`.
  */
 export async function buildInviterDetailsAnalytics(
@@ -368,8 +667,17 @@ export async function buildInviterDetailsAnalytics(
     invOffset?: number;
     wdLimit?: number;
     wdOffset?: number;
+    groupLimit?: number;
+    groupOffset?: number;
   }
 ) {
+  // Auto-reconcile any post-activation deposits that may have missed commission tracking
+  try {
+    await syncMissingInviterCommissionsForInviter(inviter, { includeAllHistorical: false });
+  } catch (syncErr) {
+    console.warn('[InviterService] Auto-sync warning:', syncErr);
+  }
+
   const telegramId = String(inviter.telegram_id);
   const commissionRate = Number((inviter as any).inviter_commission_rate ?? DEFAULT_INVITER_RATE_PCT);
 
@@ -408,9 +716,31 @@ export async function buildInviterDetailsAnalytics(
     return q;
   }).catch(() => []);
 
+  // Also fetch all-time tracked deposit IDs so we can accurately flag any untracked deposits
+  const allTimeCommDepositIds = new Set<string>();
+  if (periodCutoffIso) {
+    const allTimeIdsRows = await fetchAllPaginatedRows<any>(async (fromIdx, toIdx) =>
+      supabase
+        .from('inviter_commissions')
+        .select('deposit_id')
+        .or(`inviter_id.eq.${inviter.id},inviter_telegram_id.eq.${telegramId}`)
+        .order('id', { ascending: true })
+        .range(fromIdx, toIdx)
+    ).catch(() => []);
+    for (const r of allTimeIdsRows) {
+      if (r.deposit_id) allTimeCommDepositIds.add(String(r.deposit_id));
+    }
+  } else {
+    for (const c of commissions) {
+      if (c.deposit_id) allTimeCommDepositIds.add(String(c.deposit_id));
+    }
+  }
+
   // 3. Approved deposits across all invited users (batched in chunks of 500 + paginated >1,000)
   const invitedTgIds = allInvitedUsers.map((u: any) => u.telegram_id).filter(Boolean);
   const userDepositTotals: Record<string, { total_deposited: number; deposit_count: number }> = {};
+  const untrackedDepositsSummary = { count: 0, amount: 0 };
+
   if (invitedTgIds.length > 0) {
     for (let i = 0; i < invitedTgIds.length; i += 500) {
       const chunk = invitedTgIds.slice(i, i + 500);
@@ -429,11 +759,16 @@ export async function buildInviterDetailsAnalytics(
       });
 
       for (const d of depRows) {
+        const amt = Number(d.amount || 0);
         if (!userDepositTotals[d.telegram_id]) {
           userDepositTotals[d.telegram_id] = { total_deposited: 0, deposit_count: 0 };
         }
-        userDepositTotals[d.telegram_id].total_deposited += Number(d.amount || 0);
+        userDepositTotals[d.telegram_id].total_deposited += amt;
         userDepositTotals[d.telegram_id].deposit_count += 1;
+        if (!allTimeCommDepositIds.has(String(d.id)) && amt > 0) {
+          untrackedDepositsSummary.count += 1;
+          untrackedDepositsSummary.amount = Number((untrackedDepositsSummary.amount + amt).toFixed(2));
+        }
       }
     }
   }
@@ -452,7 +787,7 @@ export async function buildInviterDetailsAnalytics(
   }
   const { data: recentWithdrawals, count: totalWithdrawalsCount } = await withQuery;
 
-  // 5. Enrich commissions & aggregate stats
+  // 5. Enrich commissions, aggregate stats, and group multiple deposits by the SAME invited user
   let totalTrackedDepositAmount = 0;
   let totalReleasedCommission = 0;
   let totalPendingCommission = 0;
@@ -469,6 +804,42 @@ export async function buildInviterDetailsAnalytics(
       commission_deposits: number;
     }
   > = {};
+
+  const groupedByUserMap = new Map<
+    string,
+    {
+      id: string;
+      invited_user_id: string;
+      invited_telegram_id: string;
+      invited_first_name: string;
+      invited_username: string | null;
+      deposit_count: number;
+      total_deposited: number;
+      total_commission: number;
+      unlocked_commission: number;
+      pending_commission: number;
+      unlocked_count: number;
+      pending_count: number;
+      total_wagered: number;
+      required_wager: number;
+      remaining_wager: number;
+      progress_percent: number;
+      status: 'pending' | 'released';
+      latest_activity_at: string;
+      latest_released_at: string | null;
+      active_deposit: {
+        id: string;
+        deposit_amount: number;
+        commission_amount: number;
+        required_wager: number;
+        wagered_amount: number;
+        remaining_wager: number;
+        progress_percent: number;
+        created_at: string;
+      } | null;
+      deposits: any[];
+    }
+  >();
 
   const enrichedCommissions = commissions.map((c: any) => {
     const depAmt = Number(c.deposit_amount || 0);
@@ -505,8 +876,9 @@ export async function buildInviterDetailsAnalytics(
     if (c.status === 'pending') perUserCommStats[tg].pending_commission += commAmt;
 
     const progressPct = reqWager > 0 ? Math.min(100, Math.round((wagered / reqWager) * 100)) : 100;
+    const remainingWager = Math.max(0, Number((reqWager - wagered).toFixed(2)));
 
-    return {
+    const item = {
       id: c.id,
       deposit_id: c.deposit_id,
       invited_telegram_id: tg,
@@ -518,12 +890,89 @@ export async function buildInviterDetailsAnalytics(
       required_wager: reqWager,
       wagered_amount: wagered,
       progress_percent: progressPct,
-      remaining_wager: Math.max(0, Number((reqWager - wagered).toFixed(2))),
+      remaining_wager: remainingWager,
       status: c.status,
       created_at: c.created_at,
       released_at: c.released_at,
     };
+
+    if (c.status !== 'cancelled') {
+      let grp = groupedByUserMap.get(tg);
+      if (!grp) {
+        grp = {
+          id: tg,
+          invited_user_id: String(c.invited_user_id || uInfo?.id || tg),
+          invited_telegram_id: tg,
+          invited_first_name: item.invited_first_name,
+          invited_username: item.invited_username,
+          deposit_count: 0,
+          total_deposited: 0,
+          total_commission: 0,
+          unlocked_commission: 0,
+          pending_commission: 0,
+          unlocked_count: 0,
+          pending_count: 0,
+          total_wagered: 0,
+          required_wager: 0,
+          remaining_wager: 0,
+          progress_percent: 100,
+          status: 'released',
+          latest_activity_at: item.created_at,
+          latest_released_at: item.released_at || null,
+          active_deposit: null,
+          deposits: [],
+        };
+        groupedByUserMap.set(tg, grp);
+      }
+      grp.deposit_count += 1;
+      grp.total_deposited = Number((grp.total_deposited + depAmt).toFixed(2));
+      grp.total_commission = Number((grp.total_commission + commAmt).toFixed(2));
+      grp.total_wagered = Number((grp.total_wagered + wagered).toFixed(2));
+      grp.required_wager = Number((grp.required_wager + reqWager).toFixed(2));
+      if (c.status === 'released') {
+        grp.unlocked_commission = Number((grp.unlocked_commission + commAmt).toFixed(2));
+        grp.unlocked_count += 1;
+        if (item.released_at && (!grp.latest_released_at || item.released_at > grp.latest_released_at)) {
+          grp.latest_released_at = item.released_at;
+        }
+      } else if (c.status === 'pending') {
+        grp.pending_commission = Number((grp.pending_commission + commAmt).toFixed(2));
+        grp.pending_count += 1;
+        grp.status = 'pending';
+        // Oldest pending deposit in FIFO order becomes active_deposit
+        if (!grp.active_deposit || item.created_at < grp.active_deposit.created_at) {
+          grp.active_deposit = {
+            id: item.id,
+            deposit_amount: item.deposit_amount,
+            commission_amount: item.commission_amount,
+            required_wager: item.required_wager,
+            wagered_amount: item.wagered_amount,
+            remaining_wager: item.remaining_wager,
+            progress_percent: item.progress_percent,
+            created_at: item.created_at,
+          };
+        }
+      }
+      if (item.created_at > grp.latest_activity_at) {
+        grp.latest_activity_at = item.created_at;
+      }
+      grp.deposits.push(item);
+    }
+
+    return item;
   });
+
+  const groupedRewards = Array.from(groupedByUserMap.values())
+    .map((grp) => {
+      const rem = Math.max(0, Number((grp.required_wager - grp.total_wagered).toFixed(2)));
+      const pct = grp.required_wager > 0 ? Math.min(100, Math.round((grp.total_wagered / grp.required_wager) * 100)) : 100;
+      return {
+        ...grp,
+        remaining_wager: rem,
+        progress_percent: pct,
+      };
+    })
+    .sort((a, b) => (b.latest_activity_at || '').localeCompare(a.latest_activity_at || ''));
 
   const totalAllInviteeDeposits = Object.values(userDepositTotals).reduce(
     (sum, s) => sum + s.total_deposited,
@@ -561,8 +1010,11 @@ export async function buildInviterDetailsAnalytics(
   const commOffset = Math.max(0, options?.commOffset ?? 0);
   const invLimit = Math.max(1, Math.min(100, options?.invLimit ?? 10));
   const invOffset = Math.max(0, options?.invOffset ?? 0);
+  const groupLimit = Math.max(1, Math.min(100, options?.groupLimit ?? 15));
+  const groupOffset = Math.max(0, options?.groupOffset ?? 0);
 
   const pagedCommissions = enrichedCommissions.slice(commOffset, commOffset + commLimit);
+  const pagedGroupedRewards = groupedRewards.slice(groupOffset, groupOffset + groupLimit);
   const pagedInvitedUsers = enrichedInvitedUsers.slice(invOffset, invOffset + invLimit);
   const wdList = recentWithdrawals || [];
   const wdTotal = Number(totalWithdrawalsCount ?? wdList.length);
@@ -588,21 +1040,27 @@ export async function buildInviterDetailsAnalytics(
         (u: any) => (userDepositTotals[u.telegram_id]?.deposit_count || 0) > 0
       ).length,
       total_invitee_deposits: Number(Math.max(totalAllInviteeDeposits, totalTrackedDepositAmount).toFixed(2)),
+      total_tracked_deposits: Number(totalTrackedDepositAmount.toFixed(2)),
       total_released_commission: Number(totalReleasedCommission.toFixed(2)),
       total_pending_commission: Number(totalPendingCommission.toFixed(2)),
       released_count: releasedCount,
       pending_count: pendingCount,
+      untracked_deposits_count: untrackedDepositsSummary.count,
+      untracked_deposits_amount: untrackedDepositsSummary.amount,
     },
     counts: {
       commissions_total: enrichedCommissions.length,
+      grouped_rewards_total: groupedRewards.length,
       invited_total: enrichedInvitedUsers.length,
       withdrawals_total: wdTotal,
     },
     pagination: {
       commissions_has_more: commOffset + pagedCommissions.length < enrichedCommissions.length,
+      grouped_rewards_has_more: groupOffset + pagedGroupedRewards.length < groupedRewards.length,
       invited_has_more: invOffset + pagedInvitedUsers.length < enrichedInvitedUsers.length,
       withdrawals_has_more: wdOffset + wdList.length < wdTotal,
     },
+    grouped_rewards: pagedGroupedRewards,
     commissions: pagedCommissions,
     invited_users: pagedInvitedUsers,
     recent_withdrawals: wdList,

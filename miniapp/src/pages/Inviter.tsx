@@ -30,6 +30,8 @@ import {
   AlertCircle,
   Lock,
   Download,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
 import { renderHdaseLuxuryFlyer } from '../lib/hdaseFlyer';
@@ -73,6 +75,38 @@ interface InvitedUserRecord {
   required_wager: number;
 }
 
+interface GroupedRewardRecord {
+  id: string;
+  invited_telegram_id: string;
+  invited_first_name: string;
+  invited_username: string | null;
+  deposit_count: number;
+  total_deposited: number;
+  total_commission: number;
+  unlocked_commission: number;
+  pending_commission: number;
+  unlocked_count: number;
+  pending_count: number;
+  total_wagered: number;
+  required_wager: number;
+  remaining_wager: number;
+  progress_percent: number;
+  status: 'pending' | 'released';
+  latest_activity_at: string;
+  latest_released_at: string | null;
+  active_deposit: {
+    id: string;
+    deposit_amount: number;
+    commission_amount: number;
+    required_wager: number;
+    wagered_amount: number;
+    remaining_wager: number;
+    progress_percent: number;
+    created_at: string;
+  } | null;
+  deposits: CommissionRecord[];
+}
+
 interface InviterDashboardResponse {
   inviter: {
     id: string;
@@ -96,6 +130,7 @@ interface InviterDashboardResponse {
     released_count: number;
     pending_count: number;
   };
+  grouped_rewards?: GroupedRewardRecord[];
   commissions: CommissionRecord[];
   invited_users: InvitedUserRecord[];
 }
@@ -317,6 +352,7 @@ export default function Inviter() {
   const [refreshing, setRefreshing] = useState(false);
   const [activeTab, setActiveTab] = useState<'commissions' | 'users' | 'share'>('commissions');
   const [commFilter, setCommFilter] = useState<'all' | 'released' | 'pending'>('all');
+  const [expandedUsers, setExpandedUsers] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedBot, setCopiedBot] = useState(false);
 
@@ -403,11 +439,78 @@ export default function Inviter() {
     pending_count: 0,
   };
 
-  const filteredCommissions = useMemo(() => {
-    const list = data?.commissions || [];
-    if (commFilter === 'all') return list;
-    return list.filter(c => c.status === commFilter);
-  }, [data?.commissions, commFilter]);
+  const groupedRewards: GroupedRewardRecord[] = useMemo(() => {
+    if (Array.isArray(data?.grouped_rewards) && data.grouped_rewards.length > 0) {
+      return data.grouped_rewards;
+    }
+    const map = new Map<string, GroupedRewardRecord>();
+    for (const c of data?.commissions || []) {
+      const tg = c.invited_telegram_id;
+      let grp = map.get(tg);
+      if (!grp) {
+        grp = {
+          id: tg,
+          invited_telegram_id: tg,
+          invited_first_name: c.invited_first_name,
+          invited_username: c.invited_username,
+          deposit_count: 0,
+          total_deposited: 0,
+          total_commission: 0,
+          unlocked_commission: 0,
+          pending_commission: 0,
+          unlocked_count: 0,
+          pending_count: 0,
+          total_wagered: 0,
+          required_wager: 0,
+          remaining_wager: 0,
+          progress_percent: 100,
+          status: 'released',
+          latest_activity_at: c.created_at,
+          latest_released_at: c.released_at,
+          active_deposit: null,
+          deposits: [],
+        };
+        map.set(tg, grp);
+      }
+      grp.deposit_count += 1;
+      grp.total_deposited += Number(c.deposit_amount || 0);
+      grp.total_commission += Number(c.commission_amount || 0);
+      grp.total_wagered += Number(c.wagered_amount || 0);
+      grp.required_wager += Number(c.required_wager || 0);
+      if (c.status === 'released') {
+        grp.unlocked_commission += Number(c.commission_amount || 0);
+        grp.unlocked_count += 1;
+      } else if (c.status === 'pending') {
+        grp.pending_commission += Number(c.commission_amount || 0);
+        grp.pending_count += 1;
+        grp.status = 'pending';
+        if (!grp.active_deposit || c.created_at < grp.active_deposit.created_at) {
+          grp.active_deposit = {
+            id: c.id,
+            deposit_amount: c.deposit_amount,
+            commission_amount: c.commission_amount,
+            required_wager: c.required_wager,
+            wagered_amount: c.wagered_amount,
+            remaining_wager: c.remaining_wager,
+            progress_percent: c.progress_percent,
+            created_at: c.created_at,
+          };
+        }
+      }
+      grp.deposits.push(c);
+    }
+    return Array.from(map.values()).map(g => ({
+      ...g,
+      remaining_wager: Math.max(0, Number((g.required_wager - g.total_wagered).toFixed(2))),
+      progress_percent: g.required_wager > 0 ? Math.min(100, Math.round((g.total_wagered / g.required_wager) * 100)) : 100,
+    }));
+  }, [data?.grouped_rewards, data?.commissions]);
+
+  const filteredGroupedRewards = useMemo(() => {
+    if (commFilter === 'all') return groupedRewards;
+    if (commFilter === 'released') return groupedRewards.filter(g => g.unlocked_count > 0);
+    return groupedRewards.filter(g => g.pending_count > 0);
+  }, [groupedRewards, commFilter]);
 
   const filteredUsers = useMemo(() => {
     const list = data?.invited_users || [];
@@ -817,7 +920,7 @@ export default function Inviter() {
           </button>
         </div>
 
-        {/* ─── TAB 1: PER-DEPOSIT COMMISSIONS ─── */}
+        {/* ─── TAB 1: PER-USER GROUPED COMMISSIONS ─── */}
         {activeTab === 'commissions' && (
           <div className="space-y-2.5">
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -833,15 +936,15 @@ export default function Inviter() {
                   }`}
                 >
                   {f === 'all'
-                    ? txt.filterAll(data?.commissions?.length || 0)
+                    ? txt.filterAll(groupedRewards.length)
                     : f === 'released'
-                      ? txt.filterUnlocked(stats.released_count)
-                      : txt.filterPending(stats.pending_count)}
+                      ? txt.filterUnlocked(groupedRewards.filter(g => g.unlocked_count > 0).length)
+                      : txt.filterPending(groupedRewards.filter(g => g.pending_count > 0).length)}
                 </button>
               ))}
             </div>
 
-            {filteredCommissions.length === 0 ? (
+            {filteredGroupedRewards.length === 0 ? (
               <div className="bg-white rounded-2xl border border-slate-200 p-7 text-center space-y-2">
                 <Gift size={26} className="text-slate-300 mx-auto" />
                 <p className="text-xs font-black text-slate-600">{txt.noCommTitle}</p>
@@ -849,79 +952,134 @@ export default function Inviter() {
               </div>
             ) : (
               <div className="space-y-2">
-                {filteredCommissions.map(c => {
-                  const isUnlocked = c.status === 'released';
+                {filteredGroupedRewards.map(g => {
+                  const hasPending = g.pending_count > 0;
+                  const isExpanded = Boolean(expandedUsers[g.invited_telegram_id]);
                   return (
                     <div
-                      key={c.id}
+                      key={g.id}
                       className={`bg-white rounded-2xl p-3 border shadow-2xs space-y-2 ${
-                        isUnlocked ? 'border-emerald-200/80' : 'border-amber-200/80'
+                        hasPending ? 'border-amber-200/80' : 'border-emerald-200/80'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-black text-xs text-slate-800 truncate">
-                              {c.invited_first_name}
+                              {g.invited_first_name}
                             </span>
-                            {c.invited_username && (
+                            {g.invited_username && (
                               <span className="text-[10px] font-semibold text-slate-400 truncate">
-                                @{c.invited_username}
+                                @{g.invited_username}
                               </span>
                             )}
+                            <span className="px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-700 border border-sky-200 text-[9px] font-black">
+                              {g.deposit_count}x {txt.depositsLabel}
+                            </span>
                           </div>
                           <p className="text-[10px] text-slate-400 font-medium mt-0.5">
-                            {txt.depositLabel}: <b className="text-slate-600">{formatCompactEtb(c.deposit_amount)} ETB</b> • {fmtDate(c.created_at)}
+                            {txt.totalDeposits}: <b className="text-slate-700">{formatCompactEtb(g.total_deposited)} ETB</b> • {fmtDate(g.latest_activity_at)}
                           </p>
                         </div>
 
                         <div className="text-right shrink-0">
-                          <span
-                            className={`text-sm font-black block ${
-                              isUnlocked ? 'text-emerald-600' : 'text-amber-600'
-                            }`}
-                          >
-                            +{formatCompactEtb(c.commission_amount)} ETB
+                          <span className="text-sm font-black block text-emerald-600">
+                            +{formatCompactEtb(g.unlocked_commission)} ETB
                           </span>
-                          <span className="text-[9px] font-bold text-slate-400">
-                            {txt.rewardLabel(c.commission_rate)}
-                          </span>
+                          {hasPending ? (
+                            <span className="text-[9.5px] font-black text-amber-600">
+                              +{formatCompactEtb(g.pending_commission)} {txt.pendingWord}
+                            </span>
+                          ) : (
+                            <span className="text-[9px] font-bold text-slate-400">
+                              {txt.rewardLabel(commissionRate)}
+                            </span>
+                          )}
                         </div>
                       </div>
 
-                      {/* 85% Playthrough Progress Bar */}
+                      {/* Combined 85% Playthrough Progress Bar */}
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[10px] font-bold">
                           <span className="text-slate-500">
-                            {txt.cartelaPlay}: <b className="text-slate-700">{formatCompactEtb(c.wagered_amount)}</b> / {formatCompactEtb(c.required_wager)} ETB (85%)
+                            {txt.cartelaPlay}: <b className="text-slate-700">{formatCompactEtb(g.total_wagered)}</b> / {formatCompactEtb(g.required_wager)} ETB (85%)
                           </span>
-                          <span className={isUnlocked ? 'text-emerald-600 font-black' : 'text-amber-600 font-black'}>
-                            {c.progress_percent}%
+                          <span className={hasPending ? 'text-amber-600 font-black' : 'text-emerald-600 font-black'}>
+                            {g.progress_percent}%
                           </span>
                         </div>
                         <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
                           <div
                             className={`h-full rounded-full transition-all ${
-                              isUnlocked ? 'bg-emerald-500' : 'bg-amber-400'
+                              hasPending ? 'bg-amber-400' : 'bg-emerald-500'
                             }`}
-                            style={{ width: `${Math.min(100, c.progress_percent)}%` }}
+                            style={{ width: `${Math.min(100, g.progress_percent)}%` }}
                           />
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between pt-0.5">
-                        {isUnlocked ? (
+                      <div className="flex items-center justify-between pt-0.5 gap-2 flex-wrap">
+                        {!hasPending ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
                             <CheckCircle2 size={11} />
-                            {txt.unlockedAt} {c.released_at ? `• ${fmtDate(c.released_at)}` : ''}
+                            {txt.unlockedAt} {g.latest_released_at ? `• ${fmtDate(g.latest_released_at)}` : ''}
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 text-[10px] font-black text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
                             <Clock size={11} />
-                            {txt.needsMorePlay(formatCompactEtb(c.remaining_wager))}
+                            {txt.needsMorePlay(formatCompactEtb(g.active_deposit?.remaining_wager ?? g.remaining_wager))}
                           </span>
                         )}
+
+                        {g.deposits.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedUsers(prev => ({
+                                ...prev,
+                                [g.invited_telegram_id]: !prev[g.invited_telegram_id],
+                              }))
+                            }
+                            className="inline-flex items-center gap-0.5 text-[10px] font-black text-teal-700 active:opacity-70"
+                          >
+                            {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                            <span>{g.deposits.length}x</span>
+                          </button>
+                        )}
                       </div>
+
+                      {isExpanded && (
+                        <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                          {g.deposits.map(dep => {
+                            const depUnlocked = dep.status === 'released';
+                            return (
+                              <div
+                                key={dep.id}
+                                className="flex items-center justify-between text-[10px] bg-slate-50 rounded-xl px-2.5 py-1.5 border border-slate-100"
+                              >
+                                <div>
+                                  <p className="font-bold text-slate-700">
+                                    {formatCompactEtb(dep.deposit_amount)} ETB{' '}
+                                    <span className="text-slate-400 font-medium">• {fmtDate(dep.created_at)}</span>
+                                  </p>
+                                  <p className="text-[9px] text-slate-500">
+                                    {txt.playedWord}: {formatCompactEtb(dep.wagered_amount)} / {formatCompactEtb(dep.required_wager)} ETB ({dep.progress_percent}%)
+                                  </p>
+                                </div>
+                                <span
+                                  className={`font-black px-2 py-0.5 rounded-full text-[9px] ${
+                                    depUnlocked
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                  }`}
+                                >
+                                  +{formatCompactEtb(dep.commission_amount)} ETB {depUnlocked ? '✓' : '⏳'}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

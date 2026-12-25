@@ -496,6 +496,14 @@ export async function handleDepositAction(ctx: Context, action: 'approve' | 'rej
                 status: 'pending',
               });
 
+            if (insErr && insErr.code !== '23505') {
+              console.error('❌ [Bot Worker] Failed to insert inviter_commissions row:', insErr.message, {
+                depositId,
+                inviterId: invRecord.id,
+                targetTelegramId,
+              });
+            }
+
             if (!insErr && invRecord.telegram_id) {
               const invitedLabel = depRecord.first_name || depRecord.username || `ID ${targetTelegramId}`;
               await ctx.api.sendMessage(

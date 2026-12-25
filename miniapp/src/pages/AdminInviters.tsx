@@ -24,6 +24,8 @@ import {
   Award,
   X,
   Plus,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
 import { getAuthHeaders } from '../lib/api';
@@ -82,11 +84,61 @@ interface InviterDetailData {
     total_invited: number;
     deposited_invited_count: number;
     total_invitee_deposits: number;
+    total_tracked_deposits?: number;
     total_released_commission: number;
     total_pending_commission: number;
     released_count: number;
     pending_count: number;
+    untracked_deposits_count?: number;
+    untracked_deposits_amount?: number;
   };
+  grouped_rewards?: Array<{
+    id: string;
+    invited_user_id: string;
+    invited_telegram_id: string;
+    invited_first_name: string;
+    invited_username: string | null;
+    deposit_count: number;
+    total_deposited: number;
+    total_commission: number;
+    unlocked_commission: number;
+    pending_commission: number;
+    unlocked_count: number;
+    pending_count: number;
+    total_wagered: number;
+    required_wager: number;
+    remaining_wager: number;
+    progress_percent: number;
+    status: 'pending' | 'released';
+    latest_activity_at: string;
+    latest_released_at: string | null;
+    active_deposit: {
+      id: string;
+      deposit_amount: number;
+      commission_amount: number;
+      required_wager: number;
+      wagered_amount: number;
+      remaining_wager: number;
+      progress_percent: number;
+      created_at: string;
+    } | null;
+    deposits: Array<{
+      id: string;
+      invited_telegram_id: string;
+      invited_first_name: string;
+      invited_username: string | null;
+      deposit_amount: number;
+      commission_rate: number;
+      commission_amount: number;
+      required_wager: number;
+      wagered_amount: number;
+      progress_percent: number;
+      remaining_wager: number;
+      status: string;
+      created_at: string;
+      released_at?: string | null;
+    }>;
+  }>;
   commissions: Array<{
     id: string;
     invited_telegram_id: string;
@@ -129,11 +181,13 @@ interface InviterDetailData {
   }>;
   counts?: {
     commissions_total: number;
+    grouped_rewards_total?: number;
     invited_total: number;
     withdrawals_total: number;
   };
   pagination?: {
     commissions_has_more: boolean;
+    grouped_rewards_has_more?: boolean;
     invited_has_more: boolean;
     withdrawals_has_more: boolean;
   };
@@ -195,6 +249,8 @@ export default function AdminInviters() {
   const [detailLoadingMore, setDetailLoadingMore] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>('commissions');
   const [commFilter, setCommFilter] = useState<CommFilter>('all');
+  const [expandedUserIds, setExpandedUserIds] = useState<Record<string, boolean>>({});
+  const [syncingCommissions, setSyncingCommissions] = useState(false);
 
   const listReqSeqRef = useRef(0);
   const detailReqSeqRef = useRef(0);
@@ -271,7 +327,7 @@ export default function AdminInviters() {
     async (
       tgId: string,
       p: PeriodKey,
-      opts?: { commOffset?: number; invOffset?: number; wdOffset?: number; appendTab?: DetailTab }
+      opts?: { commOffset?: number; groupOffset?: number; invOffset?: number; wdOffset?: number; appendTab?: DetailTab }
     ) => {
       const reqSeq = ++detailReqSeqRef.current;
       const isAppend = Boolean(opts?.appendTab);
@@ -283,6 +339,8 @@ export default function AdminInviters() {
           period: p,
           comm_limit: '10',
           comm_offset: String(opts?.commOffset ?? 0),
+          group_limit: '15',
+          group_offset: String(opts?.groupOffset ?? 0),
           inv_limit: '10',
           inv_offset: String(opts?.invOffset ?? 0),
           wd_limit: '10',
@@ -316,6 +374,10 @@ export default function AdminInviters() {
                   opts?.appendTab === 'commissions'
                     ? Boolean(data.pagination?.commissions_has_more)
                     : Boolean(prev.pagination?.commissions_has_more),
+                grouped_rewards_has_more:
+                  opts?.appendTab === 'commissions'
+                    ? Boolean(data.pagination?.grouped_rewards_has_more)
+                    : Boolean(prev.pagination?.grouped_rewards_has_more),
                 invited_has_more:
                   opts?.appendTab === 'invited'
                     ? Boolean(data.pagination?.invited_has_more)
@@ -325,6 +387,10 @@ export default function AdminInviters() {
                     ? Boolean(data.pagination?.withdrawals_has_more)
                     : Boolean(prev.pagination?.withdrawals_has_more),
               },
+              grouped_rewards:
+                opts?.appendTab === 'commissions'
+                  ? mergeUnique(prev.grouped_rewards || [], data.grouped_rewards || [])
+                  : prev.grouped_rewards,
               commissions:
                 opts?.appendTab === 'commissions'
                   ? mergeUnique(prev.commissions, data.commissions)
@@ -437,12 +503,47 @@ export default function AdminInviters() {
     }
   };
 
+  const handleSyncMissingCommissions = async () => {
+    if (!detail || syncingCommissions) return;
+    setSyncingCommissions(true);
+    try {
+      const res = await fetch(
+        `${API_URL}/admin/inviters/${detail.inviter.telegram_id}/sync-commissions?period=${period}`,
+        {
+          method: 'POST',
+          headers: getAuthHeaders(true),
+        }
+      );
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || 'Sync failed');
+      const syncInfo = d.sync || {};
+      showToast(
+        'success',
+        syncInfo.syncedCount > 0
+          ? `Synced ${syncInfo.syncedCount} deposit(s) (${fmtCompact(syncInfo.syncedAmount)} ETB) · Unlocked ${syncInfo.unlockedCount}`
+          : 'All approved deposits are already synced'
+      );
+      setDetail(d);
+      await fetchInviters(period, search, 0, false);
+    } catch (err: any) {
+      showToast('error', err.message || 'Failed to sync commissions');
+    } finally {
+      setSyncingCommissions(false);
+    }
+  };
+
   const filteredInviters = inviters;
 
   // ── DETAIL VIEW FOR SELECTED INVITER ─────────────────────────────────────────
   if (selectedTgId) {
-    const filteredComms =
-      detail?.commissions.filter((c) => (commFilter === 'all' ? true : c.status === commFilter)) || [];
+    const groupedSource = detail?.grouped_rewards || [];
+    const filteredGrouped = groupedSource.filter((g) => {
+      if (commFilter === 'all') return true;
+      if (commFilter === 'released') return g.unlocked_count > 0;
+      return g.pending_count > 0;
+    });
+    const unlockedUsersCount = groupedSource.filter((g) => g.unlocked_count > 0).length;
+    const pendingUsersCount = groupedSource.filter((g) => g.pending_count > 0).length;
 
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col pb-12">
@@ -623,7 +724,12 @@ export default function AdminInviters() {
                     {fmtCompact(detail.stats.total_invitee_deposits)}{' '}
                     <span className="text-[10px] text-slate-400">ETB</span>
                   </p>
-                  <p className="text-[10px] font-semibold text-slate-400">Invitee approved</p>
+                  <p className="text-[10px] font-semibold text-slate-400">
+                    {detail.stats.total_tracked_deposits !== undefined &&
+                    detail.stats.total_tracked_deposits < detail.stats.total_invitee_deposits
+                      ? `Tracked: ${fmtCompact(detail.stats.total_tracked_deposits)} ETB`
+                      : 'Invitee approved'}
+                  </p>
                 </div>
 
                 <div className="bg-white rounded-2xl p-3 border border-emerald-200 shadow-2xs">
@@ -657,6 +763,27 @@ export default function AdminInviters() {
                 </div>
               </div>
 
+              {(detail.stats.untracked_deposits_count || 0) > 0 && (
+                <div className="bg-amber-50 border border-amber-300/90 rounded-2xl p-3 flex items-center justify-between gap-2.5 shadow-2xs">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-black text-amber-900">
+                      ⚠️ {fmtCompact(detail.stats.untracked_deposits_amount || 0)} ETB ({detail.stats.untracked_deposits_count} deposits) Untracked
+                    </p>
+                    <p className="text-[10px] font-semibold text-amber-700 leading-snug">
+                      Approved deposits missing commission rows (e.g. before Inviter role). Sync & credit eligible play now.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleSyncMissingCommissions}
+                    disabled={syncingCommissions}
+                    className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-[10.5px] font-black shrink-0 active:scale-95 transition-all shadow-xs"
+                  >
+                    {syncingCommissions ? 'Syncing...' : 'Sync Now'}
+                  </button>
+                </div>
+              )}
+
               {/* Detail Tabs */}
               <div className="grid grid-cols-3 gap-1 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-2xs">
                 <button
@@ -668,7 +795,7 @@ export default function AdminInviters() {
                       : 'text-slate-500'
                   }`}
                 >
-                  Rewards ({detail.counts?.commissions_total ?? detail.commissions.length})
+                  Rewards ({detail.counts?.grouped_rewards_total ?? groupedSource.length})
                 </button>
                 <button
                   type="button"
@@ -694,21 +821,15 @@ export default function AdminInviters() {
                 </button>
               </div>
 
-              {/* Tab 1: Commissions Breakdown */}
+              {/* Tab 1: Per-User Grouped Commissions Breakdown */}
               {detailTab === 'commissions' && (
                 <div className="space-y-2.5">
                   <div className="flex gap-1.5">
                     {(
                       [
-                        { k: 'all', label: `All (${detail.commissions.length})` },
-                        {
-                          k: 'released',
-                          label: `Unlocked (${detail.commissions.filter((c) => c.status === 'released').length})`,
-                        },
-                        {
-                          k: 'pending',
-                          label: `Pending (${detail.commissions.filter((c) => c.status === 'pending').length})`,
-                        },
+                        { k: 'all', label: `All Users (${groupedSource.length})` },
+                        { k: 'released', label: `Unlocked (${unlockedUsersCount})` },
+                        { k: 'pending', label: `Pending (${pendingUsersCount})` },
                       ] as const
                     ).map((f) => (
                       <button
@@ -726,75 +847,147 @@ export default function AdminInviters() {
                     ))}
                   </div>
 
-                  {filteredComms.length === 0 ? (
+                  {filteredGrouped.length === 0 ? (
                     <div className="bg-white rounded-3xl p-8 text-center border border-slate-200">
                       <Gift size={28} className="mx-auto text-slate-300 mb-1.5" />
                       <p className="text-xs font-black text-slate-500">No commission records in this period</p>
                     </div>
                   ) : (
-                    filteredComms.map((c) => {
-                      const unlocked = c.status === 'released';
+                    filteredGrouped.map((g) => {
+                      const hasPending = g.pending_count > 0;
+                      const isExpanded = Boolean(expandedUserIds[g.invited_telegram_id]);
                       return (
                         <div
-                          key={c.id}
-                          className="bg-white rounded-2xl p-3 border border-slate-200/90 shadow-2xs space-y-2"
+                          key={g.id}
+                          className={`bg-white rounded-2xl p-3 border shadow-2xs space-y-2.5 ${
+                            hasPending ? 'border-amber-200/90' : 'border-emerald-200/80'
+                          }`}
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <p className="text-xs font-black text-slate-800 truncate">
-                                {c.invited_first_name}{' '}
-                                {c.invited_username ? (
-                                  <span className="text-slate-400 font-semibold">@{c.invited_username}</span>
-                                ) : null}
-                              </p>
-                              <p className="text-[10px] text-slate-400 font-semibold">
-                                Deposit: <b className="text-slate-700">{c.deposit_amount} ETB</b> •{' '}
-                                {fmtShortDate(c.created_at)}
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <p className="text-xs font-black text-slate-800 truncate">
+                                  {g.invited_first_name}{' '}
+                                  {g.invited_username ? (
+                                    <span className="text-slate-400 font-semibold">@{g.invited_username}</span>
+                                  ) : null}
+                                </p>
+                                <span className="px-1.5 py-0.5 rounded-md bg-sky-50 text-sky-700 border border-sky-200 text-[9px] font-black">
+                                  {g.deposit_count}x Dep
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-slate-400 font-semibold mt-0.5">
+                                Total Deposit: <b className="text-slate-700">{fmtCompact(g.total_deposited)} ETB</b> •{' '}
+                                {fmtShortDate(g.latest_activity_at)}
                               </p>
                             </div>
 
                             <div className="text-right shrink-0">
-                              <p className={`text-xs font-black ${unlocked ? 'text-emerald-600' : 'text-amber-600'}`}>
-                                +{c.commission_amount} ETB
+                              <p className="text-xs font-black text-emerald-600">
+                                +{fmtCompact(g.unlocked_commission)} ETB
                               </p>
-                              <span
-                                className={`inline-block text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
-                                  unlocked
-                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                    : 'bg-amber-50 text-amber-700 border border-amber-200'
-                                }`}
-                              >
-                                {unlocked ? 'Unlocked' : `${c.progress_percent}% Play`}
-                              </span>
+                              {hasPending ? (
+                                <span className="inline-block text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+                                  +{fmtCompact(g.pending_commission)} Pending
+                                </span>
+                              ) : (
+                                <span className="inline-block text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                  All Unlocked
+                                </span>
+                              )}
                             </div>
                           </div>
 
-                        <div className="bg-slate-50 rounded-xl p-2 border border-slate-100 space-y-1">
-                          <div className="flex justify-between text-[9.5px] font-bold text-slate-500">
-                            <span>
-                              Played: {c.wagered_amount} / {c.required_wager} ETB (85%)
-                            </span>
-                            <span>{c.progress_percent}%</span>
+                          <div className="bg-slate-50 rounded-xl p-2 border border-slate-100 space-y-1">
+                            <div className="flex justify-between text-[9.5px] font-bold text-slate-500">
+                              <span>
+                                Total Played: <b className="text-slate-700">{fmtCompact(g.total_wagered)}</b> / {fmtCompact(g.required_wager)} ETB (85%)
+                              </span>
+                              <span className={hasPending ? 'text-amber-600 font-black' : 'text-emerald-600 font-black'}>
+                                {g.progress_percent}%
+                              </span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${hasPending ? 'bg-amber-500' : 'bg-emerald-500'}`}
+                                style={{ width: `${g.progress_percent}%` }}
+                              />
+                            </div>
+                            {g.active_deposit && (
+                              <p className="text-[9.5px] font-bold text-amber-700 pt-0.5">
+                                ⏳ Current {fmtCompact(g.active_deposit.deposit_amount)} ETB deposit: needs {fmtCompact(g.active_deposit.remaining_wager)} ETB more play (+{fmtCompact(g.active_deposit.commission_amount)} ETB)
+                              </p>
+                            )}
                           </div>
-                          <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
-                            <div
-                              className={`h-full rounded-full ${unlocked ? 'bg-emerald-500' : 'bg-amber-500'}`}
-                              style={{ width: `${c.progress_percent}%` }}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
 
-                  {detail.pagination?.commissions_has_more && (
+                          {g.deposits.length > 0 && (
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedUserIds((prev) => ({
+                                    ...prev,
+                                    [g.invited_telegram_id]: !prev[g.invited_telegram_id],
+                                  }))
+                                }
+                                className="text-[10px] font-black text-teal-700 flex items-center gap-1 active:opacity-70"
+                              >
+                                {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                                <span>
+                                  {isExpanded
+                                    ? 'Hide Deposit Breakdown'
+                                    : `View ${g.deposits.length} Deposit${g.deposits.length > 1 ? 's' : ''} Breakdown`}
+                                </span>
+                              </button>
+
+                              {isExpanded && (
+                                <div className="mt-2 space-y-1.5 pt-2 border-t border-slate-100">
+                                  {g.deposits.map((dep) => {
+                                    const depUnlocked = dep.status === 'released';
+                                    return (
+                                      <div
+                                        key={dep.id}
+                                        className="flex items-center justify-between text-[10px] bg-slate-50 rounded-xl px-2.5 py-1.5 border border-slate-100"
+                                      >
+                                        <div>
+                                          <p className="font-bold text-slate-700">
+                                            {fmtCompact(dep.deposit_amount)} ETB{' '}
+                                            <span className="text-slate-400 font-medium">
+                                              • {fmtShortDate(dep.created_at)}
+                                            </span>
+                                          </p>
+                                          <p className="text-[9px] text-slate-500">
+                                            Played {fmtCompact(dep.wagered_amount)} / {fmtCompact(dep.required_wager)} ETB ({dep.progress_percent}%)
+                                          </p>
+                                        </div>
+                                        <span
+                                          className={`font-black px-2 py-0.5 rounded-full text-[9px] ${
+                                            depUnlocked
+                                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                              : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                          }`}
+                                        >
+                                          +{fmtCompact(dep.commission_amount)} ETB {depUnlocked ? '✓' : '⏳'}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+
+                  {detail.pagination?.grouped_rewards_has_more && (
                     <button
                       type="button"
                       disabled={detailLoadingMore}
                       onClick={() =>
                         fetchInviterDetail(selectedTgId, period, {
-                          commOffset: detail.commissions.length,
+                          groupOffset: groupedSource.length,
                           appendTab: 'commissions',
                         })
                       }
@@ -803,8 +996,8 @@ export default function AdminInviters() {
                       <Plus size={14} />
                       <span>
                         {detailLoadingMore
-                          ? 'Loading next 10...'
-                          : `Load Next 10 Rewards (${Math.max(0, (detail.counts?.commissions_total ?? detail.commissions.length) - detail.commissions.length)} left)`}
+                          ? 'Loading next users...'
+                          : `Load Next 15 Users (${Math.max(0, (detail.counts?.grouped_rewards_total ?? groupedSource.length) - groupedSource.length)} left)`}
                       </span>
                     </button>
                   )}

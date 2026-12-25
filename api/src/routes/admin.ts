@@ -8,7 +8,7 @@ import { systemPlayerService, normalizeStakeConfigs, normalizeScheduleEnd } from
 import { invalidatePoolsCache } from './bingo';
 import { notifyWorkersDeposit, removeBotNotificationButtons, deleteBotNotificationMessages } from '../services/botNotifications';
 import { getAllLoyaltyRewards, createLoyaltyReward, revokeLoyaltyReward } from '../services/loyaltyService';
-import { trackInviterDepositPending, DEFAULT_INVITER_RATE_PCT } from '../services/inviterService';
+import { trackInviterDepositPending, DEFAULT_INVITER_RATE_PCT, recordInviterActivationTimestamp } from '../services/inviterService';
 import {
   enrichDepositMethodsWithWorkers,
   enrichDepositsWithWorkerRouting,
@@ -2521,6 +2521,7 @@ router.put('/users/:telegramId/role', async (req, res) => {
     if (cur && (cur.inviter_commission_rate === null || cur.inviter_commission_rate === undefined)) {
       updateData.inviter_commission_rate = DEFAULT_INVITER_RATE_PCT;
     }
+    await recordInviterActivationTimestamp(req.params.telegramId);
   }
   const { error } = await supabase.from('users').update(updateData).eq('telegram_id', req.params.telegramId);
   if (error && error.message?.includes('inviter_commission_rate')) {

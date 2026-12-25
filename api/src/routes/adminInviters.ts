@@ -5,6 +5,7 @@ import {
   DEFAULT_INVITER_RATE_PCT,
   buildInviterDetailsAnalytics,
   resolvePeriodCutoffIso,
+  syncMissingInviterCommissionsForInviter,
 } from '../services/inviterService';
 import { fetchAllPaginatedRows } from '../services/financialAuditService';
 
@@ -350,6 +351,8 @@ router.get('/:telegramId', async (req: AuthRequest, res) => {
     const period = typeof req.query.period === 'string' && req.query.period ? req.query.period : 'today';
     const commLimit = Math.max(1, Math.min(100, parseInt(String(req.query.comm_limit || '10'), 10) || 10));
     const commOffset = Math.max(0, parseInt(String(req.query.comm_offset || '0'), 10) || 0);
+    const groupLimit = Math.max(1, Math.min(100, parseInt(String(req.query.group_limit || '15'), 10) || 15));
+    const groupOffset = Math.max(0, parseInt(String(req.query.group_offset || '0'), 10) || 0);
     const invLimit = Math.max(1, Math.min(100, parseInt(String(req.query.inv_limit || '10'), 10) || 10));
     const invOffset = Math.max(0, parseInt(String(req.query.inv_offset || '0'), 10) || 0);
     const wdLimit = Math.max(1, Math.min(100, parseInt(String(req.query.wd_limit || '10'), 10) || 10));
@@ -365,6 +368,8 @@ router.get('/:telegramId', async (req: AuthRequest, res) => {
     const details = await buildInviterDetailsAnalytics(inviter, cutoffIso, {
       commLimit,
       commOffset,
+      groupLimit,
+      groupOffset,
       invLimit,
       invOffset,
       wdLimit,
@@ -374,6 +379,38 @@ router.get('/:telegramId', async (req: AuthRequest, res) => {
   } catch (err: any) {
     console.error('Error loading inviter detail:', err);
     res.status(500).json({ error: err.message || 'Failed to load inviter details' });
+  }
+});
+
+// ── POST /api/admin/inviters/:telegramId/sync-commissions ───────────────────
+// Reconciles all untracked approved deposits of this inviter's invitees & credits unlocked wagers FIFO
+router.post('/:telegramId/sync-commissions', async (req: AuthRequest, res) => {
+  try {
+    const targetTid = String(req.params.telegramId).trim();
+    const inviter = await fetchInviterUserByTelegramId(targetTid);
+    if (!inviter) {
+      res.status(404).json({ error: 'Inviter user not found' });
+      return;
+    }
+
+    const syncResult = await syncMissingInviterCommissionsForInviter(inviter, {
+      includeAllHistorical: true,
+    });
+
+    const refreshedInviter = await fetchInviterUserByTelegramId(targetTid);
+    const period = typeof req.query.period === 'string' && req.query.period ? req.query.period : 'all';
+    const cutoffIso = resolvePeriodCutoffIso(period);
+    const details = await buildInviterDetailsAnalytics(refreshedInviter || inviter, cutoffIso);
+
+    res.json({
+      success: true,
+      sync: syncResult,
+      period,
+      ...details,
+    });
+  } catch (err: any) {
+    console.error('Error syncing inviter commissions:', err);
+    res.status(500).json({ error: err.message || 'Failed to sync inviter commissions' });
   }
 });
 
