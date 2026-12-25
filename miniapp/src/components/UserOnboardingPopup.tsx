@@ -40,7 +40,7 @@ interface UserOnboardingPopupProps {
 export default function UserOnboardingPopup({
   isOpen,
   status,
-  language = 'en',
+  language = 'am',
   onStatusUpdated,
   onClose,
 }: UserOnboardingPopupProps) {

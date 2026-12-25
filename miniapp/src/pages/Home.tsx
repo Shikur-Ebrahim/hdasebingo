@@ -565,7 +565,7 @@ export default function Home() {
               onClick={() => handleCloseVideoPopup(false)}
               className="w-full max-w-sm py-4 px-6 bg-gradient-to-r from-violet-600 via-indigo-600 to-purple-600 hover:from-violet-500 hover:to-indigo-500 active:scale-95 text-white font-black text-base rounded-2xl shadow-xl shadow-violet-500/30 transition-all flex items-center justify-center border border-violet-400/30"
             >
-              <span>Got it, Let's Play!</span>
+              <span>{t[language].home.gotItPlay}</span>
             </button>
           </div>
         </div>
@@ -600,7 +600,7 @@ export default function Home() {
                 onClick={() => setShowAnnouncement(false)}
                 className="w-full py-2.5 bg-gradient-to-r from-violet-500 to-fuchsia-600 text-white font-black text-sm rounded-xl shadow-md active:scale-95 transition-transform"
               >
-                Got it!
+                {t[language].home.gotIt}
               </button>
             </div>
           </div>
@@ -653,7 +653,7 @@ export default function Home() {
           </div>
           <div>
             <p className="font-black text-xs uppercase tracking-wider text-slate-800 dark:text-white leading-tight">
-              {user?.first_name || 'USER'}
+              {user?.first_name || (language === 'am' ? 'ተጫዋች' : 'USER')}
             </p>
             {user?.role !== 'user' && (
               <span className="text-[9px] bg-blue-100 dark:bg-blue-900/60 text-blue-600 dark:text-blue-300 px-1.5 py-0.2 rounded-full font-bold">
@@ -667,11 +667,11 @@ export default function Home() {
             <div className="flex items-center space-x-0.5 text-purple-500 dark:text-purple-400 mb-0.2">
               <Gift size={12} />
             </div>
-            <p className="text-[11px] font-bold text-slate-700 dark:text-purple-300">{formatMoney(user?.bonus_balance)} ETB</p>
+            <p className="text-[11px] font-bold text-slate-700 dark:text-purple-300">{formatMoney(user?.bonus_balance)} {t[language].home.etb}</p>
           </div>
           <div className="flex flex-col items-end">
             <p className="text-[9px] text-slate-400 dark:text-slate-400 font-bold uppercase tracking-wider">{t[language].home.wallet}</p>
-            <p className="text-xs font-black text-emerald-600 dark:text-emerald-400 drop-shadow-[0_0_8px_rgba(16,185,129,0.25)]">{formatMoney(user?.main_balance)} ETB</p>
+            <p className="text-xs font-black text-emerald-600 dark:text-emerald-400 drop-shadow-[0_0_8px_rgba(16,185,129,0.25)]">{formatMoney(user?.main_balance)} {t[language].home.etb}</p>
           </div>
         </div>
       </div>
@@ -717,10 +717,10 @@ export default function Home() {
             className="relative flex flex-col items-center justify-center space-y-0.5 bg-slate-950 dark:bg-[#0f172a] hover:bg-slate-900 dark:hover:bg-[#1a253e] active:scale-95 text-white py-2 rounded-xl font-black text-[10.5px] shadow-2xs dark:shadow-xs transition-all border border-slate-800 dark:border-slate-800 dark:hover:border-rose-500/40"
           >
             <span className="absolute -top-1 -right-1 bg-gradient-to-r from-amber-400 to-rose-500 text-white text-[7px] font-black px-1.5 py-0.2 rounded-full shadow-[0_0_8px_rgba(244,63,94,0.5)] tracking-wider uppercase">
-              Guide
+              {t[language].home.guide}
             </span>
             <Clapperboard size={16} className="text-rose-500 dark:text-rose-400 stroke-[2.2]" />
-            <span>Videos</span>
+            <span>{t[language].home.videos}</span>
           </Link>
         </div>
       </div>
@@ -827,7 +827,7 @@ export default function Home() {
                 <div className="flex whitespace-nowrap animate-marquee">
                   {Array.from({ length: 6 }).map((_, i) => (
                     <span key={i} className="text-amber-700 dark:text-amber-300 font-black text-[10px] uppercase tracking-[0.25em] px-5 shrink-0">
-                      🚪 {activeRoom?.room_name || 'HDASE BINGO'} &nbsp;·&nbsp; 🏆 Live Rooms &nbsp;·&nbsp; 🔥 Play Now &nbsp;·&nbsp;
+                      🚪 {activeRoom?.room_name || `${t[language].home.brandFirst} ${t[language].home.brandSecond}`} &nbsp;·&nbsp; 🏆 {t[language].home.liveRooms} &nbsp;·&nbsp; 🔥 {t[language].home.playNow.replace(' →', '')} &nbsp;·&nbsp;
                     </span>
                   ))}
                 </div>
@@ -839,15 +839,15 @@ export default function Home() {
           <div className="relative z-10 flex flex-col items-center text-center px-4 pt-6 pb-4">
             <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-widest mb-1.5 flex items-center gap-1.5 dark:bg-emerald-950/60 dark:border dark:border-emerald-500/30 dark:px-2.5 dark:py-0.5 dark:rounded-full dark:shadow-[0_0_10px_rgba(16,185,129,0.3)]">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              LIVE BINGO
+              {t[language].home.liveBingo}
             </span>
             {/* Split color title: HDASE dark, BINGO orange */}
             <div className="mb-4 flex items-baseline gap-2">
-              <span className="text-slate-900 dark:text-white font-black text-4xl tracking-wide leading-none drop-shadow-xs dark:drop-shadow-[0_2px_12px_rgba(255,255,255,0.2)]">HDASE</span>
-              <span className="text-orange-500 font-black text-4xl tracking-wide leading-none drop-shadow-xs dark:drop-shadow-[0_2px_14px_rgba(249,115,22,0.5)]">BINGO</span>
+              <span className="text-slate-900 dark:text-white font-black text-4xl tracking-wide leading-none drop-shadow-xs dark:drop-shadow-[0_2px_12px_rgba(255,255,255,0.2)]">{t[language].home.brandFirst}</span>
+              <span className="text-orange-500 font-black text-4xl tracking-wide leading-none drop-shadow-xs dark:drop-shadow-[0_2px_14px_rgba(249,115,22,0.5)]">{t[language].home.brandSecond}</span>
             </div>
             <div className="bg-gradient-to-r from-orange-500 via-amber-500 to-orange-500 hover:from-orange-600 hover:to-amber-600 text-white px-9 py-2.5 rounded-full font-black text-sm shadow-[0_4px_18px_rgba(249,115,22,0.45)] border border-amber-300/30 active:scale-95 transition-all">
-              PLAY NOW →
+              {t[language].home.playNow}
             </div>
           </div>
 
@@ -872,7 +872,7 @@ export default function Home() {
             >
               <Headphones size={11} className="stroke-[2.5]" />
               <span className="text-[9.5px] font-black tracking-widest uppercase leading-none">
-                SUPPORT
+                {t[language].home.supportBtn}
               </span>
             </button>
 
@@ -900,12 +900,12 @@ export default function Home() {
         <div className="flex items-center justify-between mb-2 px-0.5">
           <h2 className="text-xs font-black text-slate-800 dark:text-white tracking-wider uppercase flex items-center gap-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.8)] inline-block" />
-            <span>SELECT MEDEB</span>
+            <span>{t[language].home.selectMedeb}</span>
           </h2>
           <button
             onClick={() => handleManualRefresh()}
             className="w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-[#131b2e] dark:hover:bg-[#1c2742] border border-slate-200/60 dark:border-slate-700/70 text-slate-500 dark:text-slate-300 flex items-center justify-center active:scale-95 transition-all"
-            title="Refresh"
+            title={t[language].home.refresh}
           >
             <RefreshCw size={11} className={manualRefreshing ? 'animate-spin text-amber-500' : ''} />
           </button>
@@ -952,19 +952,19 @@ export default function Home() {
                     {displayPool || 0}
                   </span>
                   <div className="absolute top-2 right-2 bg-white/25 dark:bg-black/35 backdrop-blur-xs text-white text-[8.5px] font-black px-1.5 py-0.5 rounded tracking-wider border border-white/20 select-none">
-                    ETB
+                    {t[language].home.etb}
                   </div>
                 </div>
 
                 {/* 2-Column Stats Row: PLAYERS and STATUS (Clickable as part of the card) */}
                 <div className="px-3 py-2 flex items-center justify-around text-center border-b border-slate-50 dark:border-slate-800/80 bg-white dark:bg-[#080d19] select-none">
                   <div className="flex-1 flex flex-col items-center">
-                    <span className="text-[8.5px] font-bold text-slate-400 dark:text-slate-400 uppercase tracking-wider">PLAYERS</span>
+                    <span className="text-[8.5px] font-bold text-slate-400 dark:text-slate-400 uppercase tracking-wider">{t[language].home.players}</span>
                     <span className="text-[11px] font-black text-emerald-500 dark:text-emerald-400 drop-shadow-[0_0_6px_rgba(16,185,129,0.35)] mt-0.5">{players}</span>
                   </div>
                   <div className="w-px h-6 bg-slate-100 dark:bg-slate-800/80" />
                   <div className="flex-1 flex flex-col items-center">
-                    <span className="text-[8.5px] font-bold text-slate-400 dark:text-slate-400 uppercase tracking-wider">STATUS</span>
+                    <span className="text-[8.5px] font-bold text-slate-400 dark:text-slate-400 uppercase tracking-wider">{t[language].home.status}</span>
                     <span className={`text-[11px] font-black mt-0.5 ${
                       isLiveCalling
                         ? 'text-emerald-500 dark:text-emerald-400 animate-pulse drop-shadow-[0_0_8px_rgba(16,185,129,0.5)]'
@@ -972,7 +972,7 @@ export default function Home() {
                         ? 'text-amber-500 dark:text-amber-400 drop-shadow-[0_0_6px_rgba(245,158,11,0.35)]'
                         : 'text-orange-400 dark:text-amber-500/80 font-bold'
                     }`}>
-                      {isLiveCalling ? 'Calling...' : isCountingDown ? `${timeLeft}s...` : 'Waiting...'}
+                      {isLiveCalling ? t[language].home.calling : isCountingDown ? `${timeLeft}${t[language].home.secShort}` : t[language].home.waiting}
                     </span>
                   </div>
                 </div>
@@ -983,7 +983,7 @@ export default function Home() {
                     type="button"
                     className="w-full bg-[#eef3f9] hover:bg-[#e2eaf5] dark:bg-[#12192c] dark:hover:bg-[#19233d] text-slate-800 dark:text-slate-100 font-black py-2 rounded-xl text-xs transition-all shadow-2xs dark:shadow-xs border border-slate-200/60 dark:border-slate-700/80 flex items-center justify-center pointer-events-none"
                   >
-                    {stake} ETB
+                    {stake} {t[language].home.etb}
                   </button>
                 </div>
               </div>

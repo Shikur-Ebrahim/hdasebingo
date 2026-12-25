@@ -85,6 +85,7 @@ interface GameStore {
   isProfileOpen: boolean;
   isDarkMode: boolean;
   language: 'en' | 'am';
+  languageUserSelected: boolean;
   rooms: Room[];
   selectedRoomId: string | null;
   activeBonusDrop: ActiveBonusDrop | null;
@@ -136,7 +137,8 @@ export const useGameStore = create<GameStore>()(
       isBlocked: false,
       isProfileOpen: false,
       isDarkMode: false,
-      language: 'en',
+      language: 'am',
+      languageUserSelected: false,
       rooms: [],
       selectedRoomId: getInitialSelectedRoomId(),
       activeBonusDrop: null,
@@ -266,7 +268,7 @@ export const useGameStore = create<GameStore>()(
           adminSessionExpiresAt: null,
         });
       },
-      setLanguage: (lang) => set({ language: lang }),
+      setLanguage: (lang) => set({ language: lang, languageUserSelected: true }),
       setProfileOpen: (isOpen: boolean) => set({ isProfileOpen: isOpen }),
       toggleDarkMode: () => set((state) => {
         const newMode = !state.isDarkMode;
@@ -639,10 +641,23 @@ export const useGameStore = create<GameStore>()(
     }),
     {
       name: 'hdasebingo-v4',
+      version: 2,
+      migrate: (persistedState: any, version: number) => {
+        if (!persistedState || typeof persistedState !== 'object') return persistedState;
+        if (version < 2 && !persistedState.languageUserSelected) {
+          return {
+            ...persistedState,
+            language: 'am',
+            languageUserSelected: false,
+          };
+        }
+        return persistedState;
+      },
       partialize: (state) => ({
         user: state.user,
         selectedRoomId: state.selectedRoomId,
         language: state.language,
+        languageUserSelected: state.languageUserSelected,
         isDarkMode: state.isDarkMode,
         adminSessionExpiresAt: state.adminSessionExpiresAt,
       }),

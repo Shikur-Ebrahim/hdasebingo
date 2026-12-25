@@ -16,7 +16,7 @@ export default function WithdrawalLockedModal({
   isOpen,
   onClose,
   supportUsername,
-  language = 'en',
+  language = 'am',
   mode = 'withdraw',
 }: WithdrawalLockedModalProps) {
   const [resolvedSupport, setResolvedSupport] = useState(supportUsername || 'hdasebingo_admin');
