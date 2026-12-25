@@ -5,7 +5,7 @@ import { uploadToR2 } from '../services/r2';
 import { engine, DEFAULT_ROOM_STAKES, HDASE_OFFICIAL_ROOM_ID } from '../services/BingoEngine';
 import { getPendingRewardForUser, claimLoyaltyReward } from '../services/loyaltyService';
 import { fetchAllPaginatedRows } from '../services/financialAuditService';
-import { fetchUnpostedRealRows } from './channelProofs';
+import { fetchUnpostedRealRows, interleaveProofs } from './channelProofs';
 import {
   getOnboardingStatus,
   saveOnboardingPhone,
@@ -72,7 +72,7 @@ router.get('/resolve-invite', async (req, res) => {
 // Cache real-player unposted proof ticker briefly (12s) for high-concurrency Home page loads
 let liveProofTickerCache: { ts: number; items: Array<{ id: string; type: 'deposit' | 'withdrawal'; name: string; amount: number; timestamp: string }> } | null = null;
 
-// GET /player/live-proof-ticker — unposted real-player approved deposits & withdrawals (display-only, never marks posted)
+// GET /player/live-proof-ticker — unposted real-player + generated system-player approved deposits & withdrawals (display-only, never marks posted)
 router.get('/live-proof-ticker', async (_req, res) => {
   try {
     const now = Date.now();
@@ -83,11 +83,18 @@ router.get('/live-proof-ticker', async (_req, res) => {
     const { data: settingsRows } = await supabase
       .from('settings')
       .select('key, value')
-      .in('key', ['posted_deposit_ids', 'posted_withdraw_ids']);
+      .in('key', [
+        'posted_deposit_ids',
+        'posted_withdraw_ids',
+        'system_proof_deposits',
+        'system_proof_withdrawals',
+      ]);
 
     const sMap = Object.fromEntries((settingsRows || []).map((r: any) => [r.key, r.value]));
     let postedDepositIds: string[] = [];
     let postedWithdrawIds: string[] = [];
+    let systemDeposits: any[] = [];
+    let systemWithdrawals: any[] = [];
     try {
       const parsed = JSON.parse(sMap.posted_deposit_ids || '[]');
       if (Array.isArray(parsed)) postedDepositIds = parsed;
@@ -96,6 +103,17 @@ router.get('/live-proof-ticker', async (_req, res) => {
       const parsed = JSON.parse(sMap.posted_withdraw_ids || '[]');
       if (Array.isArray(parsed)) postedWithdrawIds = parsed;
     } catch {}
+    try {
+      const parsed = JSON.parse(sMap.system_proof_deposits || '[]');
+      if (Array.isArray(parsed)) systemDeposits = parsed;
+    } catch {}
+    try {
+      const parsed = JSON.parse(sMap.system_proof_withdrawals || '[]');
+      if (Array.isArray(parsed)) systemWithdrawals = parsed;
+    } catch {}
+
+    const postedDepositSet = new Set(postedDepositIds.map(String));
+    const postedWithdrawSet = new Set(postedWithdrawIds.map(String));
 
     const [unpostedDepositsRaw, unpostedWithdrawalsRaw] = await Promise.all([
       fetchUnpostedRealRows<any>(
@@ -117,20 +135,28 @@ router.get('/live-proof-ticker', async (_req, res) => {
       return Boolean(s && !s.startsWith('sys_') && !s.startsWith('10000000'));
     };
 
-    const recentDeposits = unpostedDepositsRaw
+    const recentRealDeposits = unpostedDepositsRaw
       .filter((d) => isRealTg(d.telegram_id) && Number(d.amount || 0) > 0)
       .slice(-20)
       .reverse();
 
-    const recentWithdrawals = unpostedWithdrawalsRaw
+    const recentRealWithdrawals = unpostedWithdrawalsRaw
       .filter((w) => isRealTg(w.telegram_id) && Number(w.net_amount || w.amount || 0) > 0)
       .slice(-20)
       .reverse();
 
+    const unpostedSysDeposits = systemDeposits
+      .filter((d) => d?.id && !postedDepositSet.has(String(d.id)) && Number(d.amount || 0) > 0)
+      .slice(0, 20);
+
+    const unpostedSysWithdrawals = systemWithdrawals
+      .filter((w) => w?.id && !postedWithdrawSet.has(String(w.id)) && Number(w.net_amount || w.amount || 0) > 0)
+      .slice(0, 20);
+
     const tgIds = [
       ...new Set([
-        ...recentDeposits.map((d) => String(d.telegram_id)),
-        ...recentWithdrawals.map((w) => String(w.telegram_id)),
+        ...recentRealDeposits.map((d) => String(d.telegram_id)),
+        ...recentRealWithdrawals.map((w) => String(w.telegram_id)),
       ]),
     ];
 
@@ -145,33 +171,73 @@ router.get('/live-proof-ticker', async (_req, res) => {
       }
     }
 
-    const resolvePlayerName = (tgId: string): string => {
+    const resolveRealPlayerName = (tgId: string): string => {
       const u = userMap[tgId];
       const raw = (u?.first_name || u?.username || '').trim();
       return raw || 'Player';
     };
 
-    const combined = [
-      ...recentDeposits.map((d) => ({
-        id: String(d.id),
-        type: 'deposit' as const,
-        name: resolvePlayerName(String(d.telegram_id)),
-        amount: Number(d.amount || 0),
-        timestamp: String(d.updated_at || d.created_at || ''),
-      })),
-      ...recentWithdrawals.map((w) => ({
-        id: String(w.id),
-        type: 'withdrawal' as const,
-        name: resolvePlayerName(String(w.telegram_id)),
-        amount: Number(w.net_amount || w.amount || 0),
-        timestamp: String(w.updated_at || w.created_at || ''),
-      })),
-    ]
-      .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
-      .slice(0, 30);
+    const resolveSystemName = (row: any): string => {
+      const raw = (row?.users?.first_name || row?.users?.username || row?.account_name || '').trim();
+      return raw || 'Player';
+    };
 
-    liveProofTickerCache = { ts: now, items: combined };
-    return res.json({ items: combined });
+    const realDepItems = recentRealDeposits.map((d) => ({
+      id: String(d.id),
+      type: 'deposit' as const,
+      name: resolveRealPlayerName(String(d.telegram_id)),
+      amount: Number(d.amount || 0),
+      timestamp: String(d.updated_at || d.created_at || ''),
+      created_at: String(d.updated_at || d.created_at || ''),
+    }));
+
+    const sysDepItems = unpostedSysDeposits.map((d) => ({
+      id: String(d.id),
+      type: 'deposit' as const,
+      name: resolveSystemName(d),
+      amount: Number(d.amount || 0),
+      timestamp: String(d.updated_at || d.created_at || ''),
+      created_at: String(d.updated_at || d.created_at || ''),
+    }));
+
+    const realWithItems = recentRealWithdrawals.map((w) => ({
+      id: String(w.id),
+      type: 'withdrawal' as const,
+      name: resolveRealPlayerName(String(w.telegram_id)),
+      amount: Number(w.net_amount || w.amount || 0),
+      timestamp: String(w.updated_at || w.created_at || ''),
+      created_at: String(w.updated_at || w.created_at || ''),
+    }));
+
+    const sysWithItems = unpostedSysWithdrawals.map((w) => ({
+      id: String(w.id),
+      type: 'withdrawal' as const,
+      name: resolveSystemName(w),
+      amount: Number(w.net_amount || w.amount || 0),
+      timestamp: String(w.updated_at || w.created_at || ''),
+      created_at: String(w.updated_at || w.created_at || ''),
+    }));
+
+    // Interleave real + system deposits and withdrawals naturally, then interleave deposits & withdrawals
+    const mixedDeposits = interleaveProofs(realDepItems, sysDepItems).slice(0, 18);
+    const mixedWithdrawals = interleaveProofs(realWithItems, sysWithItems).slice(0, 18);
+
+    const combined: Array<{ id: string; type: 'deposit' | 'withdrawal'; name: string; amount: number; timestamp: string }> = [];
+    const maxLen = Math.max(mixedDeposits.length, mixedWithdrawals.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (i < mixedDeposits.length) {
+        const { created_at: _c, ...item } = mixedDeposits[i];
+        combined.push(item);
+      }
+      if (i < mixedWithdrawals.length) {
+        const { created_at: _c, ...item } = mixedWithdrawals[i];
+        combined.push(item);
+      }
+    }
+
+    const finalItems = combined.slice(0, 30);
+    liveProofTickerCache = { ts: now, items: finalItems };
+    return res.json({ items: finalItems });
   } catch (err: any) {
     console.error('Error loading live proof ticker:', err);
     return res.json({ items: liveProofTickerCache?.items || [] });
