@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { t } from '../lib/translations';
-import { Gift, ArrowDownToLine, Share2, PlusCircle, Info, DoorOpen, Users, Gamepad2, RefreshCw, ChevronDown, Clapperboard, Play, X, Sparkles, Volume2, VolumeX, Headphones, Flame, Clock } from 'lucide-react';
+import { Gift, ArrowDownToLine, Share2, PlusCircle, Info, DoorOpen, Users, Gamepad2, RefreshCw, ChevronDown, Clapperboard, Play, X, Sparkles, Volume2, VolumeX, Headphones, Flame, Clock, Wallet, AlertTriangle } from 'lucide-react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
@@ -131,6 +131,11 @@ export default function Home() {
   const [supportPhoneEth, setSupportPhoneEth] = useState('+251996598686');
   const [supportUsername, setSupportUsername] = useState('Mosque_Dona');
   const [liveProofItems, setLiveProofItems] = useState<Array<{ id: string; type: 'deposit' | 'withdrawal'; name: string; amount: number; timestamp: string }>>([]);
+  const [insufficientModal, setInsufficientModal] = useState<{ open: boolean; requiredStake: number }>({
+    open: false,
+    requiredStake: 5,
+  });
+  const [redirectCountdown, setRedirectCountdown] = useState<number>(5);
 
   const formatEthPhone = (phone: string) => {
     if (!phone) return '+251996598686';
@@ -232,6 +237,34 @@ export default function Home() {
     }
     return [5, 10, 20, 35];
   }, [activeRoom]);
+
+  const minPlayableStake = useMemo(() => {
+    return activeStakes.length > 0 ? Math.min(...activeStakes) : 5;
+  }, [activeStakes]);
+
+  const playableBalance = Number(user?.main_balance || 0) + Number(user?.bonus_balance || 0);
+  const isBalanceReady = Boolean(user && user.id !== 'temp');
+
+  const openInsufficientBalanceNotice = (requiredStake: number) => {
+    if (typeof WebApp !== 'undefined') {
+      WebApp.HapticFeedback?.notificationOccurred('warning');
+    }
+    setRedirectCountdown(5);
+    setInsufficientModal({ open: true, requiredStake });
+  };
+
+  useEffect(() => {
+    if (!insufficientModal.open) return;
+    if (redirectCountdown <= 0) {
+      setInsufficientModal((prev) => ({ ...prev, open: false }));
+      navigate('/deposit');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setRedirectCountdown((c) => Math.max(0, c - 1));
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [insufficientModal.open, redirectCountdown, navigate]);
 
 
   useEffect(() => {
@@ -668,6 +701,116 @@ export default function Home() {
         />
       )}
 
+      {/* INSUFFICIENT BALANCE NOTIFICATION MODAL (5-Second Auto-Redirect to Deposit) */}
+      {insufficientModal.open && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center px-4 bg-black/65 backdrop-blur-sm animate-in fade-in duration-200"
+          onClick={() => setInsufficientModal((prev) => ({ ...prev, open: false }))}
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-[#0f172a] rounded-3xl shadow-2xl border border-amber-200/80 dark:border-amber-500/30 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Top gradient accent */}
+            <div className="h-1.5 bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500" />
+
+            <div className="p-5 text-center space-y-4">
+              {/* Close X */}
+              <div className="relative flex items-center justify-center">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-amber-400 via-orange-500 to-rose-500 p-[2px] shadow-[0_8px_24px_rgba(249,115,22,0.35)]">
+                  <div className="w-full h-full rounded-[14px] bg-white dark:bg-[#0b1120] flex items-center justify-center relative">
+                    <Wallet size={28} className="text-orange-500 dark:text-amber-400" />
+                    <span className="absolute -top-1.5 -right-1.5 w-6 h-6 rounded-full bg-rose-500 text-white flex items-center justify-center shadow-md border-2 border-white dark:border-[#0b1120]">
+                      <AlertTriangle size={12} />
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInsufficientModal((prev) => ({ ...prev, open: false }))}
+                  className="absolute top-0 right-0 w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-300 flex items-center justify-center active:scale-90 transition-all"
+                  aria-label="Close"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {/* Title & Message */}
+              <div className="space-y-1.5">
+                <h3 className="text-lg font-black text-slate-900 dark:text-white leading-snug">
+                  {t[language].home.insufficientTitle}
+                </h3>
+                <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 leading-relaxed px-1">
+                  {t[language].home.insufficientDesc.replace(
+                    '{amount}',
+                    insufficientModal.requiredStake.toLocaleString('en-US')
+                  )}
+                </p>
+              </div>
+
+              {/* Current vs Required Balance Strip */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="rounded-2xl bg-rose-50/90 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-500/30 px-3 py-2.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-rose-500 dark:text-rose-300">
+                    {t[language].home.yourBalance}
+                  </p>
+                  <p className="text-sm font-black text-rose-600 dark:text-rose-400 mt-0.5">
+                    {formatMoney(playableBalance)} {t[language].home.etb}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-500/30 px-3 py-2.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-300">
+                    {t[language].home.minRequired}
+                  </p>
+                  <p className="text-sm font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
+                    {insufficientModal.requiredStake.toLocaleString('en-US')} {t[language].home.etb}
+                  </p>
+                </div>
+              </div>
+
+              {/* 5-second animated auto-redirect countdown bar */}
+              <div className="rounded-2xl bg-amber-50/90 dark:bg-amber-950/25 border border-amber-200/70 dark:border-amber-500/25 px-3 py-2.5 space-y-2">
+                <div className="flex items-center justify-center gap-1.5 text-[11px] font-black text-amber-700 dark:text-amber-300">
+                  <Clock size={13} className="animate-spin" style={{ animationDuration: '3s' }} />
+                  <span>
+                    {t[language].home.redirectingIn.replace('{sec}', String(redirectCountdown))}
+                  </span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-amber-200/70 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 transition-all duration-1000 ease-linear"
+                    style={{ width: `${Math.max(0, Math.min(100, ((5 - redirectCountdown) / 5) * 100))}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Primary Deposit CTA + Cancel */}
+              <div className="space-y-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('medium');
+                    setInsufficientModal((prev) => ({ ...prev, open: false }));
+                    navigate('/deposit');
+                  }}
+                  className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 hover:from-amber-300 hover:to-rose-400 active:scale-[0.98] text-white font-black text-sm shadow-[0_8px_20px_rgba(249,115,22,0.4)] border border-amber-200/40 transition-all flex items-center justify-center gap-2"
+                >
+                  <PlusCircle size={18} className="stroke-[2.5]" />
+                  <span>{t[language].home.depositToPlay}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInsufficientModal((prev) => ({ ...prev, open: false }))}
+                  className="w-full py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-bold text-xs active:scale-95 transition-all"
+                >
+                  {t[language].home.stayHere}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* HEADER */}
       <div className="bg-white dark:bg-[#0b1020]/95 backdrop-blur-md px-3.5 py-1.5 shadow-2xs border-b border-gray-100 dark:border-slate-800/80 flex items-center justify-between shrink-0 transition-colors">
         <div className="flex items-center space-x-2.5">
@@ -820,7 +963,17 @@ export default function Home() {
 
         <Link
           to={`/bingo/live?room=${activeRoomId}`}
-          onClick={() => {
+          onClick={(e) => {
+            if (!user && !WebApp?.initData) {
+              e.preventDefault();
+              setAuthModalOpen(true);
+              return;
+            }
+            if (isBalanceReady && playableBalance < minPlayableStake) {
+              e.preventDefault();
+              openInsufficientBalanceNotice(minPlayableStake);
+              return;
+            }
             if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('medium');
           }}
           className="block relative rounded-2xl overflow-hidden shadow-xl h-48 sm:h-52 flex flex-col items-center justify-center border border-amber-200/50 dark:border-amber-500/25 cursor-pointer active:scale-[0.99] transition-transform"
@@ -976,6 +1129,14 @@ export default function Home() {
             const theme = THEMES[idx % THEMES.length];
 
             const handleJoin = () => {
+              if (!user && !WebApp?.initData) {
+                setAuthModalOpen(true);
+                return;
+              }
+              if (isBalanceReady && playableBalance < stake) {
+                openInsufficientBalanceNotice(stake);
+                return;
+              }
               if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('medium');
               navigate(`/bingo/live?stake=${stake}&room=${activeRoomId}`);
             };
