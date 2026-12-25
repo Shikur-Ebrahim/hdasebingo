@@ -171,7 +171,7 @@ const PATTERN_OPTIONS: {
   {
     value: 'random',
     label: 'Random Mix',
-    desc: '4 Corners, Middle & 1 Line',
+    desc: '6 Official Patterns (Middle, Diag & Corners)',
     icon: Shuffle,
     accent: 'text-amber-600 bg-amber-100',
   },
@@ -184,15 +184,15 @@ const PATTERN_OPTIONS: {
   },
   {
     value: 'inner_corners',
-    label: 'Middle Corners',
-    desc: 'Inner 2nd corner frame',
+    label: 'Center Corners',
+    desc: 'Inner 4 center corners frame',
     icon: Grid,
     accent: 'text-indigo-600 bg-indigo-100',
   },
   {
     value: 'line',
-    label: '1 Line',
-    desc: 'Row, Column or Diagonal',
+    label: 'Middle / Diag',
+    desc: 'Middle Vertical, Middle Horizontal or Diagonal',
     icon: Minus,
     accent: 'text-rose-600 bg-rose-100',
   },
