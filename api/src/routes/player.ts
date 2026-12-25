@@ -477,6 +477,7 @@ router.get('/support-contact', async (_req, res) => {
       channel: getSetting('channel_link', 'https://t.me/HdasebingoG'),
       announcement_message: getSetting('announcement_message', ''),
       announcement_max_views: parseInt(getSetting('announcement_max_views', '2'), 10),
+      rules_popup_max_views: Math.max(0, Number.isFinite(parseInt(getSetting('rules_popup_max_views', '2'), 10)) ? parseInt(getSetting('rules_popup_max_views', '2'), 10) : 2),
       support_phone_usa: getSetting('support_phone_usa', ''),
       support_phone_eth: ethPhone,
       min_deposit: minDepositAmount,

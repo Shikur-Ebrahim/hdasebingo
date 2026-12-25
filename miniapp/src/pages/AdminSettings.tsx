@@ -28,6 +28,7 @@ const SETTING_FIELDS: SettingField[] = [
   { key: 'channel_link', label: 'Official Group Link', icon: <Users size={16} />, type: 'text', color: 'text-indigo-600', bg: 'bg-indigo-50', defaultValue: 'https://t.me/HdasebingoG' },
   { key: 'announcement_message', label: 'Announcement Message', icon: <Megaphone size={16} />, type: 'textarea', color: 'text-fuchsia-600', bg: 'bg-fuchsia-50', defaultValue: '' },
   { key: 'announcement_max_views', label: 'Popup Max Views', icon: <Users size={16} />, type: 'number', color: 'text-pink-600', bg: 'bg-pink-50', defaultValue: 2 },
+  { key: 'rules_popup_max_views', label: 'Rules Popup Max Views (0 = Off)', icon: <ShieldCheck size={16} />, type: 'number', unit: 'times', color: 'text-amber-600', bg: 'bg-amber-50', defaultValue: 2 },
 ];
 
 export default function AdminSettings() {

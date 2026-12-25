@@ -7,6 +7,7 @@ import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
 import LoyaltyRewardModal from '../components/LoyaltyRewardModal';
 import UserOnboardingPopup, { OnboardingPopupStatus } from '../components/UserOnboardingPopup';
+import RulesPopupModal from '../components/RulesPopupModal';
 import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
@@ -55,6 +56,9 @@ export default function Home() {
   const [announcement, setAnnouncement] = useState<{ message: string; maxViews: number } | null>(null);
   const [showAnnouncement, setShowAnnouncement] = useState(false);
   const announcementShownRef = useRef(false);
+  const [showRulesPopup, setShowRulesPopup] = useState(false);
+  const pendingRulesPopupRef = useRef(false);
+  const rulesPopupCheckedRef = useRef(false);
   const [onboardingStatus, setOnboardingStatus] = useState<OnboardingPopupStatus | null>(null);
   const [showOnboardingModal, setShowOnboardingModal] = useState(false);
   const pendingOnboardingRef = useRef(false);
@@ -447,6 +451,24 @@ export default function Home() {
           }
         }
 
+        // Rules 3D Popup (default 2 views per user, configurable in Admin Settings → Rules Popup Max Views; 0 = off)
+        if (!rulesPopupCheckedRef.current) {
+          rulesPopupCheckedRef.current = true;
+          const rawRulesMax = typeof data?.rules_popup_max_views === 'number' ? data.rules_popup_max_views : 2;
+          if (rawRulesMax > 0) {
+            const rulesKey = 'rules_popup_views_v1';
+            const rulesViews = parseInt(localStorage.getItem(rulesKey) || '0', 10);
+            if (rulesViews < rawRulesMax) {
+              localStorage.setItem(rulesKey, String(rulesViews + 1));
+              if (isVideoShowing || (!announcementShownRef.current && Boolean(data?.announcement_message?.trim()))) {
+                pendingRulesPopupRef.current = true;
+              } else {
+                setShowRulesPopup(true);
+              }
+            }
+          }
+        }
+
         if (announcementShownRef.current) return;
         const msg = data?.announcement_message || '';
         const maxViews = typeof data?.announcement_max_views === 'number' ? data.announcement_max_views : 2;
@@ -462,6 +484,9 @@ export default function Home() {
             setShowAnnouncement(true);
           }
           announcementShownRef.current = true;
+        } else if (pendingRulesPopupRef.current) {
+          pendingRulesPopupRef.current = false;
+          setShowRulesPopup(true);
         }
       })
       .catch(() => {});
@@ -496,15 +521,20 @@ export default function Home() {
       .catch(() => {});
   }, [user?.telegram_id, onboardingDismissedThisSession]);
 
-  // Open pending onboarding popup cleanly right after video/announcement modals close
+  // Open pending rules / onboarding popups cleanly right after video/announcement modals close
   useEffect(() => {
-    if (!showVideoPopup && !showAnnouncement && pendingOnboardingRef.current) {
+    if (!showVideoPopup && !showAnnouncement && pendingRulesPopupRef.current) {
+      pendingRulesPopupRef.current = false;
+      setShowRulesPopup(true);
+      return;
+    }
+    if (!showVideoPopup && !showAnnouncement && !showRulesPopup && pendingOnboardingRef.current) {
       pendingOnboardingRef.current = false;
       if (onboardingStatus?.should_show && !onboardingDismissedThisSession) {
         setShowOnboardingModal(true);
       }
     }
-  }, [showVideoPopup, showAnnouncement, onboardingStatus, onboardingDismissedThisSession]);
+  }, [showVideoPopup, showAnnouncement, showRulesPopup, onboardingStatus, onboardingDismissedThisSession]);
 
   // Check for Pending Loyalty Reward for this player
   useEffect(() => {
@@ -680,6 +710,19 @@ export default function Home() {
           }}
         />
       )}
+
+      {/* 3D BINGO RULES POPUP (configurable max views in Admin Settings, default 2) */}
+      <RulesPopupModal
+        isOpen={showRulesPopup}
+        language={language}
+        onClose={() => {
+          setShowRulesPopup(false);
+          // Animate the bottom nav Rules button so users immediately see where Rules lives
+          try {
+            window.dispatchEvent(new CustomEvent('hdase_highlight_rules_nav'));
+          } catch {}
+        }}
+      />
 
       {/* PHONE & OFFICIAL GROUP ONBOARDING POPUP (shows on app open until completed) */}
       {onboardingStatus && (

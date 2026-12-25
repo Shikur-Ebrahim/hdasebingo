@@ -69,6 +69,21 @@ function TelegramBackButton() {
 function Navigation() {
   const location = useLocation();
   const { user, isProfileOpen, setProfileOpen, language, setAuthModalOpen, activeBonusDrop } = useGameStore();
+  const [highlightRulesNav, setHighlightRulesNav] = useState(false);
+
+  useEffect(() => {
+    let t: ReturnType<typeof setTimeout> | null = null;
+    const onHighlight = () => {
+      setHighlightRulesNav(true);
+      if (t) clearTimeout(t);
+      t = setTimeout(() => setHighlightRulesNav(false), 5000);
+    };
+    window.addEventListener('hdase_highlight_rules_nav', onHighlight);
+    return () => {
+      window.removeEventListener('hdase_highlight_rules_nav', onHighlight);
+      if (t) clearTimeout(t);
+    };
+  }, []);
 
   // Hide the player bottom navigation if the user is an Admin, Worker, Agent, Promoter, Inviter, or on the Join landing page
   if (user?.role === 'admin' || user?.role === 'worker' || user?.role === 'agent' || user?.role === 'promoter' || user?.role === 'inviter' || location.pathname === '/join') {
@@ -95,6 +110,8 @@ function Navigation() {
         {navItems.map((item) => {
           const Icon = item.icon;
           const isProfileTab = item.icon === User;
+          const isRulesTab = item.path === '/rules';
+          const isRulesHighlighted = isRulesTab && highlightRulesNav;
           const isActive = isProfileTab ? isProfileOpen : (!isProfileOpen && location.pathname === item.path);
           const hasUnclaimedBonus = Boolean(
             item.isBonus &&
@@ -113,6 +130,7 @@ function Navigation() {
               key={item.path + item.label}
               to={isProfileTab ? location.pathname : item.path}
               onClick={(e) => {
+                if (isRulesTab) setHighlightRulesNav(false);
                 if (isProfileTab) {
                   e.preventDefault();
                   setProfileOpen(true);
@@ -123,14 +141,19 @@ function Navigation() {
                   setProfileOpen(false);
                 }
               }}
-              className={`relative flex flex-col items-center justify-center w-full h-full space-y-1 ${
-                isActive
+              className={`relative flex flex-col items-center justify-center w-full h-full space-y-1 transition-all ${
+                isRulesHighlighted
+                  ? 'text-amber-500 dark:text-amber-400 scale-110'
+                  : isActive
                   ? 'text-yellow-600 dark:text-yellow-500'
                   : item.isBonus
                   ? 'text-orange-500 dark:text-amber-400'
                   : 'text-gray-400 dark:text-slate-500 hover:text-gray-600 dark:hover:text-slate-300'
               }`}
             >
+              {isRulesHighlighted && (
+                <span className="absolute inset-x-2 inset-y-1.5 rounded-2xl bg-amber-400/20 dark:bg-amber-500/20 border border-amber-400/60 shadow-[0_0_16px_rgba(245,158,11,0.55)] animate-pulse pointer-events-none" />
+              )}
               <div className="relative">
                 <Icon size={24} strokeWidth={isActive ? 2.5 : 2} className={hasUnclaimedBonus && !isActive ? 'animate-bounce' : ''} />
                 {(hasUnclaimedBonus || hasScheduledBonus) && (
