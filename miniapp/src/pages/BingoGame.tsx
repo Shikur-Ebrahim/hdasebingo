@@ -2374,7 +2374,7 @@ export default function BingoGame() {
                 title={!autoMark ? 'Manual mode active (tap cards to mark)' : 'Auto mode active'}
               >
                 <span className={`w-1.5 h-1.5 rounded-full ${!autoMark ? 'bg-white animate-pulse' : 'bg-emerald-400'}`} />
-                <span>{!autoMark ? 'MANUAL ON' : 'MANUAL OFF'}</span>
+                <span>{!autoMark ? (language === 'am' ? 'ማንዋል' : 'MANUAL') : (language === 'am' ? 'አውቶ' : 'AUTO')}</span>
               </button>
             </div>
           </div>

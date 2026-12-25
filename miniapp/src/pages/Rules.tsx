@@ -128,7 +128,7 @@ export default function Rules() {
   const { language } = useGameStore();
   const isAm = language === 'am';
 
-  const [previewManualOn, setPreviewManualOn] = useState(true);
+  const [previewManualOn, setPreviewManualOn] = useState(false);
   const [activePatternId, setActivePatternId] = useState<string | null>(null);
 
   return (
@@ -175,10 +175,10 @@ export default function Rules() {
                 </div>
                 <div className="min-w-0">
                   <h2 className="text-sm font-black text-slate-900 dark:text-white leading-tight">
-                    {isAm ? 'ማንዋል ON / OFF' : 'Manual ON & OFF'}
+                    {isAm ? 'አውቶ እና ማንዋል' : 'Auto & Manual Mode'}
                   </h2>
                   <p className="text-[10px] font-bold text-amber-700 dark:text-amber-300 truncate">
-                    {isAm ? 'በጨዋታ ጊዜ ማብራት ወይም ማጥፋት ይችላሉ' : 'Switch anytime inside the game screen'}
+                    {isAm ? 'ነባሪው አውቶ ነው — በጨዋታ ጊዜ መቀየር ይችላሉ' : 'Default is Auto — switch anytime in game'}
                   </p>
                 </div>
               </div>
@@ -187,39 +187,17 @@ export default function Rules() {
                 type="button"
                 onClick={() => setPreviewManualOn(prev => !prev)}
                 className={`relative px-3 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 border transition-all active:scale-95 shrink-0 shadow-md cursor-pointer ${
-                  previewManualOn
-                    ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white border-emerald-300/60 shadow-emerald-500/30'
-                    : 'bg-gradient-to-r from-indigo-500 to-violet-600 text-white border-indigo-300/60 shadow-indigo-500/30'
+                  !previewManualOn
+                    ? 'bg-gradient-to-r from-indigo-500 to-violet-600 text-white border-indigo-300/60 shadow-indigo-500/30'
+                    : 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white border-emerald-300/60 shadow-emerald-500/30'
                 }`}
               >
                 <Power size={12} />
-                <span>{previewManualOn ? (isAm ? 'ማንዋል ON' : 'MANUAL ON') : (isAm ? 'አውቶ ON' : 'AUTO ON')}</span>
+                <span>{previewManualOn ? (isAm ? 'ማንዋል' : 'MANUAL') : (isAm ? 'አውቶ' : 'AUTO')}</span>
               </button>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setPreviewManualOn(true)}
-                className={`text-left rounded-2xl p-3 border transition-all cursor-pointer ${
-                  previewManualOn
-                    ? 'bg-white dark:bg-[#0b1224] border-emerald-400 shadow-[0_6px_16px_rgba(16,185,129,0.22)] -translate-y-0.5'
-                    : 'bg-white/70 dark:bg-[#0b1224]/60 border-slate-200/80 dark:border-slate-700/60 opacity-80'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[9.5px] font-black px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300">
-                    {isAm ? 'ማንዋል ON' : 'MANUAL ON'}
-                  </span>
-                  <Hand size={13} className="text-emerald-500" />
-                </div>
-                <p className="text-[10.5px] font-bold text-slate-700 dark:text-slate-200 leading-snug mt-1">
-                  {isAm
-                    ? 'የተጠሩ ቁጥሮችን በራስዎ ካርቴላ ላይ ይጫኑ። ከ6ቱ ህግ አንዱ ሲሞላ BINGO የሚለውን ይጫኑ!'
-                    : 'Tap called numbers yourself on your cartela. Press BINGO when you finish any of the 6 rules!'}
-                </p>
-              </button>
-
               <button
                 type="button"
                 onClick={() => setPreviewManualOn(false)}
@@ -231,7 +209,7 @@ export default function Rules() {
               >
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-[9.5px] font-black px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300">
-                    {isAm ? 'ማንዋል OFF' : 'AUTO ON'}
+                    {isAm ? 'አውቶ (ነባሪ)' : 'AUTO (DEFAULT)'}
                   </span>
                   <Zap size={13} className="text-indigo-500" />
                 </div>
@@ -239,6 +217,28 @@ export default function Rules() {
                   {isAm
                     ? 'ስርዓቱ የተጠሩ ቁጥሮችን በራስ-ሰር ይመርጣል እና ቢንጎ ሲሆን በራስ-ሰር ያሳውቃል!'
                     : 'The game automatically marks called numbers and claims Bingo the instant you win!'}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPreviewManualOn(true)}
+                className={`text-left rounded-2xl p-3 border transition-all cursor-pointer ${
+                  previewManualOn
+                    ? 'bg-white dark:bg-[#0b1224] border-emerald-400 shadow-[0_6px_16px_rgba(16,185,129,0.22)] -translate-y-0.5'
+                    : 'bg-white/70 dark:bg-[#0b1224]/60 border-slate-200/80 dark:border-slate-700/60 opacity-80'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-[9.5px] font-black px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300">
+                    {isAm ? 'ማንዋል' : 'MANUAL'}
+                  </span>
+                  <Hand size={13} className="text-emerald-500" />
+                </div>
+                <p className="text-[10.5px] font-bold text-slate-700 dark:text-slate-200 leading-snug mt-1">
+                  {isAm
+                    ? 'የተጠሩ ቁጥሮችን በራስዎ ካርቴላ ላይ ይጫኑ። ከ6ቱ ህግ አንዱ ሲሞላ BINGO የሚለውን ይጫኑ!'
+                    : 'Tap called numbers yourself on your cartela. Press BINGO when you finish any of the 6 rules!'}
                 </p>
               </button>
             </div>
