@@ -171,7 +171,7 @@ const PATTERN_OPTIONS: {
   {
     value: 'random',
     label: 'Random Mix',
-    desc: '6 Official Patterns (Middle, Diag & Corners)',
+    desc: 'All 14 Patterns (Any Line, Diag & Corners)',
     icon: Shuffle,
     accent: 'text-amber-600 bg-amber-100',
   },
@@ -191,8 +191,8 @@ const PATTERN_OPTIONS: {
   },
   {
     value: 'line',
-    label: 'Middle / Diag',
-    desc: 'Middle Vertical, Middle Horizontal or Diagonal',
+    label: '1-Line / Diag',
+    desc: 'Any Horizontal, Vertical or Diagonal line',
     icon: Minus,
     accent: 'text-rose-600 bg-rose-100',
   },

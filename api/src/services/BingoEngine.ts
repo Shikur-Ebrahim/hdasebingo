@@ -89,23 +89,29 @@ export function checkBingoWithMask(card: number[][], mask: Uint8Array): boolean 
   if (!r0 || !r1 || !r2 || !r3 || !r4) return false;
   const hit = (v: number) => v === 0 || (v >= 1 && v <= 75 && mask[v] === 1);
 
-  // ONLY the 6 official winning patterns are allowed:
-  // 1. Middle Horizontal Line (Row 3)
+  // All 14 standard winning patterns:
+  // 5 Horizontal Rows
+  if (hit(r0[0]) && hit(r0[1]) && hit(r0[2]) && hit(r0[3]) && hit(r0[4])) return true;
+  if (hit(r1[0]) && hit(r1[1]) && hit(r1[2]) && hit(r1[3]) && hit(r1[4])) return true;
   if (hit(r2[0]) && hit(r2[1]) && hit(r2[2]) && hit(r2[3]) && hit(r2[4])) return true;
+  if (hit(r3[0]) && hit(r3[1]) && hit(r3[2]) && hit(r3[3]) && hit(r3[4])) return true;
+  if (hit(r4[0]) && hit(r4[1]) && hit(r4[2]) && hit(r4[3]) && hit(r4[4])) return true;
 
-  // 2. Middle Vertical Line (Column N)
+  // 5 Vertical Columns
+  if (hit(r0[0]) && hit(r1[0]) && hit(r2[0]) && hit(r3[0]) && hit(r4[0])) return true;
+  if (hit(r0[1]) && hit(r1[1]) && hit(r2[1]) && hit(r3[1]) && hit(r4[1])) return true;
   if (hit(r0[2]) && hit(r1[2]) && hit(r2[2]) && hit(r3[2]) && hit(r4[2])) return true;
+  if (hit(r0[3]) && hit(r1[3]) && hit(r2[3]) && hit(r3[3]) && hit(r4[3])) return true;
+  if (hit(r0[4]) && hit(r1[4]) && hit(r2[4]) && hit(r3[4]) && hit(r4[4])) return true;
 
-  // 3. Main Diagonal (top-left to bottom-right)
+  // 2 Diagonals
   if (hit(r0[0]) && hit(r1[1]) && hit(r2[2]) && hit(r3[3]) && hit(r4[4])) return true;
-
-  // 4. Anti-Diagonal (top-right to bottom-left)
   if (hit(r0[4]) && hit(r1[3]) && hit(r2[2]) && hit(r3[1]) && hit(r4[0])) return true;
 
-  // 5. Outer 4 Corners
+  // Outer 4 Corners
   if (hit(r0[0]) && hit(r0[4]) && hit(r4[0]) && hit(r4[4])) return true;
 
-  // 6. Inner 4 Corners (Center Corners)
+  // Inner 4 Corners (Center Corners)
   if (hit(r1[1]) && hit(r1[3]) && hit(r3[1]) && hit(r3[3])) return true;
 
   return false;

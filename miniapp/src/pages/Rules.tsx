@@ -32,23 +32,38 @@ const BINGO_LETTERS = ['B', 'I', 'N', 'G', 'O'];
 
 const SIX_PATTERNS_3D: PatternCard3D[] = [
   {
-    id: 'col_2',
+    id: 'row_0',
     number: 1,
-    titleEn: 'Middle Vertical',
-    titleAm: 'መሃል ቀጥተኛ መስመር',
-    descEn: 'Column N (top to bottom)',
-    descAm: 'የ N አምድ (ከላይ ወደ ታች)',
-    cells: new Set(['0-2', '1-2', '2-2', '3-2', '4-2']),
-    accentFrom: 'from-emerald-500',
-    accentTo: 'to-teal-600',
-    tileBg: 'linear-gradient(145deg, #34d399 0%, #059669 100%)',
-    tileEdge: '#047857',
-    badgeClass: 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30',
-    glowColor: 'rgba(16,185,129,0.45)',
+    titleEn: 'Horizontal Row 1',
+    titleAm: 'አግድም መስመር 1',
+    descEn: 'Top row (left to right)',
+    descAm: '1ኛው ረድፍ (ከግራ ወደ ቀኝ)',
+    cells: new Set(['0-0', '0-1', '0-2', '0-3', '0-4']),
+    accentFrom: 'from-sky-500',
+    accentTo: 'to-blue-600',
+    tileBg: 'linear-gradient(145deg, #38bdf8 0%, #2563eb 100%)',
+    tileEdge: '#1d4ed8',
+    badgeClass: 'bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-500/30',
+    glowColor: 'rgba(14,165,233,0.45)',
+  },
+  {
+    id: 'row_1',
+    number: 2,
+    titleEn: 'Horizontal Row 2',
+    titleAm: 'አግድም መስመር 2',
+    descEn: 'Row 2 (left to right)',
+    descAm: '2ኛው ረድፍ (ከግራ ወደ ቀኝ)',
+    cells: new Set(['1-0', '1-1', '1-2', '1-3', '1-4']),
+    accentFrom: 'from-sky-500',
+    accentTo: 'to-blue-600',
+    tileBg: 'linear-gradient(145deg, #38bdf8 0%, #2563eb 100%)',
+    tileEdge: '#1d4ed8',
+    badgeClass: 'bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-500/30',
+    glowColor: 'rgba(14,165,233,0.45)',
   },
   {
     id: 'row_2',
-    number: 2,
+    number: 3,
     titleEn: 'Middle Horizontal',
     titleAm: 'መሃል አግድም መስመር',
     descEn: 'Row 3 (left to right)',
@@ -62,8 +77,113 @@ const SIX_PATTERNS_3D: PatternCard3D[] = [
     glowColor: 'rgba(14,165,233,0.45)',
   },
   {
+    id: 'row_3',
+    number: 4,
+    titleEn: 'Horizontal Row 4',
+    titleAm: 'አግድም መስመር 4',
+    descEn: 'Row 4 (left to right)',
+    descAm: '4ኛው ረድፍ (ከግራ ወደ ቀኝ)',
+    cells: new Set(['3-0', '3-1', '3-2', '3-3', '3-4']),
+    accentFrom: 'from-sky-500',
+    accentTo: 'to-blue-600',
+    tileBg: 'linear-gradient(145deg, #38bdf8 0%, #2563eb 100%)',
+    tileEdge: '#1d4ed8',
+    badgeClass: 'bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-500/30',
+    glowColor: 'rgba(14,165,233,0.45)',
+  },
+  {
+    id: 'row_4',
+    number: 5,
+    titleEn: 'Horizontal Row 5',
+    titleAm: 'አግድም መስመር 5',
+    descEn: 'Bottom row (left to right)',
+    descAm: '5ኛው ረድፍ (ከግራ ወደ ቀኝ)',
+    cells: new Set(['4-0', '4-1', '4-2', '4-3', '4-4']),
+    accentFrom: 'from-sky-500',
+    accentTo: 'to-blue-600',
+    tileBg: 'linear-gradient(145deg, #38bdf8 0%, #2563eb 100%)',
+    tileEdge: '#1d4ed8',
+    badgeClass: 'bg-sky-100 dark:bg-sky-950/70 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-500/30',
+    glowColor: 'rgba(14,165,233,0.45)',
+  },
+  {
+    id: 'col_0',
+    number: 6,
+    titleEn: 'Vertical Column B',
+    titleAm: 'ቀጥተኛ መስመር B',
+    descEn: 'Column B (top to bottom)',
+    descAm: 'የ B አምድ (ከላይ ወደ ታች)',
+    cells: new Set(['0-0', '1-0', '2-0', '3-0', '4-0']),
+    accentFrom: 'from-emerald-500',
+    accentTo: 'to-teal-600',
+    tileBg: 'linear-gradient(145deg, #34d399 0%, #059669 100%)',
+    tileEdge: '#047857',
+    badgeClass: 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30',
+    glowColor: 'rgba(16,185,129,0.45)',
+  },
+  {
+    id: 'col_1',
+    number: 7,
+    titleEn: 'Vertical Column I',
+    titleAm: 'ቀጥተኛ መስመር I',
+    descEn: 'Column I (top to bottom)',
+    descAm: 'የ I አምድ (ከላይ ወደ ታች)',
+    cells: new Set(['0-1', '1-1', '2-1', '3-1', '4-1']),
+    accentFrom: 'from-emerald-500',
+    accentTo: 'to-teal-600',
+    tileBg: 'linear-gradient(145deg, #34d399 0%, #059669 100%)',
+    tileEdge: '#047857',
+    badgeClass: 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30',
+    glowColor: 'rgba(16,185,129,0.45)',
+  },
+  {
+    id: 'col_2',
+    number: 8,
+    titleEn: 'Middle Vertical (N)',
+    titleAm: 'መሃል ቀጥተኛ መስመር',
+    descEn: 'Column N (top to bottom)',
+    descAm: 'የ N አምድ (ከላይ ወደ ታች)',
+    cells: new Set(['0-2', '1-2', '2-2', '3-2', '4-2']),
+    accentFrom: 'from-emerald-500',
+    accentTo: 'to-teal-600',
+    tileBg: 'linear-gradient(145deg, #34d399 0%, #059669 100%)',
+    tileEdge: '#047857',
+    badgeClass: 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30',
+    glowColor: 'rgba(16,185,129,0.45)',
+  },
+  {
+    id: 'col_3',
+    number: 9,
+    titleEn: 'Vertical Column G',
+    titleAm: 'ቀጥተኛ መስመር G',
+    descEn: 'Column G (top to bottom)',
+    descAm: 'የ G አምድ (ከላይ ወደ ታች)',
+    cells: new Set(['0-3', '1-3', '2-3', '3-3', '4-3']),
+    accentFrom: 'from-emerald-500',
+    accentTo: 'to-teal-600',
+    tileBg: 'linear-gradient(145deg, #34d399 0%, #059669 100%)',
+    tileEdge: '#047857',
+    badgeClass: 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30',
+    glowColor: 'rgba(16,185,129,0.45)',
+  },
+  {
+    id: 'col_4',
+    number: 10,
+    titleEn: 'Vertical Column O',
+    titleAm: 'ቀጥተኛ መስመር O',
+    descEn: 'Column O (top to bottom)',
+    descAm: 'የ O አምድ (ከላይ ወደ ታች)',
+    cells: new Set(['0-4', '1-4', '2-4', '3-4', '4-4']),
+    accentFrom: 'from-emerald-500',
+    accentTo: 'to-teal-600',
+    tileBg: 'linear-gradient(145deg, #34d399 0%, #059669 100%)',
+    tileEdge: '#047857',
+    badgeClass: 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30',
+    glowColor: 'rgba(16,185,129,0.45)',
+  },
+  {
     id: 'diag_anti',
-    number: 3,
+    number: 11,
     titleEn: 'Diagonal ↙',
     titleAm: 'ሰያፍ መስመር ↙',
     descEn: 'Top-right to bottom-left',
@@ -78,7 +198,7 @@ const SIX_PATTERNS_3D: PatternCard3D[] = [
   },
   {
     id: 'diag_main',
-    number: 4,
+    number: 12,
     titleEn: 'Diagonal ↘',
     titleAm: 'ሰያፍ መስመር ↘',
     descEn: 'Top-left to bottom-right',
@@ -93,7 +213,7 @@ const SIX_PATTERNS_3D: PatternCard3D[] = [
   },
   {
     id: 'outer_corners',
-    number: 5,
+    number: 13,
     titleEn: '4 Outer Corners',
     titleAm: '4 የውጭ ማዕዘኖች',
     descEn: 'All 4 edge corners',
@@ -108,7 +228,7 @@ const SIX_PATTERNS_3D: PatternCard3D[] = [
   },
   {
     id: 'inner_corners',
-    number: 6,
+    number: 14,
     titleEn: '4 Center Corners',
     titleAm: '4 የውስጥ ማዕዘኖች',
     descEn: 'Inner 4 corner frame',
@@ -149,7 +269,7 @@ export default function Rules() {
               <Sparkles size={15} className="text-amber-500" />
             </h1>
             <p className="text-[11px] font-semibold text-slate-400 truncate">
-              {isAm ? 'ማንዋል/አውቶ እና 6ቱ የቢንጎ ማሸነፊያ ህጎች' : 'Manual ON/OFF & The 6 Official 3D Winning Patterns'}
+              {isAm ? 'ማንዋል/አውቶ እና 14ቱ የቢንጎ ማሸነፊያ ህጎች' : 'Manual ON/OFF & All 14 Official 3D Winning Patterns'}
             </p>
           </div>
         </div>
@@ -237,8 +357,8 @@ export default function Rules() {
                 </div>
                 <p className="text-[10.5px] font-bold text-slate-700 dark:text-slate-200 leading-snug mt-1">
                   {isAm
-                    ? 'የተጠሩ ቁጥሮችን በራስዎ ካርቴላ ላይ ይጫኑ። ከ6ቱ ህግ አንዱ ሲሞላ BINGO የሚለውን ይጫኑ!'
-                    : 'Tap called numbers yourself on your cartela. Press BINGO when you finish any of the 6 rules!'}
+                    ? 'የተጠሩ ቁጥሮችን በራስዎ ካርቴላ ላይ ይጫኑ። ከ14ቱ ህግ አንዱ ሲሞላ BINGO የሚለውን ይጫኑ!'
+                    : 'Tap called numbers yourself on your cartela. Press BINGO when you finish any of the 14 rules!'}
                 </p>
               </button>
             </div>
@@ -251,16 +371,16 @@ export default function Rules() {
             <div>
               <h2 className="text-sm font-black text-slate-900 dark:text-white tracking-wide flex items-center gap-1.5">
                 <Trophy size={15} className="text-amber-500" />
-                <span>{isAm ? '6ቱ የቢንጎ ማሸነፊያ ህጎች' : '6 Official Winning Patterns'}</span>
+                <span>{isAm ? '14ቱ የቢንጎ ማሸነፊያ ህጎች' : '14 Official Winning Patterns'}</span>
               </h2>
               <p className="text-[10.5px] font-semibold text-slate-500 dark:text-slate-400">
                 {isAm
-                  ? 'ማሸነፍ የሚቻለው በእነዚህ 6 ህጎች ብቻ ነው'
-                  : 'Only these 6 patterns win in Hdase Bingo'}
+                  ? 'ማንኛውም አግድም፣ ቀጥተኛ፣ ሰያፍ መስመር ወይም ማዕዘኖች ያሸንፋሉ'
+                  : 'Any horizontal, vertical, diagonal line or corners win'}
               </p>
             </div>
             <span className="text-[10px] font-black px-2.5 py-1 rounded-full bg-gradient-to-r from-amber-400 to-orange-500 text-white shadow-sm shrink-0">
-              6 RULES
+              14 RULES
             </span>
           </div>
 

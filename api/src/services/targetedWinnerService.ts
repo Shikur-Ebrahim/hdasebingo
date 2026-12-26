@@ -7,8 +7,16 @@ export type PatternPreference = 'random' | 'outer_corners' | 'inner_corners' | '
 export type ConcretePatternType =
   | 'outer_corners'
   | 'inner_corners'
+  | 'row_0'
+  | 'row_1'
   | 'row_2'
+  | 'row_3'
+  | 'row_4'
+  | 'col_0'
+  | 'col_1'
   | 'col_2'
+  | 'col_3'
+  | 'col_4'
   | 'diag_main'
   | 'diag_anti';
 
@@ -277,14 +285,21 @@ export interface GamePlayerLite {
 
 const FALLBACK_KEY = 'targeted_winners_store';
 
-// ONLY the 6 official winning cell coordinate lists on a 5x5 matrix ([2][2] is FREE = 0):
-// 1. Middle Vertical Line (Col N), 2. Middle Horizontal Line (Row 3),
-// 3. Main Diagonal, 4. Anti-Diagonal, 5. Outer 4 Corners, 6. Inner/Center 4 Corners
+// All 14 standard winning cell coordinate lists on a 5x5 matrix ([2][2] is FREE = 0):
+// 5 Horizontal Rows, 5 Vertical Columns, 2 Diagonals, Outer 4 Corners, Inner/Center 4 Corners
 const PATTERN_DEFINITIONS: { type: ConcretePatternType; family: 'outer_corners' | 'inner_corners' | 'line'; label: string; cells: [number, number][] }[] = [
   { type: 'outer_corners', family: 'outer_corners', label: '4 Corners', cells: [[0, 0], [0, 4], [4, 0], [4, 4]] },
   { type: 'inner_corners', family: 'inner_corners', label: 'Center Corners', cells: [[1, 1], [1, 3], [3, 1], [3, 3]] },
-  { type: 'col_2', family: 'line', label: 'Middle Vertical Line', cells: [[0, 2], [1, 2], [3, 2], [4, 2]] },
+  { type: 'row_0', family: 'line', label: 'Horizontal Line', cells: [[0, 0], [0, 1], [0, 2], [0, 3], [0, 4]] },
+  { type: 'row_1', family: 'line', label: 'Horizontal Line', cells: [[1, 0], [1, 1], [1, 2], [1, 3], [1, 4]] },
   { type: 'row_2', family: 'line', label: 'Middle Horizontal Line', cells: [[2, 0], [2, 1], [2, 3], [2, 4]] },
+  { type: 'row_3', family: 'line', label: 'Horizontal Line', cells: [[3, 0], [3, 1], [3, 2], [3, 3], [3, 4]] },
+  { type: 'row_4', family: 'line', label: 'Horizontal Line', cells: [[4, 0], [4, 1], [4, 2], [4, 3], [4, 4]] },
+  { type: 'col_0', family: 'line', label: 'Vertical Line (B)', cells: [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]] },
+  { type: 'col_1', family: 'line', label: 'Vertical Line (I)', cells: [[0, 1], [1, 1], [2, 1], [3, 1], [4, 1]] },
+  { type: 'col_2', family: 'line', label: 'Middle Vertical Line (N)', cells: [[0, 2], [1, 2], [3, 2], [4, 2]] },
+  { type: 'col_3', family: 'line', label: 'Vertical Line (G)', cells: [[0, 3], [1, 3], [2, 3], [3, 3], [4, 3]] },
+  { type: 'col_4', family: 'line', label: 'Vertical Line (O)', cells: [[0, 4], [1, 4], [2, 4], [3, 4], [4, 4]] },
   { type: 'diag_main', family: 'line', label: 'Diagonal', cells: [[0, 0], [1, 1], [3, 3], [4, 4]] },
   { type: 'diag_anti', family: 'line', label: 'Diagonal', cells: [[0, 4], [1, 3], [3, 1], [4, 0]] },
 ];
