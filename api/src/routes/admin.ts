@@ -22,6 +22,12 @@ import {
   saveMethodWorkerFallback,
 } from '../services/workerRouting';
 import { getFinancialAuditReport, fetchAllPaginatedRows } from '../services/financialAuditService';
+import {
+  enrichDepositsWithMeta,
+  isMissingDepositMetaColumnError,
+  removeDepositMetaFallback,
+  saveDepositMetaFallback,
+} from '../services/depositMeta';
 
 const router = Router();
 
@@ -773,16 +779,30 @@ router.get('/deposits', async (req, res) => {
       return pq;
     };
 
-    let [listRes, pendingRes] = await Promise.all([
+    const buildRejectedCountQuery = (includeWorkerDbFilter: boolean) => {
+      let rq = supabase.from('deposits').select('id', { count: 'exact', head: true }).eq('status', 'rejected');
+      if (includeWorkerDbFilter && effectiveWorkerFilter) {
+        if (userRole === 'worker') {
+          rq = rq.or(`assigned_worker_id.eq.${effectiveWorkerFilter},assigned_worker_id.is.null`);
+        } else {
+          rq = rq.eq('assigned_worker_id', effectiveWorkerFilter);
+        }
+      }
+      return rq;
+    };
+
+    let [listRes, pendingRes, rejectedRes] = await Promise.all([
       buildQuery(true, true),
       buildPendingCountQuery(true),
+      buildRejectedCountQuery(true),
     ]);
 
     if (listRes.error && isMissingRoutingColumnError(listRes.error)) {
       // Fallback if migration 049 columns aren't created yet
-      [listRes, pendingRes] = await Promise.all([
+      [listRes, pendingRes, rejectedRes] = await Promise.all([
         buildQuery(true, false),
         buildPendingCountQuery(false),
+        buildRejectedCountQuery(false),
       ]);
       if (listRes.error && listRes.error.message?.includes('transaction_ref')) {
         listRes = await buildQuery(false, false);
@@ -797,6 +817,7 @@ router.get('/deposits', async (req, res) => {
     }
 
     let items = await enrichDepositsWithWorkerRouting(listRes.data || []);
+    items = await enrichDepositsWithMeta(items);
     if (effectiveWorkerFilter) {
       items = items.filter(d =>
         userRole === 'worker'
@@ -810,6 +831,7 @@ router.get('/deposits', async (req, res) => {
       items,
       total,
       pendingCount: pendingRes.count ?? 0,
+      rejectedCount: rejectedRes.count ?? 0,
       page: pageNum,
       limit: limitNum,
       hasMore: from + (listRes.data || []).length < total,
@@ -874,7 +896,18 @@ router.post('/deposits/:id/approve', async (req, res) => {
     return;
   }
 
-  const depAmount = Number(deposit.amount || 0);
+  const originalAmount = Number(deposit.amount || 0);
+  const rawApprovedAmount = req.body?.approved_amount ?? req.body?.amount;
+  let depAmount = originalAmount;
+  if (rawApprovedAmount !== undefined && rawApprovedAmount !== null && String(rawApprovedAmount).trim() !== '') {
+    const parsedAmt = Number(rawApprovedAmount);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      res.status(400).json({ error: 'Please enter a valid positive deposit amount to approve.' });
+      return;
+    }
+    depAmount = Number(parsedAmt.toFixed(2));
+  }
+  const amountWasEdited = Math.abs(depAmount - originalAmount) > 0.001;
 
   let depositorBonus = 0;
   let inviterBonus = 0;
@@ -960,10 +993,14 @@ router.post('/deposits/:id/approve', async (req, res) => {
   // 3. Atomic claim: mark deposit approved ONLY if still pending & preserve receiving worker attribution
   const approveUpdate: any = {
     status: 'approved',
+    amount: depAmount,
     verified_by_worker_id: callerId,
     verified_by_worker_name: callerDisplayName,
     updated_at: new Date().toISOString(),
   };
+  if (amountWasEdited) {
+    approveUpdate.original_amount = originalAmount;
+  }
   if (deposit.assigned_worker_id) {
     approveUpdate.assigned_worker_id = deposit.assigned_worker_id;
     approveUpdate.assigned_worker_name = deposit.assigned_worker_name || null;
@@ -976,28 +1013,56 @@ router.post('/deposits/:id/approve', async (req, res) => {
     .select('id')
     .maybeSingle();
 
-  if (claimErr && isMissingRoutingColumnError(claimErr)) {
-    delete approveUpdate.verified_by_worker_id;
-    delete approveUpdate.verified_by_worker_name;
-    delete approveUpdate.assigned_worker_id;
-    delete approveUpdate.assigned_worker_name;
-    const retry = await supabase
+  if (claimErr && (isMissingRoutingColumnError(claimErr) || isMissingDepositMetaColumnError(claimErr))) {
+    const missingRouting = isMissingRoutingColumnError(claimErr);
+    const missingMeta = isMissingDepositMetaColumnError(claimErr);
+    if (missingRouting) {
+      delete approveUpdate.verified_by_worker_id;
+      delete approveUpdate.verified_by_worker_name;
+      delete approveUpdate.assigned_worker_id;
+      delete approveUpdate.assigned_worker_name;
+    }
+    if (missingMeta) {
+      delete approveUpdate.original_amount;
+    }
+    let retry = await supabase
       .from('deposits')
       .update(approveUpdate)
       .eq('id', req.params.id)
       .eq('status', 'pending')
       .select('id')
       .maybeSingle();
+    if (retry.error && (isMissingRoutingColumnError(retry.error) || isMissingDepositMetaColumnError(retry.error))) {
+      delete approveUpdate.verified_by_worker_id;
+      delete approveUpdate.verified_by_worker_name;
+      delete approveUpdate.assigned_worker_id;
+      delete approveUpdate.assigned_worker_name;
+      delete approveUpdate.original_amount;
+      retry = await supabase
+        .from('deposits')
+        .update(approveUpdate)
+        .eq('id', req.params.id)
+        .eq('status', 'pending')
+        .select('id')
+        .maybeSingle();
+    }
     claimedDep = retry.data;
     claimErr = retry.error;
     if (claimedDep) {
-      await saveDepositWorkerFallback(req.params.id, {
-        assigned_worker_id: deposit.assigned_worker_id || null,
-        assigned_worker_name: deposit.assigned_worker_name || null,
-        verified_by_worker_id: callerId,
-        verified_by_worker_name: callerDisplayName,
-      });
+      if (missingRouting) {
+        await saveDepositWorkerFallback(req.params.id, {
+          assigned_worker_id: deposit.assigned_worker_id || null,
+          assigned_worker_name: deposit.assigned_worker_name || null,
+          verified_by_worker_id: callerId,
+          verified_by_worker_name: callerDisplayName,
+        });
+      }
+      if (amountWasEdited) {
+        await saveDepositMetaFallback(req.params.id, { original_amount: originalAmount });
+      }
     }
+  } else if (!claimErr && claimedDep && amountWasEdited) {
+    saveDepositMetaFallback(req.params.id, { original_amount: originalAmount }).catch(() => {});
   }
 
   if (claimErr) {
@@ -1037,8 +1102,8 @@ router.post('/deposits/:id/approve', async (req, res) => {
     .single();
 
   if (balErr || !updatedUser) {
-    // Rollback deposit status to pending if credit failed
-    await supabase.from('deposits').update({ status: 'pending', updated_at: new Date().toISOString() }).eq('id', req.params.id).eq('status', 'approved');
+    // Rollback deposit status & amount to pending if credit failed
+    await supabase.from('deposits').update({ status: 'pending', amount: originalAmount, updated_at: new Date().toISOString() }).eq('id', req.params.id).eq('status', 'approved');
     res.status(500).json({ error: 'Failed to update user balances: ' + (balErr?.message || 'Update error') });
     return;
   }
@@ -1078,7 +1143,9 @@ router.post('/deposits/:id/approve', async (req, res) => {
 
   // Send Telegram Notification to the depositor
   try {
-    let msgText = `✅ *Deposit Approved!*\n\n💰 Amount: *${Number(deposit.amount).toLocaleString('en-US')} ETB* has been added to your balance.`;
+    let msgText = amountWasEdited
+      ? `✅ *Deposit Approved!*\n\n💰 Approved Amount: *${depAmount.toLocaleString('en-US')} ETB* _(Requested: ${originalAmount.toLocaleString('en-US')} ETB)_ has been added to your balance.`
+      : `✅ *Deposit Approved!*\n\n💰 Amount: *${depAmount.toLocaleString('en-US')} ETB* has been added to your balance.`;
     if (depositorBonus > 0) {
       msgText += `\n\n🎁 *${bonusReason} Bonus!* You received an extra *${Number(depositorBonus).toLocaleString('en-US')} ETB* in your bonus balance!`;
     }
@@ -1121,11 +1188,20 @@ router.post('/deposits/:id/approve', async (req, res) => {
   // Check auto-post milestone in background
   checkAndAutoPostProofs('deposit').catch(e => console.error('auto-post deposit error:', e));
 
-  res.json({ success: true, isFirstDeposit, isSecondDeposit, depositorBonus, inviterBonus, weekendBonus });
+  res.json({
+    success: true,
+    approved_amount: depAmount,
+    original_amount: amountWasEdited ? originalAmount : undefined,
+    isFirstDeposit,
+    isSecondDeposit,
+    depositorBonus,
+    inviterBonus,
+    weekendBonus,
+  });
 });
 
-// Reject deposit → mark as rejected and notify user
-router.delete('/deposits/:id/reject', async (req, res) => {
+// Reject deposit → KEEP row in DB with status='rejected' + reason, notify user (never deletes!)
+async function handleRejectDeposit(req: AuthRequest, res: Response) {
   const { data: rawDeposit } = await supabase.from('deposits').select('*').eq('id', req.params.id).maybeSingle();
   if (!rawDeposit) {
     res.status(404).json({ error: 'Deposit not found' });
@@ -1147,6 +1223,9 @@ router.delete('/deposits/:id/reject', async (req, res) => {
     return;
   }
 
+  const rawReason = req.body?.reason ?? req.body?.reject_reason ?? req.query?.reason ?? '';
+  const rejectReason = String(rawReason || '').trim().slice(0, 400);
+
   if (deposit.status === 'pending') {
     const rejectUpdate: any = {
       status: 'rejected',
@@ -1154,6 +1233,10 @@ router.delete('/deposits/:id/reject', async (req, res) => {
       verified_by_worker_name: callerDisplayName,
       updated_at: new Date().toISOString(),
     };
+    if (rejectReason) {
+      rejectUpdate.reject_reason = rejectReason;
+    }
+
     let { data: claimed, error: updErr } = await supabase
       .from('deposits')
       .update(rejectUpdate)
@@ -1162,24 +1245,49 @@ router.delete('/deposits/:id/reject', async (req, res) => {
       .select('id')
       .maybeSingle();
 
-    if (updErr && isMissingRoutingColumnError(updErr)) {
-      delete rejectUpdate.verified_by_worker_id;
-      delete rejectUpdate.verified_by_worker_name;
-      const retry = await supabase
+    if (updErr && (isMissingRoutingColumnError(updErr) || isMissingDepositMetaColumnError(updErr))) {
+      const missingRouting = isMissingRoutingColumnError(updErr);
+      if (missingRouting) {
+        delete rejectUpdate.verified_by_worker_id;
+        delete rejectUpdate.verified_by_worker_name;
+      }
+      if (isMissingDepositMetaColumnError(updErr)) {
+        delete rejectUpdate.reject_reason;
+      }
+      let retry = await supabase
         .from('deposits')
         .update(rejectUpdate)
         .eq('id', req.params.id)
         .eq('status', 'pending')
         .select('id')
         .maybeSingle();
+      if (retry.error && (isMissingRoutingColumnError(retry.error) || isMissingDepositMetaColumnError(retry.error))) {
+        delete rejectUpdate.verified_by_worker_id;
+        delete rejectUpdate.verified_by_worker_name;
+        delete rejectUpdate.reject_reason;
+        retry = await supabase
+          .from('deposits')
+          .update(rejectUpdate)
+          .eq('id', req.params.id)
+          .eq('status', 'pending')
+          .select('id')
+          .maybeSingle();
+      }
       claimed = retry.data;
       updErr = retry.error;
       if (claimed) {
-        await saveDepositWorkerFallback(req.params.id, {
-          verified_by_worker_id: callerId,
-          verified_by_worker_name: callerDisplayName,
-        });
+        if (missingRouting) {
+          await saveDepositWorkerFallback(req.params.id, {
+            verified_by_worker_id: callerId,
+            verified_by_worker_name: callerDisplayName,
+          });
+        }
+        if (rejectReason) {
+          await saveDepositMetaFallback(req.params.id, { reject_reason: rejectReason });
+        }
       }
+    } else if (!updErr && claimed && rejectReason) {
+      saveDepositMetaFallback(req.params.id, { reject_reason: rejectReason }).catch(() => {});
     }
 
     if (updErr) {
@@ -1187,11 +1295,14 @@ router.delete('/deposits/:id/reject', async (req, res) => {
       return;
     }
     if (claimed) {
-      // Completely delete the notification message from the Telegram bot for all workers
+      // Remove notification message from Telegram bot for all workers
       deleteBotNotificationMessages('deposit', req.params.id).catch(e => console.error('bot message delete error:', e));
 
       try {
-        const msg = `❌ *Deposit Rejected*\n\nYour deposit of *${Number(deposit.amount).toLocaleString('en-US')} ETB* could not be verified and has been rejected.\n\nIf you believe this is an error, please contact support with your receipt.`;
+        const reasonBlock = rejectReason
+          ? `\n\n📝 *Reason / ምክንያት:* ${rejectReason}`
+          : '';
+        const msg = `❌ *Deposit Rejected*\n\nYour deposit of *${Number(deposit.amount).toLocaleString('en-US')} ETB* could not be verified and has been rejected.${reasonBlock}\n\nIf you believe this is an error, please contact support with your receipt.`;
         await fetch(`https://api.telegram.org/bot${process.env.BOT_TOKEN}/sendMessage`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1202,7 +1313,52 @@ router.delete('/deposits/:id/reject', async (req, res) => {
       }
     }
   }
-  res.json({ success: true });
+  res.json({ success: true, reject_reason: rejectReason || null });
+}
+
+router.delete('/deposits/:id/reject', handleRejectDeposit);
+router.post('/deposits/:id/reject', handleRejectDeposit);
+
+// ADMIN-ONLY: Permanently delete a rejected deposit from the database
+router.delete('/deposits/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    const userRole = (req as any).userRole;
+    if (userRole !== 'admin') {
+      res.status(403).json({ error: 'Only Admin can permanently delete rejected deposits.' });
+      return;
+    }
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from('deposits')
+      .select('id, status')
+      .eq('id', req.params.id)
+      .maybeSingle();
+
+    if (fetchErr || !existing) {
+      res.status(404).json({ error: 'Deposit not found.' });
+      return;
+    }
+    if (existing.status !== 'rejected') {
+      res.status(400).json({ error: 'Only rejected deposits can be permanently deleted.' });
+      return;
+    }
+
+    const { error: delErr } = await supabase
+      .from('deposits')
+      .delete()
+      .eq('id', req.params.id)
+      .eq('status', 'rejected');
+
+    if (delErr) {
+      res.status(500).json({ error: delErr.message });
+      return;
+    }
+
+    await removeDepositMetaFallback(req.params.id);
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to delete rejected deposit.' });
+  }
 });
 
 // List deposit methods for Direct Deposit (prioritizes calling worker's own methods first)

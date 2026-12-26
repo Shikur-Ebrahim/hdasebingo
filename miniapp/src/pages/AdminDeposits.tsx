@@ -19,6 +19,9 @@ import {
   Search,
   Send,
   Users,
+  Trash2,
+  Edit3,
+  AlertTriangle,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
@@ -31,6 +34,8 @@ interface DepositRequest {
   id: string;
   telegram_id: string;
   amount: number;
+  original_amount?: number | null;
+  reject_reason?: string | null;
   screenshot_url?: string;
   transaction_ref?: string;
   assigned_worker_id?: string | null;
@@ -43,6 +48,14 @@ interface DepositRequest {
   deposit_methods: { type: string; name: string; logo_url: string } | null;
   users: { first_name: string; username: string } | null;
 }
+
+const QUICK_REJECT_REASONS = [
+  'Invalid screenshot / ትክክለኛ ያልሆነ ስክሪንሾት',
+  'FT / Ref number not found / የFT ቁጥር አልተገኘም',
+  'Wrong amount / የተሳሳተ መጠን',
+  'Duplicate receipt / ተደጋጋሚ ደረሰኝ',
+  'Payment not received / ክፍያ አልደረሰም',
+];
 
 interface DepositWorkerOption {
   telegram_id: string;
@@ -289,19 +302,24 @@ export default function AdminDeposits() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [processingId, setProcessingId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'pending' | 'approved'>('pending');
+  const [activeTab, setActiveTab] = useState<'pending' | 'approved' | 'rejected'>('pending');
   const [timeFilter, setTimeFilter] = useState('today');
   const [searchInput, setSearchInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [pendingCount, setPendingCount] = useState(0);
+  const [rejectedCount, setRejectedCount] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
   const [copiedRefId, setCopiedRefId] = useState<string | null>(null);
   const [depositWorkers, setDepositWorkers] = useState<DepositWorkerOption[]>([]);
   const [transferTargetDep, setTransferTargetDep] = useState<DepositRequest | null>(null);
   const [reassigningWorkerId, setReassigningWorkerId] = useState<string | null>(null);
+  const [approveModalDep, setApproveModalDep] = useState<DepositRequest | null>(null);
+  const [approveAmountInput, setApproveAmountInput] = useState('');
+  const [rejectModalDep, setRejectModalDep] = useState<DepositRequest | null>(null);
+  const [rejectReasonInput, setRejectReasonInput] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const searchTimerRef = useRef<any>(null);
 
@@ -362,9 +380,11 @@ export default function AdminDeposits() {
         setTotal(Array.isArray(data) ? items.length : Number(data.total || 0));
         if (!Array.isArray(data)) {
           setPendingCount(Number(data.pendingCount ?? 0));
+          setRejectedCount(Number(data.rejectedCount ?? 0));
           setHasMore(Boolean(data.hasMore));
         } else {
           setPendingCount(items.filter(d => d.status === 'pending').length);
+          setRejectedCount(items.filter(d => d.status === 'rejected').length);
           setHasMore(false);
         }
         setPage(targetPage);
@@ -393,20 +413,40 @@ export default function AdminDeposits() {
     return <div className="p-10 text-center font-bold text-slate-600">Access Denied</div>;
   }
 
-  const handleApprove = async (id: string) => {
+  const openApproveModal = (dep: DepositRequest) => {
+    setApproveModalDep(dep);
+    setApproveAmountInput(String(dep.amount ?? ''));
+  };
+
+  const handleConfirmApprove = async () => {
+    if (!approveModalDep) return;
+    const id = approveModalDep.id;
+    const parsedAmt = Number(approveAmountInput);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      alert('Please enter a valid positive amount.');
+      return;
+    }
+
     setProcessingId(id);
     try {
       const res = await fetch(`${API_URL}/admin/deposits/${id}/approve`, {
         method: 'POST',
-        headers: getHeaders(),
+        headers: { ...getHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approved_amount: parsedAmt }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setDeposits((prev) => prev.filter((d) => d.id !== id));
         setPendingCount((c) => Math.max(0, c - 1));
         setTotal((t) => Math.max(0, t - 1));
+        setApproveModalDep(null);
+        const editedNote =
+          data.original_amount && Number(data.original_amount) !== Number(data.approved_amount)
+            ? ` (edited from ${Number(data.original_amount).toLocaleString('en-US')} ETB)`
+            : '';
+        showToast(`✅ Approved ${parsedAmt.toLocaleString('en-US')} ETB${editedNote}`);
       } else {
-        const err = await res.json();
-        alert('Error: ' + err.error);
+        alert('Error: ' + (data.error || 'Failed to approve'));
       }
     } catch (err: any) {
       alert('Failed: ' + err.message);
@@ -415,20 +455,67 @@ export default function AdminDeposits() {
     }
   };
 
-  const handleReject = async (id: string) => {
+  const openRejectModal = (dep: DepositRequest) => {
+    setRejectModalDep(dep);
+    setRejectReasonInput('');
+  };
+
+  const handleConfirmReject = async () => {
+    if (!rejectModalDep) return;
+    const id = rejectModalDep.id;
+    const reason = rejectReasonInput.trim();
+    if (!reason) {
+      alert('Please enter or select a rejection reason so the user knows why.');
+      return;
+    }
+
     setProcessingId(id);
     try {
       const res = await fetch(`${API_URL}/admin/deposits/${id}/reject`, {
-        method: 'DELETE',
-        headers: getHeaders(),
+        method: 'POST',
+        headers: { ...getHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setDeposits((prev) => prev.filter((d) => d.id !== id));
         setPendingCount((c) => Math.max(0, c - 1));
+        setRejectedCount((c) => c + 1);
         setTotal((t) => Math.max(0, t - 1));
+        setRejectModalDep(null);
+        setRejectReasonInput('');
+        showToast('❌ Deposit rejected & saved to Rejected tab');
       } else {
-        const err = await res.json();
-        alert('Error: ' + err.error);
+        alert('Error: ' + (data.error || 'Failed to reject'));
+      }
+    } catch (err: any) {
+      alert('Failed: ' + err.message);
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleAdminDeleteRejected = async (dep: DepositRequest) => {
+    if (user?.role !== 'admin') return;
+    const confirmed = window.confirm(
+      `Permanently delete this rejected deposit (${Number(dep.amount || 0).toLocaleString('en-US')} ETB from ${dep.users?.first_name || dep.telegram_id}) from the database? This cannot be undone.`
+    );
+    if (!confirmed) return;
+
+    setProcessingId(dep.id);
+    try {
+      const res = await fetch(`${API_URL}/admin/deposits/${dep.id}`, {
+        method: 'DELETE',
+        headers: getHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setDeposits((prev) => prev.filter((d) => d.id !== dep.id));
+        setRejectedCount((c) => Math.max(0, c - 1));
+        setTotal((t) => Math.max(0, t - 1));
+        showToast('🗑️ Rejected deposit deleted from database');
+      } else {
+        alert('Error: ' + (data.error || 'Failed to delete'));
       }
     } catch (err: any) {
       alert('Failed: ' + err.message);
@@ -513,6 +600,188 @@ export default function AdminDeposits() {
       {toastMsg && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white text-xs font-black px-4 py-2.5 rounded-full shadow-xl border border-white/15 animate-in fade-in whitespace-nowrap">
           {toastMsg}
+        </div>
+      )}
+
+      {/* Approve Deposit Modal — Edit Amount Before Crediting (Audited) */}
+      {approveModalDep && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-0 sm:p-4 animate-in fade-in duration-150"
+          onClick={() => processingId !== approveModalDep.id && setApproveModalDep(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 shadow-2xl space-y-3.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1.5 rounded-full bg-slate-200 mx-auto -mt-1 sm:hidden" />
+            <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-emerald-600">
+                  <Edit3 size={14} />
+                  <span className="text-[10px] font-black uppercase tracking-wider">Verify &amp; Credit Balance</span>
+                </div>
+                <h3 className="text-base font-black text-slate-900 leading-tight mt-0.5">
+                  Approve Deposit
+                </h3>
+                <p className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                  {approveModalDep.users?.first_name || 'User'} • Requested:{' '}
+                  <strong className="text-slate-800">
+                    {Number(approveModalDep.amount || 0).toLocaleString('en-US')} ETB
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={processingId === approveModalDep.id}
+                onClick={() => setApproveModalDep(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 shrink-0"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-black text-slate-700 block">
+                Approved Amount (ETB) — editable if receipt differs
+              </label>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                min="1"
+                value={approveAmountInput}
+                onChange={(e) => setApproveAmountInput(e.target.value)}
+                className="w-full bg-emerald-50/70 border-2 border-emerald-300 focus:border-emerald-600 rounded-2xl px-4 py-3 text-xl font-black text-emerald-700 text-center outline-none"
+              />
+              {Number(approveAmountInput) > 0 &&
+                Math.abs(Number(approveAmountInput) - Number(approveModalDep.amount || 0)) > 0.001 && (
+                  <p className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-3 py-1.5">
+                    ⚠️ Edited from {Number(approveModalDep.amount || 0).toLocaleString('en-US')} ETB →{' '}
+                    <strong>{Number(approveAmountInput).toLocaleString('en-US')} ETB</strong>. Both user balance &amp; Financial Audit will record{' '}
+                    {Number(approveAmountInput).toLocaleString('en-US')} ETB.
+                  </p>
+                )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                disabled={processingId === approveModalDep.id}
+                onClick={() => setApproveModalDep(null)}
+                className="py-3 rounded-2xl bg-slate-100 text-slate-700 font-black text-sm active:scale-95 transition-all"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={processingId === approveModalDep.id || !(Number(approveAmountInput) > 0)}
+                onClick={handleConfirmApprove}
+                className="py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm shadow-md active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center gap-1.5"
+              >
+                <CheckCircle2 size={16} />
+                <span>
+                  {processingId === approveModalDep.id
+                    ? 'Approving...'
+                    : `Approve ${Number(approveAmountInput || 0).toLocaleString('en-US')}`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Reject Deposit Modal — Keeps Row in DB & Sends Reason to User */}
+      {rejectModalDep && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs p-0 sm:p-4 animate-in fade-in duration-150"
+          onClick={() => processingId !== rejectModalDep.id && setRejectModalDep(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 shadow-2xl space-y-3.5 max-h-[88vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1.5 rounded-full bg-slate-200 mx-auto -mt-1 sm:hidden" />
+            <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-rose-600">
+                  <AlertTriangle size={14} />
+                  <span className="text-[10px] font-black uppercase tracking-wider">Saved in Rejected Tab</span>
+                </div>
+                <h3 className="text-base font-black text-slate-900 leading-tight mt-0.5">
+                  Reject Deposit
+                </h3>
+                <p className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                  {rejectModalDep.users?.first_name || 'User'} •{' '}
+                  <strong className="text-rose-600">
+                    {Number(rejectModalDep.amount || 0).toLocaleString('en-US')} ETB
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={processingId === rejectModalDep.id}
+                onClick={() => setRejectModalDep(null)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 shrink-0"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-[10.5px] font-black text-slate-500 uppercase tracking-wide">
+                Quick Reasons
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_REJECT_REASONS.map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setRejectReasonInput(r)}
+                    className={`text-[10.5px] font-bold px-2.5 py-1.5 rounded-xl border text-left transition-all ${
+                      rejectReasonInput === r
+                        ? 'bg-rose-600 text-white border-rose-600'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-rose-300'
+                    }`}
+                  >
+                    {r}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-black text-slate-700 block">
+                Rejection Reason (shown to user) *
+              </label>
+              <textarea
+                rows={3}
+                placeholder="Write why this deposit was rejected..."
+                value={rejectReasonInput}
+                onChange={(e) => setRejectReasonInput(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 focus:border-rose-500 rounded-2xl px-3 py-2.5 text-xs font-semibold text-slate-800 outline-none resize-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                disabled={processingId === rejectModalDep.id}
+                onClick={() => setRejectModalDep(null)}
+                className="py-3 rounded-2xl bg-slate-100 text-slate-700 font-black text-sm active:scale-95 transition-all"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={processingId === rejectModalDep.id || !rejectReasonInput.trim()}
+                onClick={handleConfirmReject}
+                className="py-3 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-black text-sm shadow-md active:scale-95 transition-all disabled:opacity-50 flex items-center justify-center gap-1.5"
+              >
+                <XCircle size={16} />
+                <span>{processingId === rejectModalDep.id ? 'Rejecting...' : 'Reject Deposit'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -661,10 +930,10 @@ export default function AdminDeposits() {
       </div>
 
       {/* Tabs */}
-      <div className="flex bg-white px-4 py-3 space-x-2 border-b border-gray-100">
+      <div className="flex bg-white px-3 py-3 space-x-1.5 border-b border-gray-100">
         <button
           onClick={() => setActiveTab('pending')}
-          className={`flex-1 py-2 font-bold text-sm rounded-xl transition-colors ${
+          className={`flex-1 py-2 font-bold text-xs rounded-xl transition-colors ${
             activeTab === 'pending'
               ? 'bg-yellow-400 text-yellow-950 shadow-sm'
               : 'bg-slate-50 text-slate-500 hover:bg-slate-100'
@@ -674,13 +943,23 @@ export default function AdminDeposits() {
         </button>
         <button
           onClick={() => setActiveTab('approved')}
-          className={`flex-1 py-2 font-bold text-sm rounded-xl transition-colors ${
+          className={`flex-1 py-2 font-bold text-xs rounded-xl transition-colors ${
             activeTab === 'approved'
               ? 'bg-emerald-400 text-emerald-950 shadow-sm'
               : 'bg-slate-50 text-slate-500 hover:bg-slate-100'
           }`}
         >
-          Approved History
+          Approved
+        </button>
+        <button
+          onClick={() => setActiveTab('rejected')}
+          className={`flex-1 py-2 font-bold text-xs rounded-xl transition-colors ${
+            activeTab === 'rejected'
+              ? 'bg-rose-500 text-white shadow-sm'
+              : 'bg-slate-50 text-slate-500 hover:bg-slate-100'
+          }`}
+        >
+          Rejected{rejectedCount > 0 ? ` (${rejectedCount})` : ''}
         </button>
       </div>
 
@@ -751,11 +1030,13 @@ export default function AdminDeposits() {
               <CheckCircle2 size={28} />
             </div>
             <p className="text-slate-600 font-bold text-lg">
-              {activeTab === 'pending' ? 'All Clear!' : 'No History'}
+              {activeTab === 'pending' ? 'All Clear!' : activeTab === 'rejected' ? 'No Rejected Deposits' : 'No History'}
             </p>
             <p className="text-slate-400 text-sm font-medium mt-1">
               {activeTab === 'pending'
                 ? 'No pending deposits to review.'
+                : activeTab === 'rejected'
+                ? 'Rejected deposits will appear here with their reason.'
                 : 'No approved deposits yet.'}
             </p>
           </div>
@@ -832,10 +1113,15 @@ export default function AdminDeposits() {
 
                     {/* Right — Amount */}
                     <div className="text-right flex-shrink-0">
-                      <p className="font-black text-xl text-emerald-600">
+                      <p className={`font-black text-xl ${dep.status === 'rejected' ? 'text-rose-600' : 'text-emerald-600'}`}>
                         {dep.amount.toLocaleString('en-US')}
                       </p>
                       <p className="text-xs font-bold text-slate-400">ETB</p>
+                      {dep.original_amount && Math.abs(Number(dep.original_amount) - Number(dep.amount)) > 0.001 && (
+                        <p className="text-[9.5px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 mt-0.5 whitespace-nowrap">
+                          Req: {Number(dep.original_amount).toLocaleString('en-US')}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -939,7 +1225,7 @@ export default function AdminDeposits() {
                     )}
                     <div className="grid grid-cols-2">
                       <button
-                        onClick={() => handleReject(dep.id)}
+                        onClick={() => openRejectModal(dep)}
                         disabled={isProcessing}
                         className="flex items-center justify-center space-x-2 py-3.5 text-rose-600 font-black text-sm bg-rose-50 hover:bg-rose-100 transition-colors border-r border-gray-100 disabled:opacity-40"
                       >
@@ -947,7 +1233,7 @@ export default function AdminDeposits() {
                         <span>Reject</span>
                       </button>
                       <button
-                        onClick={() => handleApprove(dep.id)}
+                        onClick={() => openApproveModal(dep)}
                         disabled={isProcessing}
                         className="flex items-center justify-center space-x-2 py-3.5 text-emerald-600 font-black text-sm bg-emerald-50 hover:bg-emerald-100 transition-colors disabled:opacity-40"
                       >
@@ -961,6 +1247,39 @@ export default function AdminDeposits() {
                         )}
                       </button>
                     </div>
+                  </div>
+                ) : activeTab === 'rejected' ? (
+                  <div className="bg-rose-50/80 border-t border-rose-100 px-4 py-2.5 space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-rose-700 font-black flex items-center space-x-1.5">
+                        <XCircle size={16} />
+                        <span>Rejected</span>
+                      </span>
+                      {dep.updated_at && (
+                        <span className="text-[11px] font-bold text-rose-700 font-mono">
+                          {formatExactTime(dep.updated_at)}
+                        </span>
+                      )}
+                    </div>
+                    {dep.reject_reason && (
+                      <div className="bg-white border border-rose-200 rounded-xl px-3 py-2 text-rose-800 font-semibold text-[11px] leading-snug">
+                        <span className="text-[9.5px] font-black uppercase text-rose-500 block mb-0.5">
+                          Rejection Reason
+                        </span>
+                        {dep.reject_reason}
+                      </div>
+                    )}
+                    {user?.role === 'admin' && (
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={() => handleAdminDeleteRejected(dep)}
+                        className="w-full py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-xs flex items-center justify-center gap-1.5 active:scale-95 transition-all disabled:opacity-50"
+                      >
+                        <Trash2 size={13} />
+                        <span>{isProcessing ? 'Deleting...' : 'Delete Permanently (Admin)'}</span>
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="bg-emerald-50/80 border-t border-emerald-100 px-4 py-2.5 flex items-center justify-between text-xs">

@@ -3,13 +3,15 @@ import { ArrowLeft, Clock, CheckCircle2, XCircle, ArrowDownToLine, Receipt, Chev
 import { Link, useNavigate } from 'react-router-dom';
 import { useGameStore } from '../store/gameStore';
 import { t } from '../lib/translations';
-import WebApp from '@twa-dev/sdk';
+import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 interface Deposit {
   id: string;
   amount: number;
+  original_amount?: number | null;
+  reject_reason?: string | null;
   status: 'pending' | 'approved' | 'rejected';
   created_at: string;
   screenshot_url?: string;
@@ -36,12 +38,8 @@ export default function DepositHistory() {
   useEffect(() => {
     const fetchHistory = async () => {
       try {
-        const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
         const res = await fetch(`${API_URL}/deposit/history`, {
-          headers: {
-            'Content-Type': 'application/json',
-            'x-telegram-init-data': initData
-          }
+          headers: getAuthHeaders(false),
         });
         if (res.ok) {
           const data = await res.json();
@@ -134,10 +132,31 @@ export default function DepositHistory() {
                     </div>
 
                     <div className="text-right pl-2 shrink-0">
-                      <p className="font-black text-slate-800 dark:text-slate-100 text-base">+{deposit.amount.toLocaleString('en-US')}</p>
+                      <p className={`font-black text-base ${deposit.status === 'rejected' ? 'text-rose-600' : 'text-slate-800 dark:text-slate-100'}`}>
+                        {deposit.status === 'rejected' ? '' : '+'}{deposit.amount.toLocaleString('en-US')}
+                      </p>
                       <p className="text-[10px] font-bold text-slate-400">ETB</p>
+                      {deposit.status === 'approved' &&
+                        deposit.original_amount &&
+                        Math.abs(Number(deposit.original_amount) - Number(deposit.amount)) > 0.001 && (
+                          <p className="text-[9px] font-bold text-amber-600 dark:text-amber-400 mt-0.5">
+                            {language === 'am' ? `የተጠየቀው: ${Number(deposit.original_amount).toLocaleString('en-US')}` : `Req: ${Number(deposit.original_amount).toLocaleString('en-US')}`}
+                          </p>
+                        )}
                     </div>
                   </div>
+
+                  {/* Rejection Reason */}
+                  {deposit.status === 'rejected' && deposit.reject_reason && (
+                    <div className="mx-4 mb-2.5 p-2.5 bg-rose-50 dark:bg-rose-950/40 rounded-xl border border-rose-200 dark:border-rose-800/60">
+                      <p className="text-[9.5px] font-black uppercase tracking-wider text-rose-600 dark:text-rose-400 mb-0.5">
+                        {language === 'am' ? 'ያልጸደቀበት ምክንያት' : 'Rejection Reason'}
+                      </p>
+                      <p className="text-xs font-bold text-rose-800 dark:text-rose-200 leading-snug">
+                        {deposit.reject_reason}
+                      </p>
+                    </div>
+                  )}
 
                   {/* FT / Transaction Ref badge */}
                   {(() => {

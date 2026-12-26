@@ -10,6 +10,7 @@ import {
   saveDepositWorkerFallback,
   trackUserDepositOpen,
 } from '../services/workerRouting';
+import { enrichDepositsWithMeta } from '../services/depositMeta';
 
 const router = Router();
 
@@ -181,7 +182,8 @@ router.get('/history', async (req: AuthRequest, res) => {
     .limit(20);
 
   if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json(data);
+  const enriched = await enrichDepositsWithMeta(data || []);
+  res.json(enriched);
 });
 
 export default router;
