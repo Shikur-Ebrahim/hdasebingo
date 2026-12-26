@@ -13,8 +13,10 @@ import {
   enrichDepositMethodsWithWorkers,
   enrichDepositsWithWorkerRouting,
   getEatHourNow,
+  getWorkerShiftSchedulesMap,
   isMethodActiveAtEatHour,
   isMissingRoutingColumnError,
+  isTimeInWorkerSchedule,
   normalizeMethodSchedule,
   resolveWorkerDisplayName,
   saveDepositWorkerFallback,
@@ -742,7 +744,11 @@ router.get('/deposits', async (req, res) => {
       }
       if (includeWorkerDbFilter && effectiveWorkerFilter) {
         if (userRole === 'worker') {
-          q = q.or(`assigned_worker_id.eq.${effectiveWorkerFilter},assigned_worker_id.is.null`);
+          if (status === 'rejected' || status === 'approved') {
+            q = q.or(`assigned_worker_id.eq.${effectiveWorkerFilter},verified_by_worker_id.eq.${effectiveWorkerFilter}`);
+          } else {
+            q = q.or(`assigned_worker_id.eq.${effectiveWorkerFilter},assigned_worker_id.is.null`);
+          }
         } else {
           q = q.eq('assigned_worker_id', effectiveWorkerFilter);
         }
@@ -784,7 +790,7 @@ router.get('/deposits', async (req, res) => {
       let rq = supabase.from('deposits').select('id', { count: 'exact', head: true }).eq('status', 'rejected');
       if (includeWorkerDbFilter && effectiveWorkerFilter) {
         if (userRole === 'worker') {
-          rq = rq.or(`assigned_worker_id.eq.${effectiveWorkerFilter},assigned_worker_id.is.null`);
+          rq = rq.or(`assigned_worker_id.eq.${effectiveWorkerFilter},verified_by_worker_id.eq.${effectiveWorkerFilter}`);
         } else {
           rq = rq.eq('assigned_worker_id', effectiveWorkerFilter);
         }
@@ -792,6 +798,7 @@ router.get('/deposits', async (req, res) => {
       return rq;
     };
 
+    let usedRoutingFallback = false;
     let [listRes, pendingRes, rejectedRes] = await Promise.all([
       buildQuery(true, true),
       buildPendingCountQuery(true),
@@ -799,6 +806,7 @@ router.get('/deposits', async (req, res) => {
     ]);
 
     if (listRes.error && isMissingRoutingColumnError(listRes.error)) {
+      usedRoutingFallback = true;
       // Fallback if migration 049 columns aren't created yet
       [listRes, pendingRes, rejectedRes] = await Promise.all([
         buildQuery(true, false, true),
@@ -828,19 +836,31 @@ router.get('/deposits', async (req, res) => {
     let items = await enrichDepositsWithWorkerRouting(listRes.data || []);
     items = await enrichDepositsWithMeta(items);
     if (effectiveWorkerFilter) {
-      items = items.filter(d =>
-        userRole === 'worker'
-          ? (!d.assigned_worker_id || String(d.assigned_worker_id) === effectiveWorkerFilter)
-          : String(d.assigned_worker_id || '') === effectiveWorkerFilter
-      );
+      items = items.filter(d => {
+        const assignedId = String(d.assigned_worker_id || '');
+        const verifiedId = String(d.verified_by_worker_id || '');
+        if (userRole === 'worker') {
+          if (d.status === 'pending') {
+            return !assignedId || assignedId === effectiveWorkerFilter;
+          }
+          return assignedId === effectiveWorkerFilter || verifiedId === effectiveWorkerFilter;
+        }
+        return assignedId === effectiveWorkerFilter;
+      });
     }
-    const total = listRes.count || items.length;
+    const total = usedRoutingFallback && effectiveWorkerFilter ? items.length : (listRes.count || items.length);
+    const pendingCount = usedRoutingFallback && effectiveWorkerFilter && status === 'pending'
+      ? items.length
+      : (pendingRes.count ?? 0);
+    const rejectedCount = usedRoutingFallback && effectiveWorkerFilter && status === 'rejected'
+      ? items.length
+      : (rejectedRes.count ?? 0);
 
     res.json({
       items,
       total,
-      pendingCount: pendingRes.count ?? 0,
-      rejectedCount: rejectedRes.count ?? 0,
+      pendingCount,
+      rejectedCount,
       page: pageNum,
       limit: limitNum,
       hasMore: from + (listRes.data || []).length < total,
@@ -1916,47 +1936,95 @@ router.get('/withdrawals', async (req, res) => {
     const timeRange = getTimeFilterRangeIso(time);
     const matchedTids = search ? await findMatchingUserTelegramIds(search) : [];
     const cleanSearch = search.replace(/[,()]/g, '').trim();
+    const userRole = (req as any).userRole;
+    const callerId = String((req as any).callerTelegramId || '');
+    const isWorker = userRole === 'worker' && Boolean(callerId);
+    const filterByWorkerShift = isWorker && (status === 'pending' || status === 'all');
+    const filterByWorkerApproved = isWorker && (status === 'approved' || status === 'rejected');
 
-    let wQuery = supabase
-      .from('withdrawals')
-      .select('*, withdrawal_methods(type, logo_url)', { count: 'exact' });
+    const buildWithdrawalQuery = (includeVerifiedDbFilter: boolean, applyRange: boolean) => {
+      let wQuery = supabase
+        .from('withdrawals')
+        .select('*, withdrawal_methods(type, logo_url)', { count: 'exact' });
 
-    if (isPaginated && status && status !== 'all') {
-      wQuery = wQuery.eq('status', status);
-    }
-    if (timeRange.from) {
-      wQuery = wQuery.gte('created_at', timeRange.from);
-    }
-    if (timeRange.to) {
-      wQuery = wQuery.lt('created_at', timeRange.to);
-    }
-    if (cleanSearch) {
-      const orParts: string[] = [
-        `telegram_id.ilike.%${cleanSearch}%`,
-        `account_name.ilike.%${cleanSearch}%`,
-        `account_number.ilike.%${cleanSearch}%`,
-      ];
-      if (matchedTids.length > 0) {
-        orParts.push(`telegram_id.in.(${matchedTids.map(id => `"${id}"`).join(',')})`);
+      if (isPaginated && status && status !== 'all') {
+        wQuery = wQuery.eq('status', status);
       }
-      const numVal = Number(cleanSearch);
-      if (!isNaN(numVal) && numVal > 0) {
-        orParts.push(`amount.eq.${numVal}`);
+      if (includeVerifiedDbFilter && filterByWorkerApproved) {
+        wQuery = wQuery.eq('verified_by_worker_id', callerId);
       }
-      wQuery = wQuery.or(orParts.join(','));
-    }
+      if (timeRange.from) {
+        wQuery = wQuery.gte('created_at', timeRange.from);
+      }
+      if (timeRange.to) {
+        wQuery = wQuery.lt('created_at', timeRange.to);
+      }
+      if (cleanSearch) {
+        const orParts: string[] = [
+          `telegram_id.ilike.%${cleanSearch}%`,
+          `account_name.ilike.%${cleanSearch}%`,
+          `account_number.ilike.%${cleanSearch}%`,
+        ];
+        if (matchedTids.length > 0) {
+          orParts.push(`telegram_id.in.(${matchedTids.map(id => `"${id}"`).join(',')})`);
+        }
+        const numVal = Number(cleanSearch);
+        if (!isNaN(numVal) && numVal > 0) {
+          orParts.push(`amount.eq.${numVal}`);
+        }
+        wQuery = wQuery.or(orParts.join(','));
+      }
 
-    const [listRes, feeSettings, pendingRes] = await Promise.all([
-      wQuery.order('created_at', { ascending: false }).range(from, to),
+      const ordered = wQuery.order('created_at', { ascending: false });
+      return applyRange ? ordered.range(from, to) : ordered.limit(200);
+    };
+
+    const schedulesPromise = isWorker ? getWorkerShiftSchedulesMap() : Promise.resolve(null);
+    const pendingQueryPromise = isPaginated
+      ? (isWorker
+          ? supabase.from('withdrawals').select('id, created_at').eq('status', 'pending').limit(500)
+          : supabase.from('withdrawals').select('id', { count: 'exact', head: true }).eq('status', 'pending'))
+      : Promise.resolve({ count: 0, data: [] });
+
+    let [listRes, feeSettings, pendingRes, schedulesMap] = await Promise.all([
+      buildWithdrawalQuery(true, !filterByWorkerShift),
       getWithdrawalFeeSettings(),
-      isPaginated
-        ? supabase.from('withdrawals').select('id', { count: 'exact', head: true }).eq('status', 'pending')
-        : Promise.resolve({ count: 0 }),
+      pendingQueryPromise,
+      schedulesPromise,
     ]);
+
+    if (listRes.error && isMissingRoutingColumnError(listRes.error) && filterByWorkerApproved) {
+      listRes = await buildWithdrawalQuery(false, !filterByWorkerShift);
+    }
 
     if (listRes.error) { res.status(500).json({ error: listRes.error.message }); return; }
 
-    const withdrawals = listRes.data || [];
+    let rawWithdrawals = listRes.data || [];
+    let filteredTotal = listRes.count || 0;
+
+    if (isWorker && schedulesMap) {
+      if (filterByWorkerApproved) {
+        rawWithdrawals = rawWithdrawals.filter(
+          (w: any) => String(w.verified_by_worker_id || '') === callerId
+        );
+        if (listRes.count === null || listRes.count === undefined) {
+          filteredTotal = rawWithdrawals.length;
+        }
+      } else if (filterByWorkerShift) {
+        rawWithdrawals = rawWithdrawals.filter((w: any) => {
+          if (w.status === 'pending') {
+            return isTimeInWorkerSchedule(w.created_at, callerId, schedulesMap);
+          }
+          return String(w.verified_by_worker_id || '') === callerId;
+        });
+        filteredTotal = rawWithdrawals.length;
+        if (isPaginated) {
+          rawWithdrawals = rawWithdrawals.slice(from, to + 1);
+        }
+      }
+    }
+
+    const withdrawals = rawWithdrawals;
 
     // Enrich only the fetched page of withdrawals with user info & fees
     if (withdrawals.length > 0) {
@@ -1993,11 +2061,17 @@ router.get('/withdrawals', async (req, res) => {
       return;
     }
 
-    const total = listRes.count || 0;
+    const computedPendingCount = isWorker && schedulesMap && Array.isArray((pendingRes as any).data)
+      ? (pendingRes as any).data.filter((p: any) =>
+          isTimeInWorkerSchedule(p.created_at, callerId, schedulesMap)
+        ).length
+      : Number((pendingRes as any).count ?? 0);
+
+    const total = filteredTotal;
     res.json({
       items: withdrawals,
       total,
-      pendingCount: (pendingRes as any).count ?? 0,
+      pendingCount: computedPendingCount,
       page: pageNum,
       limit: limitNum,
       hasMore: from + withdrawals.length < total,

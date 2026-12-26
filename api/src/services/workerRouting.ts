@@ -636,3 +636,59 @@ export async function getOrAssignUserDepositMethods(
     };
   });
 }
+
+/**
+ * Load active deposit method shift schedules grouped by worker_telegram_id.
+ * Used to scope pending withdrawals strictly to the worker on shift at the withdrawal's time (EAT).
+ */
+export async function getWorkerShiftSchedulesMap(): Promise<Map<string, MethodScheduleInfo[]>> {
+  const { data: methods } = await supabase
+    .from('deposit_methods')
+    .select('*')
+    .eq('is_active', true);
+
+  const enriched = await enrichDepositMethodsWithWorkers(methods || []);
+  const map = new Map<string, MethodScheduleInfo[]>();
+
+  for (const m of enriched) {
+    const wid = String(m.worker_telegram_id || '').trim();
+    if (!wid) continue;
+    const sched = normalizeMethodSchedule(m.start_hour, m.end_hour);
+    const list = map.get(wid) || [];
+    const exists = list.some(s => s.start_hour === sched.start_hour && s.end_hour === sched.end_hour);
+    if (!exists) {
+      list.push(sched);
+      map.set(wid, list);
+    }
+  }
+
+  return map;
+}
+
+/**
+ * Check whether a timestamp (EAT UTC+3) belongs to a specific worker's configured shift window(s).
+ */
+export function isTimeInWorkerSchedule(
+  isoTimestamp: string | null | undefined,
+  workerTelegramId: string,
+  schedulesMap: Map<string, MethodScheduleInfo[]>
+): boolean {
+  if (!workerTelegramId) return true;
+  if (schedulesMap.size === 0) return true;
+
+  const tsMs = isoTimestamp ? Date.parse(isoTimestamp) : Date.now();
+  const { hour: eatHour } = getEatHourNow(Number.isFinite(tsMs) ? tsMs : Date.now());
+  const mySchedules = schedulesMap.get(String(workerTelegramId)) || [];
+
+  if (mySchedules.length > 0) {
+    return mySchedules.some(s => isMethodActiveAtEatHour(s, eatHour));
+  }
+
+  // Worker has no assigned deposit-method shift: hide during hours covered by scheduled workers
+  for (const [, scheds] of schedulesMap) {
+    if (scheds.some(s => isMethodActiveAtEatHour(s, eatHour))) {
+      return false;
+    }
+  }
+  return true;
+}
