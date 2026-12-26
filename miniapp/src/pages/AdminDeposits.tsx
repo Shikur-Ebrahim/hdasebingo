@@ -22,6 +22,7 @@ import {
   Trash2,
   Edit3,
   AlertTriangle,
+  PhoneCall,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
@@ -46,7 +47,7 @@ interface DepositRequest {
   created_at: string;
   updated_at?: string;
   deposit_methods: { type: string; name: string; logo_url: string } | null;
-  users: { first_name: string; username: string } | null;
+  users: { first_name: string; username: string; phone_number?: string | null } | null;
 }
 
 const QUICK_REJECT_REASONS = [
@@ -1105,6 +1106,18 @@ export default function AdminDeposits() {
                                   ? `By: ${dep.verified_by_worker_name}`
                                   : `Desk: ${dep.assigned_worker_name}`}
                               </span>
+                            </div>
+                          )}
+                          {dep.users?.phone_number && (
+                            <div className="pt-1">
+                              <a
+                                href={`tel:${dep.users.phone_number.replace(/[\s()\-]/g, '')}`}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 active:scale-95 text-emerald-700 border border-emerald-200/90 text-[11px] font-black tracking-tight transition-all shadow-2xs"
+                                title="Tap to call user"
+                              >
+                                <PhoneCall size={11} className="shrink-0" />
+                                <span className="tabular-nums">{dep.users.phone_number}</span>
+                              </a>
                             </div>
                           )}
                         </div>

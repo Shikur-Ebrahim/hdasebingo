@@ -687,14 +687,14 @@ router.get('/deposits', async (req, res) => {
     if (!isPaginated) {
       let q = supabase
         .from('deposits')
-        .select('*, deposit_methods(type, name, logo_url), users!deposits_telegram_id_fkey(first_name, username)')
+        .select('*, deposit_methods(type, name, logo_url), users!deposits_telegram_id_fkey(first_name, username, phone_number)')
         .order('created_at', { ascending: false })
         .limit(200);
       if (effectiveWorkerFilter) {
         q = q.or(`assigned_worker_id.eq.${effectiveWorkerFilter},assigned_worker_id.is.null`);
       }
       let { data, error } = await q;
-      if (error && isMissingRoutingColumnError(error)) {
+      if (error && (isMissingRoutingColumnError(error) || error.message?.includes('phone_number'))) {
         const fb = await supabase
           .from('deposits')
           .select('*, deposit_methods(type, name, logo_url), users!deposits_telegram_id_fkey(first_name, username)')
@@ -725,10 +725,11 @@ router.get('/deposits', async (req, res) => {
     const matchedTids = search ? await findMatchingUserTelegramIds(search) : [];
     const cleanSearch = search.replace(/[,()]/g, '').trim();
 
-    const buildQuery = (includeTxRef: boolean, includeWorkerDbFilter: boolean) => {
+    const buildQuery = (includeTxRef: boolean, includeWorkerDbFilter: boolean, includeUserPhone = true) => {
+      const userCols = includeUserPhone ? 'first_name, username, phone_number' : 'first_name, username';
       let q = supabase
         .from('deposits')
-        .select('*, deposit_methods(type, name, logo_url), users!deposits_telegram_id_fkey(first_name, username)', { count: 'exact' });
+        .select(`*, deposit_methods(type, name, logo_url), users!deposits_telegram_id_fkey(${userCols})`, { count: 'exact' });
 
       if (status && status !== 'all') {
         q = q.eq('status', status);
@@ -800,15 +801,23 @@ router.get('/deposits', async (req, res) => {
     if (listRes.error && isMissingRoutingColumnError(listRes.error)) {
       // Fallback if migration 049 columns aren't created yet
       [listRes, pendingRes, rejectedRes] = await Promise.all([
-        buildQuery(true, false),
+        buildQuery(true, false, true),
         buildPendingCountQuery(false),
         buildRejectedCountQuery(false),
       ]);
+      if (listRes.error && listRes.error.message?.includes('phone_number')) {
+        listRes = await buildQuery(true, false, false);
+      }
       if (listRes.error && listRes.error.message?.includes('transaction_ref')) {
-        listRes = await buildQuery(false, false);
+        listRes = await buildQuery(false, false, false);
+      }
+    } else if (listRes.error && listRes.error.message?.includes('phone_number')) {
+      listRes = await buildQuery(true, true, false);
+      if (listRes.error && listRes.error.message?.includes('transaction_ref')) {
+        listRes = await buildQuery(false, true, false);
       }
     } else if (listRes.error && listRes.error.message?.includes('transaction_ref')) {
-      listRes = await buildQuery(false, true);
+      listRes = await buildQuery(false, true, true);
     }
 
     if (listRes.error) {
