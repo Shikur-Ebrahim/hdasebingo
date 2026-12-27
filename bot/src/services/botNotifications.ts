@@ -536,24 +536,13 @@ export function formatWithdrawalAlertPayloads(params: {
   accountNumber: string;
 }) {
   const displayUser = params.username ? `@${params.username.replace(/^@/, '')}` : (params.firstName || 'User');
-  const reqAmt = Number(params.amount).toLocaleString('en-US');
-  const netAmt = Number(params.netAmount).toLocaleString('en-US');
-  const feeAmt = Number(params.feeAmount).toLocaleString('en-US');
+  const payoutAmt = Number(params.feeAmount > 0 ? params.netAmount : params.amount).toLocaleString('en-US');
   const methodLabel = String(params.methodType || 'BANK').toUpperCase();
-
-  const feeHtml = params.feeAmount > 0
-    ? `\n🏷️ Fee (${params.feePercent}%): <b>${feeAmt} ETB</b>\n💵 <b>Payout to Send: ${netAmt} ETB</b>`
-    : `\n💵 <b>Payout to Send: ${reqAmt} ETB</b> (No Fee)`;
-
-  const feePlain = params.feeAmount > 0
-    ? `\n🏷️ Fee (${params.feePercent}%): ${feeAmt} ETB\n💵 Payout to Send: ${netAmt} ETB`
-    : `\n💵 Payout to Send: ${reqAmt} ETB (No Fee)`;
 
   const htmlText =
     `💸 <b>New Withdrawal Request!</b>\n\n` +
     `👤 User: ${escapeHtml(displayUser)} (ID: <code>${escapeHtml(params.telegramId)}</code>)\n` +
-    `💰 Requested: <b>${reqAmt} ETB</b>` +
-    feeHtml + `\n` +
+    `💵 <b>Payout to Send: ${payoutAmt} ETB</b>\n` +
     `🏦 Method: <b>${escapeHtml(methodLabel)}</b>\n` +
     `📝 Name: <b>${escapeHtml(params.accountName)}</b>\n` +
     `🔢 Account: <code>${escapeHtml(params.accountNumber)}</code>\n\n` +
@@ -562,8 +551,7 @@ export function formatWithdrawalAlertPayloads(params: {
   const plainText =
     `💸 New Withdrawal Request!\n\n` +
     `👤 User: ${displayUser} (ID: ${params.telegramId})\n` +
-    `💰 Requested: ${reqAmt} ETB` +
-    feePlain + `\n` +
+    `💵 Payout to Send: ${payoutAmt} ETB\n` +
     `🏦 Method: ${methodLabel}\n` +
     `📝 Name: ${params.accountName}\n` +
     `🔢 Account: ${params.accountNumber}\n\n` +
