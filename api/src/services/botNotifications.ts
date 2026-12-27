@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { getWorkerShiftSchedulesMap, isTimeInWorkerSchedule } from './workerRouting';
 
 export interface StoredBotMessage {
   chat_id: string | number;
@@ -473,11 +474,19 @@ export async function notifyWorkersWithdrawal(params: {
   if (!botToken) return;
 
   try {
-    const workerIds = await getEligibleWorkers('withdrawals');
-    if (workerIds.length === 0) {
+    const allWithdrawalWorkers = await getEligibleWorkers('withdrawals');
+    if (allWithdrawalWorkers.length === 0) {
       console.warn('[notifyWorkersWithdrawal] No active workers found for withdrawal', params.withdrawalId);
       return;
     }
+
+    // Route strictly to the worker(s) whose deposit-method schedule is active RIGHT NOW (EAT UTC+3)
+    const schedulesMap = await getWorkerShiftSchedulesMap();
+    const nowIso = new Date().toISOString();
+    const scheduledWorkers = allWithdrawalWorkers.filter((wid) =>
+      isTimeInWorkerSchedule(nowIso, wid, schedulesMap)
+    );
+    const workerIds = scheduledWorkers.length > 0 ? scheduledWorkers : allWithdrawalWorkers;
 
     const displayUser = params.username ? `@${params.username.replace(/^@/, '')}` : (params.firstName || 'User');
     const reqAmt = Number(params.amount).toLocaleString('en-US');
