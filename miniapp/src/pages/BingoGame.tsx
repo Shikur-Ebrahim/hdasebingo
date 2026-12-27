@@ -2218,7 +2218,7 @@ export default function BingoGame() {
                         : marked
                         ? 'bg-gradient-to-b from-emerald-400 via-emerald-500 to-emerald-600 text-white font-black shadow-[0_1px_2px_rgba(16,185,129,0.4),inset_0_1px_1px_rgba(255,255,255,0.8),inset_0_-1px_1px_rgba(5,150,105,0.5)] border border-emerald-400'
                         : canTap
-                        ? 'bg-white dark:bg-[#141d33] text-blue-900 dark:text-cyan-300 font-black border-2 border-blue-400 dark:border-cyan-400 ring-2 ring-blue-300/80 dark:ring-cyan-500/50 shadow-[0_0_6px_rgba(59,130,246,0.5)] animate-pulse active:scale-90 cursor-pointer'
+                        ? 'bg-gradient-to-b from-white via-[#fafbfe] to-[#ebeff8] dark:from-[#131b2e] dark:via-[#17223b] dark:to-[#0f172a] text-slate-800 dark:text-slate-200 font-bold border border-slate-200/80 dark:border-slate-700/70 shadow-[0_0.5px_1px_rgba(0,0,0,0.06),inset_0_0.5px_0_rgba(255,255,255,0.95)] active:scale-90 cursor-pointer'
                         : 'bg-gradient-to-b from-white via-[#fafbfe] to-[#ebeff8] dark:from-[#131b2e] dark:via-[#17223b] dark:to-[#0f172a] text-slate-800 dark:text-slate-200 font-bold border border-slate-200/80 dark:border-slate-700/70 shadow-[0_0.5px_1px_rgba(0,0,0,0.06),inset_0_0.5px_0_rgba(255,255,255,0.95)]'
                     }`}
                   >
