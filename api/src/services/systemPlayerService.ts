@@ -1327,6 +1327,7 @@ export class SystemPlayerService {
     emitSeatDelta({
       g: game.id,
       s: stakeAmt,
+      roomId: room.id,
       a: insertedRows.map((r: any) => Number(r.cartela_number)).filter(Boolean),
       u: totalUnique,
       p: prizePool,

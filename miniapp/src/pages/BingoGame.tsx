@@ -1278,7 +1278,7 @@ export default function BingoGame() {
     };
 
     try {
-      es = new EventSource(`${API}/bingo/seat-stream?stake=${selectedStake}`);
+      es = new EventSource(`${API}/bingo/seat-stream?room=${selectedRoomId}&stake=${selectedStake}`);
       es.onopen = () => {
         seatSseConnectedRef.current = true;
       };
@@ -1329,7 +1329,7 @@ export default function BingoGame() {
       if (flushTimer) clearTimeout(flushTimer);
       if (es) es.close();
     };
-  }, [selectedStake, game?.status, activeRtGameId]);
+  }, [selectedRoomId, selectedStake, game?.status, activeRtGameId]);
 
   useEffect(() => {
     if (!selectedStake) return;

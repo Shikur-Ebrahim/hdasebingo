@@ -1256,7 +1256,7 @@ class BingoEngine {
       // Applies ONLY if real player won AND at least one unbacked auto-bustle bot was in this game!
       // If only waiter players (backed by agent balance) were present, no extra deduction!
       // NEVER applies to HDASE BINGO official room (never deducts admin balance)
-      const isOfficialHdaseRoom = roomId === 'd7c9114a-e112-426f-8f9b-13c00050279c';
+      const isOfficialHdaseRoom = OFFICIAL_ROOM_IDS.includes(String(roomId || ''));
       if (!isWinnerSystem && autoBustleBotsCount >= 1 && roomId && !isOfficialHdaseRoom) {
         try {
           const { data: roomData } = await supabase
@@ -1265,7 +1265,7 @@ class BingoEngine {
             .eq('id', roomId)
             .maybeSingle();
 
-          const isPlatformRoom = roomData?.agent_id === '5b3ac1f4-6a29-4929-9fc4-5043c0118572' || roomData?.room_name === 'HDASE BINGO';
+          const isPlatformRoom = roomData?.agent_id === '5b3ac1f4-6a29-4929-9fc4-5043c0118572' || roomData?.room_name === 'HDASE BINGO' || roomData?.room_name === 'HDASE 100';
           if (roomData && roomData.agent_id && !isPlatformRoom) {
             const riskPercent = Number(roomData.system_players_risk_percent ?? 0);
             roomOwnerRiskAmount = Math.round(((finalPrize * riskPercent) / 100) * 100) / 100;
@@ -1383,12 +1383,12 @@ class BingoEngine {
       const winnerTelegramIds = winners.map(w => w.telegram_id).join(',');
 
       let totalRoomOwnerRisk = 0;
-      const isOfficialHdaseRoom2 = roomId === 'd7c9114a-e112-426f-8f9b-13c00050279c';
+      const isOfficialHdaseRoom2 = OFFICIAL_ROOM_IDS.includes(String(roomId || ''));
       for (const w of winners) {
         if (!w.is_system && systemPlayersCount >= 1 && roomId && !isOfficialHdaseRoom2) {
           try {
             const { data: roomData } = await supabase.from('rooms').select('room_name, agent_id, system_players_risk_percent').eq('id', roomId).maybeSingle();
-            const isPlatformRoom = roomData?.agent_id === '5b3ac1f4-6a29-4929-9fc4-5043c0118572' || roomData?.room_name === 'HDASE BINGO';
+            const isPlatformRoom = roomData?.agent_id === '5b3ac1f4-6a29-4929-9fc4-5043c0118572' || roomData?.room_name === 'HDASE BINGO' || roomData?.room_name === 'HDASE 100';
             if (roomData?.agent_id && !isPlatformRoom) {
               const riskPercent = Number(roomData.system_players_risk_percent ?? 0);
               const riskShare = Math.round(((splitPrize * riskPercent) / 100) * 100) / 100;
@@ -1761,7 +1761,7 @@ class BingoEngine {
     // If only waiter players (backed by agent balance) were present, 0 ETB extra deduction!
     // NEVER applies to HDASE BINGO official room (never deducts admin balance)
     let roomOwnerRiskAmount = 0;
-    const isOfficialHdaseManual = game.room_id === 'd7c9114a-e112-426f-8f9b-13c00050279c';
+    const isOfficialHdaseManual = OFFICIAL_ROOM_IDS.includes(String(game.room_id || ''));
     if (autoBustleBotsCount >= 1 && game.room_id && !isOfficialHdaseManual) {
       try {
         const { data: roomData } = await supabase
@@ -1770,7 +1770,7 @@ class BingoEngine {
           .eq('id', game.room_id)
           .maybeSingle();
 
-        const isPlatformRoom = roomData?.agent_id === '5b3ac1f4-6a29-4929-9fc4-5043c0118572' || roomData?.room_name === 'HDASE BINGO';
+        const isPlatformRoom = roomData?.agent_id === '5b3ac1f4-6a29-4929-9fc4-5043c0118572' || roomData?.room_name === 'HDASE BINGO' || roomData?.room_name === 'HDASE 100';
         if (roomData && roomData.agent_id && !isPlatformRoom) {
           const riskPercent = Number(roomData.system_players_risk_percent ?? 0);
           roomOwnerRiskAmount = Math.round(((finalPrize * riskPercent) / 100) * 100) / 100;

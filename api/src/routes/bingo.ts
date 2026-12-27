@@ -495,9 +495,10 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
   });
 });
 
-// ── GET /api/bingo/seat-stream ── Real-time SSE push for cartela grabs/cancels (~10ms fanout) ──
+// ── GET /api/bingo/seat-stream ── Real-time SSE push for cartela grabs/cancels (~10ms fanout, strictly room-isolated) ──
 router.get('/seat-stream', (req, res) => {
   const stake = Number(req.query.stake) || 5;
+  const roomId = resolveOfficialRoomId(req.query.room || req.query.room_id || req.query.roomId);
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
@@ -505,9 +506,9 @@ router.get('/seat-stream', (req, res) => {
   if (typeof (res as any).flushHeaders === 'function') {
     (res as any).flushHeaders();
   }
-  res.write(`:connected stake=${stake}\n\n`);
+  res.write(`:connected room=${roomId} stake=${stake}\n\n`);
 
-  const unsubscribe = subscribeSeatStream(stake, res);
+  const unsubscribe = subscribeSeatStream(roomId, stake, res);
   req.on('close', () => {
     unsubscribe();
   });
@@ -711,7 +712,7 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
       if (insertErr.code === '23505') {
         // Lost the seat race to someone else — broadcast taken seat immediately & invalidate cache
         invalidatePoolsCache(game.id);
-        emitSeatDelta({ g: game.id, s: stakeAmt, a: [seat] });
+        emitSeatDelta({ g: game.id, s: stakeAmt, roomId: game.room_id, a: [seat] });
         res.status(409).json({ error: `Cartela #${seat} is already taken! Pick another.`, seat_conflict: true }); return;
       }
       res.status(400).json({ error: `Insert error: ${insertErr.message}` }); return;
@@ -773,7 +774,7 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
       const approxPercent = approxUnique >= 3 ? Number(cfg.prize_percent || 80) : 100;
       const approxPrize = Math.floor((approxTotal * stakeAmt * approxPercent) / 100);
 
-      emitSeatDelta({ g: game.id, s: stakeAmt, a: [seat], u: approxUnique, p: approxPrize });
+      emitSeatDelta({ g: game.id, s: stakeAmt, roomId: game.room_id, a: [seat], u: approxUnique, p: approxPrize });
       res.json({
         success: true,
         server_time: new Date().toISOString(),
@@ -791,7 +792,7 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
     }
 
     const { unique_players, prizePool, newStartAt } = await syncGameTotalsToDb();
-    emitSeatDelta({ g: game.id, s: stakeAmt, a: [seat], u: unique_players, p: prizePool });
+    emitSeatDelta({ g: game.id, s: stakeAmt, roomId: game.room_id, a: [seat], u: unique_players, p: prizePool });
 
     res.json({
       success: true,
@@ -912,7 +913,7 @@ router.post('/leave', validateTelegramAuth, async (req: AuthRequest, res) => {
     engine.invalidateGamePlayersCache(game.id);
     targetedWinnerService.clearGamePlan(game.id);
     invalidatePoolsCache(game.id);
-    emitSeatDelta({ g: game.id, s: stakeAmt, r: [seat], u: unique_players, p: prizePool });
+    emitSeatDelta({ g: game.id, s: stakeAmt, roomId: game.room_id, r: [seat], u: unique_players, p: prizePool });
 
     res.json({
       success: true,

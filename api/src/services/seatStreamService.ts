@@ -3,13 +3,18 @@ import { Response } from 'express';
 export interface SeatDeltaPayload {
   g: string; // gameId
   s: number; // stake
+  roomId?: string; // room isolation key (HDASE BINGO vs HDASE 100)
   a?: number[]; // added seats
   r?: number[]; // removed seats
   u?: number; // unique_players
   p?: number; // prize_pool
 }
 
-const subscribersByStake = new Map<number, Set<Response>>();
+const DEFAULT_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
+const subscribersByRoomStake = new Map<string, Set<Response>>();
+function streamKey(roomId: string | undefined, stake: number): string {
+  return `${roomId || DEFAULT_OFFICIAL_ROOM_ID}:${stake}`;
+}
 const latestSnapshotByGame = new Map<
   string,
   {
@@ -26,7 +31,7 @@ let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 function ensureHeartbeat() {
   if (heartbeatTimer) return;
   heartbeatTimer = setInterval(() => {
-    for (const set of subscribersByStake.values()) {
+    for (const set of subscribersByRoomStake.values()) {
       for (const res of set) {
         try {
           res.write(':hb\n\n');
@@ -39,20 +44,21 @@ function ensureHeartbeat() {
   if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
 }
 
-export function subscribeSeatStream(stake: number, res: Response): () => void {
+export function subscribeSeatStream(roomId: string, stake: number, res: Response): () => void {
   ensureHeartbeat();
-  let set = subscribersByStake.get(stake);
+  const key = streamKey(roomId, stake);
+  let set = subscribersByRoomStake.get(key);
   if (!set) {
     set = new Set<Response>();
-    subscribersByStake.set(stake, set);
+    subscribersByRoomStake.set(key, set);
   }
   set.add(res);
 
   return () => {
-    const s = subscribersByStake.get(stake);
+    const s = subscribersByRoomStake.get(key);
     if (s) {
       s.delete(res);
-      if (s.size === 0) subscribersByStake.delete(stake);
+      if (s.size === 0) subscribersByRoomStake.delete(key);
     }
   };
 }
@@ -103,7 +109,8 @@ export function emitSeatDelta(payload: SeatDeltaPayload) {
     mem.updatedAt = Date.now();
   }
 
-  const subs = subscribersByStake.get(payload.s);
+  const key = streamKey(payload.roomId, payload.s);
+  const subs = subscribersByRoomStake.get(key);
   if (!subs || subs.size === 0) return;
 
   const line = `data: ${JSON.stringify(payload)}\n\n`;
