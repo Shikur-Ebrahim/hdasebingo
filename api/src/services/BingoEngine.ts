@@ -144,6 +144,9 @@ function formatGameId(id: string | null | undefined): string {
 class BingoEngine {
   private timer: ReturnType<typeof setInterval> | null = null;
   private busy = false;
+  private waitingBusy = false;
+  private watchdogBusy = false;
+  private activeRoomsCache: { time: number; rooms: any[] } | null = null;
   private playerManualModes = new Map<string, boolean>();
   private gameLastCallTime = new Map<string, number>();
   private gamePlayersCache = new Map<string, any[]>();
@@ -217,14 +220,21 @@ class BingoEngine {
   }
 
   private async step() {
-    // Official Dual-Room Mode: run ONLY Official HDASE BINGO (500 cartelas) & HDASE 100 (100 cartelas)
-    const { data: activeRooms } = await supabase
-      .from('rooms')
-      .select('id, stakes, room_name, agent_id, commission_rate, promoter_id, promoter_commission_rate, system_players_enabled, system_players_pro_level, system_players_pro_expires_at, system_players_schedule_start, system_players_schedule_end, system_players_stake_configs, system_players_risk_percent, waiter_players_enabled, waiter_players_stake_configs, system_players_night_unlocked')
-      .in('id', OFFICIAL_ROOM_IDS)
-      .eq('status', 'active');
+    const now = Date.now();
+    // 1. Cache active dual official rooms for 3s so the 300ms calling loop doesn't hammer Supabase
+    let rooms: any[] = [];
+    if (this.activeRoomsCache && (now - this.activeRoomsCache.time) < 3000) {
+      rooms = this.activeRoomsCache.rooms;
+    } else {
+      const { data: activeRooms } = await supabase
+        .from('rooms')
+        .select('id, stakes, room_name, agent_id, commission_rate, promoter_id, promoter_commission_rate, system_players_enabled, system_players_pro_level, system_players_pro_expires_at, system_players_schedule_start, system_players_schedule_end, system_players_stake_configs, system_players_risk_percent, waiter_players_enabled, waiter_players_stake_configs, system_players_night_unlocked')
+        .in('id', OFFICIAL_ROOM_IDS)
+        .eq('status', 'active');
+      rooms = activeRooms || [];
+      this.activeRoomsCache = { time: now, rooms };
+    }
 
-    const rooms = activeRooms || [];
     if (rooms.length === 0) return;
     const roomIds = rooms.map(r => r.id);
 
@@ -299,42 +309,43 @@ class BingoEngine {
       }
     }
 
-    // ── STEP A: PRIORITY 1 — LIVE CALLING GAMES ──────────────────────────────
-    // Calling games execute concurrently and with top priority.
-    // Each calling game checks its exact interval without waiting for other rooms/stakes!
-    if (callingGames.length > 0) {
-      await Promise.allSettled(callingGames.map(cg => this.handleCalling(cg)));
-    }
-
-    // ── STEP B: MISSING GAMES CREATION ────────────────────────────────────────
-    if (missingGames.length > 0) {
-      await Promise.allSettled(missingGames.map(m => this.createGame(m.roomId, m.stake)));
-    }
-
-    // ── STEP C: WAITING GAMES (READY GAMES INSTANTLY, BOT JOINS ~800ms) ──────────
-    const now = Date.now();
-    // If any waiting game's 30s countdown has reached 0: process IMMEDIATELY with 0ms delay!
+    // ── STEP A & C-READY: PRIORITY 1 — LIVE CALLING & READY-TO-START GAMES ──
+    // Run calling games and countdown-expired waiting games concurrently on the fast path.
+    // Bot-join sweeps & watchdog NEVER block ball calling or game start!
     const dueWaitingGames = waitingGames.filter(wg => {
       const sTime = new Date(wg.game.start_at).getTime();
       return sTime <= now && sTime < now + 86400000;
     });
 
-    if (dueWaitingGames.length > 0) {
-      await Promise.allSettled(dueWaitingGames.map(wg => this.handleWaiting(wg.game, wg.room)));
+    const criticalTasks: Promise<any>[] = [];
+    for (const cg of callingGames) criticalTasks.push(this.handleCalling(cg));
+    for (const wg of dueWaitingGames) criticalTasks.push(this.handleWaiting(wg.game, wg.room));
+    for (const m of missingGames) criticalTasks.push(this.createGame(m.roomId, m.stake));
+
+    if (criticalTasks.length > 0) {
+      await Promise.allSettled(criticalTasks);
     }
 
-    if (now - this.lastWaitingSweepTime >= 500) {
-      this.lastWaitingSweepTime = now;
+    // ── STEP C-BACKGROUND: WAITING BOT JOINS (NON-BLOCKING) ─────────────────
+    // Guarded by waitingBusy so slow bot inserts in one room NEVER stall calling in either room!
+    if (!this.waitingBusy && (now - this.lastWaitingSweepTime >= 650)) {
       const otherWaiting = waitingGames.filter(wg => !dueWaitingGames.includes(wg));
       if (otherWaiting.length > 0) {
-        await Promise.allSettled(otherWaiting.map(wg => this.handleWaiting(wg.game, wg.room)));
+        this.lastWaitingSweepTime = now;
+        this.waitingBusy = true;
+        Promise.allSettled(otherWaiting.map(wg => this.handleWaiting(wg.game, wg.room)))
+          .catch(() => {})
+          .finally(() => { this.waitingBusy = false; });
       }
     }
 
-    // ── STEP D: ENGINE WATCHDOG (EVERY 20 SECONDS) ────────────────────────────
-    if (now - this.lastWatchdogTime >= 20000) {
+    // ── STEP D: ENGINE WATCHDOG (NON-BLOCKING, EVERY 20 SECONDS) ────────────
+    if (!this.watchdogBusy && (now - this.lastWatchdogTime >= 20000)) {
       this.lastWatchdogTime = now;
-      await this.runEngineWatchdog(rooms);
+      this.watchdogBusy = true;
+      this.runEngineWatchdog(rooms)
+        .catch(() => {})
+        .finally(() => { this.watchdogBusy = false; });
     }
   }
 
