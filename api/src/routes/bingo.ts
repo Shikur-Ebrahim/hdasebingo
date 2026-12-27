@@ -80,8 +80,8 @@ router.get('/pools', async (req, res) => {
   const cacheKey = roomId;
   const now = Date.now();
 
-  // Return cached result if under 700ms old to protect DB & give weak connections instant responses
-  if (poolsCache[cacheKey] && (now - poolsCache[cacheKey].time) < 700) {
+  // Return cached result if under 1500ms old to reduce Supabase CPU while keeping lobby pools live
+  if (poolsCache[cacheKey] && (now - poolsCache[cacheKey].time) < 1500) {
     res.json({ pools: poolsCache[cacheKey].pools, server_time: new Date().toISOString() });
     return;
   }
@@ -170,7 +170,7 @@ async function buildCurrentSharedSnapshot(
 ): Promise<CurrentSharedSnapshot> {
   const baseQuery = supabase
     .from('bingo_games')
-    .select('*')
+    .select('id, room_id, stake, status, start_at, called_numbers, prize_pool, total_players, real_players_count, system_players_count, created_at, updated_at')
     .eq('stake', stake)
     .eq('room_id', roomId);
 
@@ -414,7 +414,7 @@ router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
   const cacheKey = `${roomId}:${stake}:${watchingGameId || ''}:${includeMatrices ? '1' : '0'}`;
   const cached = currentEndpointCache.get(cacheKey);
   let snap: CurrentSharedSnapshot;
-  const cacheTtlMs = cached?.game?.status === 'waiting' ? 220 : 450;
+  const cacheTtlMs = cached?.game?.status === 'waiting' ? 450 : 750;
 
   if (cached && Date.now() - cached.time < cacheTtlMs) {
     snap = cached;

@@ -6,7 +6,7 @@ import { recordInviterWagersForFinishedGame } from './inviterService';
 import { targetedWinnerService, selectTargetedNextNumber } from './targetedWinnerService';
 import { fetchAllPaginatedRows } from './financialAuditService';
 
-const TICK_MS = 300; // 300ms responsive tick for exact call_interval_ms execution
+const TICK_MS = 750; // Balanced 750ms tick: cuts bingo_games query load by ~60% while keeping calls & starts responsive
 export const DEFAULT_ROOM_STAKES = [5, 10, 20, 35];
 export const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
 export const HDASE_MINI_ROOM_ID = 'a100b100-0100-4100-8100-000000000100';
@@ -238,10 +238,10 @@ class BingoEngine {
     if (rooms.length === 0) return;
     const roomIds = rooms.map(r => r.id);
 
-    // 2. Fetch active non-finished games for the Official HDASE BINGO room
+    // 2. Fetch active non-finished games using explicit lean columns (avoids transferring unused JSONB/text fields)
     const { data: activeGames } = await supabase
       .from('bingo_games')
-      .select('*')
+      .select('id, room_id, stake, status, start_at, called_numbers, prize_pool, total_players, real_players_count, system_players_count, waiter_players_count, created_at, updated_at')
       .in('room_id', roomIds)
       .neq('status', 'finished')
       .order('created_at', { ascending: false });

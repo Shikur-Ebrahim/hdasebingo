@@ -381,7 +381,7 @@ export default function Home() {
     fetchPoolsRef.current = fetchPools;
     fetchPools();
 
-    pollTimer = setInterval(fetchPools, 1400);
+    pollTimer = setInterval(fetchPools, 3000);
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -400,7 +400,7 @@ export default function Home() {
           rtDebounce = setTimeout(() => {
             rtDebounce = null;
             if (isMounted) fetchPools();
-          }, 450);
+          }, 1200);
         }
       )
       .subscribe();
