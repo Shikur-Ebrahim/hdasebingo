@@ -279,11 +279,16 @@ export const useGameStore = create<GameStore>()(
         return { isDarkMode: newMode };
       }),
 
-      selectRoom: async (_roomId: string, _persistManual = true) => {
+      selectRoom: async (roomId: string, _persistManual = true) => {
         const officialId = 'd7c9114a-e112-426f-8f9b-13c00050279c';
+        const miniId = 'a100b100-0100-4100-8100-000000000100';
+        const targetId = roomId === miniId ? miniId : officialId;
+        if (typeof window !== 'undefined') {
+          try { localStorage.setItem('hdase_selected_room_id', targetId); } catch {}
+        }
         set((state) => ({
-          selectedRoomId: officialId,
-          user: state.user ? { ...state.user, room_id: officialId } : state.user,
+          selectedRoomId: targetId,
+          user: state.user ? { ...state.user, room_id: targetId } : state.user,
         }));
       },
 
@@ -330,7 +335,10 @@ export const useGameStore = create<GameStore>()(
           }
 
           if (loadedRooms && loadedRooms.length > 0) {
-            set({ rooms: loadedRooms, selectedRoomId: officialId });
+            const currentSelected = get().selectedRoomId;
+            const miniId = 'a100b100-0100-4100-8100-000000000100';
+            const keepSelected = currentSelected === miniId ? miniId : officialId;
+            set({ rooms: loadedRooms, selectedRoomId: keepSelected });
           }
         } catch (err) {
           console.error('Error fetching official room:', err);

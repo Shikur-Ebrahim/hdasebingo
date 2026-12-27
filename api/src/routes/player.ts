@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { AuthRequest, validateTelegramAuth, verifyPwaToken } from '../middleware/auth';
 import { supabase } from '../services/supabase';
 import { uploadToR2 } from '../services/r2';
-import { engine, DEFAULT_ROOM_STAKES, HDASE_OFFICIAL_ROOM_ID } from '../services/BingoEngine';
+import { engine, DEFAULT_ROOM_STAKES, HDASE_OFFICIAL_ROOM_ID, HDASE_MINI_ROOM_ID, HDASE_MINI_ROOM_MAX_CARTELAS, OFFICIAL_ROOM_IDS, resolveOfficialRoomId } from '../services/BingoEngine';
+import { systemPlayerService } from '../services/systemPlayerService';
 import { getPendingRewardForUser, claimLoyaltyReward } from '../services/loyaltyService';
 import { fetchAllPaginatedRows } from '../services/financialAuditService';
 import { fetchUnpostedRealRows, interleaveProofs } from './channelProofs';
@@ -366,10 +367,31 @@ router.get('/invited', validateTelegramAuth, async (req: AuthRequest, res) => {
   const total_earned = invitedWithRewards.reduce((sum, u) => sum + u.reward_earned, 0);
   res.json({ invited: invitedWithRewards, total_earned });
 });
+let supportContactCache: { time: number; payload: any } | null = null;
+const SUPPORT_CONTACT_KEYS = [
+  'support_username',
+  'support_phone_eth',
+  'support_phone_usa',
+  'channel_link',
+  'announcement_message',
+  'announcement_max_views',
+  'rules_popup_max_views',
+  'home_popup_video_enabled',
+  'home_popup_video_id',
+  'home_popup_video_views',
+];
+
 // Fetch support contact and channel link from settings (fallback to real admin username)
 router.get('/support-contact', async (_req, res) => {
   try {
-    const { data: allSettings } = await supabase.from('settings').select('key, value');
+    if (supportContactCache && Date.now() - supportContactCache.time < 15000) {
+      return res.json(supportContactCache.payload);
+    }
+
+    const { data: allSettings } = await supabase
+      .from('settings')
+      .select('key, value')
+      .in('key', SUPPORT_CONTACT_KEYS);
     const getSetting = (k: string, def: string) => {
       const row = allSettings?.find(s => s.key === k);
       return row ? row.value : def;
@@ -472,7 +494,7 @@ router.get('/support-contact', async (_req, res) => {
       }
     } catch {}
 
-    res.json({
+    const payload = {
       username,
       channel: getSetting('channel_link', 'https://t.me/HdasebingoG'),
       announcement_message: getSetting('announcement_message', ''),
@@ -482,7 +504,9 @@ router.get('/support-contact', async (_req, res) => {
       support_phone_eth: ethPhone,
       min_deposit: minDepositAmount,
       home_popup_video: homePopupVideo,
-    });
+    };
+    supportContactCache = { time: Date.now(), payload };
+    res.json(payload);
   } catch {
     res.json({
       username: 'Mosque_Dona',
@@ -839,8 +863,70 @@ function extractTelegramUser(req: any) {
 }
 
 let officialRoomCache: { time: number; payload: any[] } | null = null;
+const HDASE_AGENT_ID_FALLBACK = '5b3ac1f4-6a29-4929-9fc4-5043c0118572';
 
-// GET /player/rooms — Official HDASE BINGO only (lightweight 3s cache, zero heavy multi-room scans)
+async function ensureMiniRoomExists() {
+  try {
+    const { data: existing } = await supabase
+      .from('rooms')
+      .select('id')
+      .eq('id', HDASE_MINI_ROOM_ID)
+      .maybeSingle();
+    if (existing) return;
+
+    // Ensure a dedicated owner user row exists (rooms.agent_id is NOT NULL & UNIQUE)
+    const ownerTid = 'hdase_mini_100_owner';
+    let { data: ownerUser } = await supabase
+      .from('users')
+      .select('id')
+      .eq('telegram_id', ownerTid)
+      .maybeSingle();
+
+    if (!ownerUser) {
+      const { data: insertedOwner, error: ownerErr } = await supabase
+        .from('users')
+        .insert({
+          telegram_id: ownerTid,
+          first_name: 'HDASE 100',
+          username: 'hdase100_official',
+          role: 'agent',
+          status: 'active',
+        })
+        .select('id')
+        .single();
+      if (ownerErr) {
+        console.warn('[ensureMiniRoomExists] owner insert err:', ownerErr.message);
+        return;
+      }
+      ownerUser = insertedOwner;
+    }
+
+    const { error: roomErr } = await supabase.from('rooms').insert({
+      id: HDASE_MINI_ROOM_ID,
+      room_name: 'HDASE 100',
+      room_number: 2,
+      agent_id: ownerUser.id,
+      status: 'active',
+      is_pinned: true,
+      is_private: false,
+      stakes: [5, 10, 20, 50],
+      system_players_enabled: true,
+      system_players_pro_level: 1,
+      system_players_risk_percent: 0,
+      waiter_players_enabled: true,
+      updated_at: new Date().toISOString(),
+    });
+    if (roomErr) {
+      console.warn('[ensureMiniRoomExists] room insert err:', roomErr.message);
+      return;
+    }
+    systemPlayerService.seedSystemPlayersPool(HDASE_MINI_ROOM_ID, 500).catch(console.error);
+  } catch (e) {
+    console.warn('[ensureMiniRoomExists] warning:', e);
+  }
+}
+
+// GET /player/rooms — Returns Official HDASE BINGO & HDASE 100 (lightweight 3s cache)
 router.get('/rooms', async (_req, res) => {
   try {
     const now = Date.now();
@@ -848,38 +934,50 @@ router.get('/rooms', async (_req, res) => {
       return res.json({ rooms: officialRoomCache.payload });
     }
 
-    const { data: officialRoom, error } = await supabase
+    await ensureMiniRoomExists();
+
+    const { data: roomsData, error } = await supabase
       .from('rooms')
       .select('id, room_name, room_number, stakes, status, total_games, system_players_enabled, system_players_pro_level, commission_rate, is_pinned, is_private, created_at')
-      .eq('id', HDASE_OFFICIAL_ROOM_ID)
-      .maybeSingle();
+      .in('id', OFFICIAL_ROOM_IDS);
 
     if (error) throw error;
-    if (!officialRoom) {
+    if (!roomsData || roomsData.length === 0) {
       return res.json({ rooms: [] });
     }
 
     const { data: activeGames } = await supabase
       .from('bingo_games')
-      .select('total_players')
-      .eq('room_id', HDASE_OFFICIAL_ROOM_ID)
+      .select('room_id, total_players')
+      .in('room_id', OFFICIAL_ROOM_IDS)
       .in('status', ['waiting', 'calling']);
 
-    const totalPlayers = (activeGames || []).reduce((acc: number, g: any) => acc + Number(g.total_players || 0), 0);
+    const playersByRoom = new Map<string, number>();
+    for (const g of activeGames || []) {
+      const rid = String(g.room_id || '');
+      playersByRoom.set(rid, (playersByRoom.get(rid) || 0) + Number(g.total_players || 0));
+    }
 
-    const payload = [{
-      ...officialRoom,
-      stakes: (Array.isArray(officialRoom.stakes) && officialRoom.stakes.length === 4)
-        ? officialRoom.stakes.map(Number)
+    const sortedRooms = [...roomsData].sort((a, b) => {
+      if (a.id === HDASE_OFFICIAL_ROOM_ID) return -1;
+      if (b.id === HDASE_OFFICIAL_ROOM_ID) return 1;
+      return 0;
+    });
+
+    const payload = sortedRooms.map((rm) => ({
+      ...rm,
+      stakes: (Array.isArray(rm.stakes) && rm.stakes.length === 4)
+        ? rm.stakes.map(Number)
         : DEFAULT_ROOM_STAKES,
+      max_cartelas: rm.id === HDASE_MINI_ROOM_ID ? HDASE_MINI_ROOM_MAX_CARTELAS : 500,
       is_pinned: true,
       is_private: false,
-      system_players_pro_level: Number(officialRoom.system_players_pro_level || 1),
-      system_players_enabled: Boolean(officialRoom.system_players_enabled),
-      commission_rate: officialRoom.commission_rate ?? 20,
-      total_players: totalPlayers,
-      total_games: Number(officialRoom.total_games || 0),
-    }];
+      system_players_pro_level: Number(rm.system_players_pro_level || 1),
+      system_players_enabled: Boolean(rm.system_players_enabled),
+      commission_rate: rm.commission_rate ?? 20,
+      total_players: playersByRoom.get(rm.id) || 0,
+      total_games: Number(rm.total_games || 0),
+    }));
 
     officialRoomCache = { time: now, payload };
     res.json({ rooms: payload });
@@ -913,12 +1011,19 @@ router.post('/rooms/:id/enter', async (_req, res) => {
   res.json({ success: true });
 });
 
-// POST /player/room/select — always assigns Official HDASE BINGO
+// POST /player/room/select — allows switching between Official HDASE BINGO and HDASE 100
 router.post('/room/select', validateTelegramAuth, async (req: AuthRequest, res) => {
   try {
     const telegramId = req.telegramUser!.id.toString();
-    await supabase.from('users').update({ room_id: HDASE_OFFICIAL_ROOM_ID }).eq('telegram_id', telegramId);
-    res.json({ success: true, room: { id: HDASE_OFFICIAL_ROOM_ID, room_name: 'HDASE BINGO' } });
+    const targetRoomId = resolveOfficialRoomId(req.body?.room_id || req.body?.roomId);
+    await supabase.from('users').update({ room_id: targetRoomId }).eq('telegram_id', telegramId);
+    res.json({
+      success: true,
+      room: {
+        id: targetRoomId,
+        room_name: targetRoomId === HDASE_MINI_ROOM_ID ? 'HDASE 100' : 'HDASE BINGO',
+      },
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

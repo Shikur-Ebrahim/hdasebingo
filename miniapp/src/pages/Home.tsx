@@ -7,7 +7,7 @@ import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
 import LoyaltyRewardModal from '../components/LoyaltyRewardModal';
 import UserOnboardingPopup, { OnboardingPopupStatus } from '../components/UserOnboardingPopup';
-import RulesPopupModal from '../components/RulesPopupModal';
+import DualRoomPopupModal from '../components/DualRoomPopupModal';
 import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
@@ -227,15 +227,46 @@ export default function Home() {
   };
 
   const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
+  const HDASE_MINI_ROOM_ID = 'a100b100-0100-4100-8100-000000000100';
+  const { selectedRoomId: storeSelectedRoomId, selectRoom } = useGameStore();
   const serverClockOffsetRef = useRef<number>(0);
   const isPoolsPollInFlightRef = useRef<boolean>(false);
 
-  // Single Official HDASE BINGO mode
-  const activeRoom = useMemo(() => {
+  // Dual Official Room Mode: Default Official HDASE BINGO (500 cartelas) + HDASE 100 (100 cartelas)
+  const officialRoom = useMemo(() => {
     return rooms.find(r => r.id === HDASE_OFFICIAL_ROOM_ID || r.room_name?.trim().toUpperCase() === 'HDASE BINGO') || rooms[0] || null;
   }, [rooms]);
+  const miniRoom = useMemo(() => {
+    return rooms.find(r => r.id === HDASE_MINI_ROOM_ID || r.room_name?.trim().toUpperCase() === 'HDASE 100') || null;
+  }, [rooms]);
 
-  const activeRoomId = HDASE_OFFICIAL_ROOM_ID;
+  const activeRoomId = storeSelectedRoomId === HDASE_MINI_ROOM_ID ? HDASE_MINI_ROOM_ID : HDASE_OFFICIAL_ROOM_ID;
+  const activeRoom = activeRoomId === HDASE_MINI_ROOM_ID ? (miniRoom || officialRoom) : officialRoom;
+  const handleSelectHeroRoom = (targetId: string) => {
+    if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('light');
+    if (targetId !== activeRoomId) {
+      setHomeGames({});
+      setHomeTimeLeft({});
+    }
+    selectRoom(targetId);
+  };
+
+  // Accurate total players for the currently active room (prefers live sum of stake pools over stale room cache)
+  const activeRoomLivePlayers = useMemo(() => {
+    const vals = Object.values(homeGames || {});
+    if (vals.length === 0) return null;
+    return vals.reduce((acc, g) => acc + Number(g?.players || 0), 0);
+  }, [homeGames]);
+
+  const officialDisplayPlayers =
+    activeRoomId === HDASE_OFFICIAL_ROOM_ID && activeRoomLivePlayers !== null
+      ? activeRoomLivePlayers
+      : Number(officialRoom?.total_players || 0);
+
+  const miniDisplayPlayers =
+    activeRoomId === HDASE_MINI_ROOM_ID && activeRoomLivePlayers !== null
+      ? activeRoomLivePlayers
+      : Number(miniRoom?.total_players || 0);
   const activeStakes = useMemo(() => {
     if (activeRoom && Array.isArray(activeRoom.stakes) && activeRoom.stakes.length === 4) {
       return activeRoom.stakes.map(Number);
@@ -451,12 +482,12 @@ export default function Home() {
           }
         }
 
-        // Rules 3D Popup (default 2 views per user, configurable in Admin Settings → Rules Popup Max Views; 0 = off)
+        // 3D Dual-Room Guide Popup (replaces Rules popup on Home; default 2 views, uses Admin Settings rules_popup_max_views; 0 = off)
         if (!rulesPopupCheckedRef.current) {
           rulesPopupCheckedRef.current = true;
           const rawRulesMax = typeof data?.rules_popup_max_views === 'number' ? data.rules_popup_max_views : 2;
           if (rawRulesMax > 0) {
-            const rulesKey = 'rules_popup_views_v1';
+            const rulesKey = 'dual_room_popup_views_v2';
             const rulesViews = parseInt(localStorage.getItem(rulesKey) || '0', 10);
             if (rulesViews < rawRulesMax) {
               localStorage.setItem(rulesKey, String(rulesViews + 1));
@@ -711,16 +742,21 @@ export default function Home() {
         />
       )}
 
-      {/* 3D BINGO RULES POPUP (configurable max views in Admin Settings, default 2) */}
-      <RulesPopupModal
+      {/* 3D DUAL-ROOM GUIDE POPUP (replaces Rules popup on Home; default 2 views) */}
+      <DualRoomPopupModal
         isOpen={showRulesPopup}
         language={language}
+        officialRoomId={HDASE_OFFICIAL_ROOM_ID}
+        miniRoomId={HDASE_MINI_ROOM_ID}
+        activeRoomId={activeRoomId}
+        officialPlayers={officialDisplayPlayers}
+        miniPlayers={miniDisplayPlayers}
+        onSelectRoom={(targetId) => {
+          handleSelectHeroRoom(targetId);
+          setShowRulesPopup(false);
+        }}
         onClose={() => {
           setShowRulesPopup(false);
-          // Animate the bottom nav Rules button so users immediately see where Rules lives
-          try {
-            window.dispatchEvent(new CustomEvent('hdase_highlight_rules_nav'));
-          } catch {}
         }}
       />
 
@@ -1027,34 +1063,18 @@ export default function Home() {
           </button>
         )}
 
-        <Link
-          to={`/bingo/live?room=${activeRoomId}`}
-          onClick={(e) => {
-            if (!user && !WebApp?.initData) {
-              e.preventDefault();
-              setAuthModalOpen(true);
-              return;
-            }
-            if (isBalanceReady && playableBalance < minPlayableStake) {
-              e.preventDefault();
-              openInsufficientBalanceNotice(minPlayableStake);
-              return;
-            }
-            if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('medium');
-          }}
-          className="block relative rounded-2xl overflow-hidden shadow-xl h-48 sm:h-52 flex flex-col items-center justify-center border border-amber-200/50 dark:border-amber-500/25 cursor-pointer active:scale-[0.99] transition-transform"
-        >
+        <div className="block relative rounded-2xl overflow-hidden shadow-xl min-h-[206px] sm:min-h-[214px] flex flex-col justify-between border border-amber-200/60 dark:border-amber-500/30 transition-all">
           {/* Light mode warm champagne, dark mode luxury midnight blue */}
           <div className="absolute inset-0 pointer-events-none bg-gradient-to-br from-[#fffbf0] via-[#fef3c7] to-[#fffbf0] dark:from-[#090e1c] dark:via-[#131b2e] dark:to-[#0c1224]" />
           
           {/* Subtle radial glow in center */}
-          <div className="absolute inset-0 pointer-events-none bg-[radial-gradient(ellipse_at_50%_60%,rgba(251,191,36,0.18)_0%,transparent_70%)] dark:bg-[radial-gradient(ellipse_at_50%_50%,rgba(245,158,11,0.22)_0%,rgba(249,115,22,0.12)_45%,transparent_70%)]" />
+          <div className="absolute inset-0 pointer-events-none bg-[radial-gradient(ellipse_at_50%_55%,rgba(251,191,36,0.2)_0%,transparent_72%)] dark:bg-[radial-gradient(ellipse_at_50%_50%,rgba(245,158,11,0.22)_0%,rgba(16,185,129,0.12)_45%,transparent_72%)]" />
           
           {/* Top border neon accent */}
-          <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-400 via-orange-400 to-amber-400 dark:from-amber-500 dark:via-orange-500 dark:to-amber-500 shadow-[0_0_10px_rgba(245,158,11,0.4)] pointer-events-none" />
+          <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-400 via-orange-400 to-emerald-400 dark:from-amber-500 dark:via-orange-500 dark:to-emerald-500 shadow-[0_0_10px_rgba(245,158,11,0.4)] pointer-events-none" />
 
-          {/* Scrolling marquee strip — unposted real-player approved deposits & withdrawals (display only) */}
-          <div className="absolute top-1 left-0 right-0 overflow-hidden py-1.5 bg-amber-50/80 dark:bg-[#080d19]/85 border-b border-amber-200/60 dark:border-amber-500/20 pointer-events-none" style={{ top: '4px' }}>
+          {/* Scrolling marquee strip — unposted real & system player approved deposits & withdrawals */}
+          <div className="relative z-10 mt-1 overflow-hidden py-1.5 bg-amber-50/85 dark:bg-[#080d19]/85 border-b border-amber-200/60 dark:border-amber-500/20 pointer-events-none">
             {liveProofItems.length > 0 ? (() => {
               const repeatedBase = liveProofItems.length < 4
                 ? Array.from({ length: Math.ceil(4 / liveProofItems.length) }).flatMap(() => liveProofItems)
@@ -1086,35 +1106,104 @@ export default function Home() {
                 </div>
               );
             })() : (
-              <div className="flex whitespace-nowrap w-max animate-marquee">
-                {Array.from({ length: 6 }).map((_, i) => (
-                  <span key={i} className="text-amber-700 dark:text-amber-300 font-black text-[10px] uppercase tracking-[0.25em] px-5 shrink-0">
-                    🏆 {t[language].home.brandFirst} {t[language].home.brandSecond} &nbsp;·&nbsp; 🎱 {t[language].home.liveBingo} &nbsp;·&nbsp; 🔥 {t[language].home.playNow.replace(' →', '')} &nbsp;·&nbsp;
-                  </span>
-                ))}
+              <div className="flex items-center justify-center w-full px-3 text-[10px] font-black text-amber-800/80 dark:text-amber-300/80 tracking-wide gap-3">
+                <span>📥 {t[language].home.depositProofLabel}</span>
+                <span className="opacity-40">·</span>
+                <span>📤 {t[language].home.withdrawProofLabel}</span>
               </div>
             )}
           </div>
 
-          {/* Main content: LIVE BINGO, HDASE BINGO, PLAY NOW button */}
-          <div className="relative z-10 flex flex-col items-center text-center px-4 pt-6 pb-4">
-            <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 uppercase tracking-widest mb-1.5 flex items-center gap-1.5 dark:bg-emerald-950/60 dark:border dark:border-emerald-500/30 dark:px-2.5 dark:py-0.5 dark:rounded-full dark:shadow-[0_0_10px_rgba(16,185,129,0.3)]">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              {t[language].home.liveBingo}
-            </span>
-            {/* Split color title: HDASE dark, BINGO orange */}
-            <div className="mb-4 flex items-baseline gap-2">
-              <span className="text-slate-900 dark:text-white font-black text-4xl tracking-wide leading-none drop-shadow-xs dark:drop-shadow-[0_2px_12px_rgba(255,255,255,0.2)]">{t[language].home.brandFirst}</span>
-              <span className="text-orange-500 font-black text-4xl tracking-wide leading-none drop-shadow-xs dark:drop-shadow-[0_2px_14px_rgba(249,115,22,0.5)]">{t[language].home.brandSecond}</span>
-            </div>
-            <div className="bg-gradient-to-r from-orange-500 via-amber-500 to-orange-500 hover:from-orange-600 hover:to-amber-600 text-white px-9 py-2.5 rounded-full font-black text-sm shadow-[0_4px_18px_rgba(249,115,22,0.45)] border border-amber-300/30 active:scale-95 transition-all">
-              {t[language].home.playNow}
-            </div>
+          {/* ── 2 SIDE-BY-SIDE ROOM CATEGORY CARDS (OFFICIAL vs 100-CARTELA MINI ROOM) ── */}
+          <div className="relative z-10 grid grid-cols-2 gap-2.5 px-2.5 pt-2.5 pb-2 flex-1">
+            {/* LEFT: OFFICIAL HDASE BINGO (Default) */}
+            <button
+              type="button"
+              onClick={() => handleSelectHeroRoom(HDASE_OFFICIAL_ROOM_ID)}
+              className={`relative rounded-2xl p-2.5 text-left flex flex-col justify-between transition-all duration-200 cursor-pointer active:scale-[0.97] overflow-hidden border-2 ${
+                activeRoomId === HDASE_OFFICIAL_ROOM_ID
+                  ? 'bg-gradient-to-br from-amber-50 via-white to-orange-50 dark:from-[#171d2e] dark:via-[#1e263c] dark:to-[#241b12] border-amber-500 shadow-[0_8px_22px_-6px_rgba(245,158,11,0.5)]'
+                  : 'bg-white/70 dark:bg-[#0d1426]/80 border-slate-200/80 dark:border-slate-700/70 opacity-85 hover:opacity-100'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1 flex-nowrap min-w-0">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-[8px] font-black uppercase tracking-wide whitespace-nowrap shrink-0 leading-none">
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeRoomId === HDASE_OFFICIAL_ROOM_ID ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'}`} />
+                  {language === 'am' ? 'ዋና ክፍል' : 'Official'}
+                </span>
+                {activeRoomId === HDASE_OFFICIAL_ROOM_ID && (
+                  <span className="text-[7.5px] font-black px-1.5 py-0.5 rounded-full bg-amber-500 text-white shadow-xs whitespace-nowrap shrink-0 leading-none">
+                    {language === 'am' ? '✓ ተመርጧል' : '✓ ACTIVE'}
+                  </span>
+                )}
+              </div>
+
+              <div className="my-1.5">
+                <div className="text-[15px] font-black leading-tight tracking-tight">
+                  <span className="text-slate-900 dark:text-white">{t[language].home.brandFirst} </span>
+                  <span className="text-orange-500">{t[language].home.brandSecond}</span>
+                </div>
+                <p className="text-[9.5px] font-bold text-slate-500 dark:text-slate-400 mt-0.5">
+                  {language === 'am' ? '500 ካርቴላ • ትልቅ ደራሽ' : '500 Cartelas • Big Pool'}
+                </p>
+              </div>
+
+              <div className="flex items-center justify-between pt-1 border-t border-amber-200/60 dark:border-slate-700/60 text-[9.5px] font-black">
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  👥 {officialDisplayPlayers.toLocaleString('en-US')}
+                </span>
+                <span className="text-amber-700 dark:text-amber-300">
+                  {language === 'am' ? 'ክላሲክ' : 'CLASSIC'}
+                </span>
+              </div>
+            </button>
+
+            {/* RIGHT: SECOND ROOM (100-CARTELA MINI ROOM) */}
+            <button
+              type="button"
+              onClick={() => handleSelectHeroRoom(HDASE_MINI_ROOM_ID)}
+              className={`relative rounded-2xl p-2.5 text-left flex flex-col justify-between transition-all duration-200 cursor-pointer active:scale-[0.97] overflow-hidden border-2 ${
+                activeRoomId === HDASE_MINI_ROOM_ID
+                  ? 'bg-gradient-to-br from-emerald-50 via-white to-teal-50 dark:from-[#0f2422] dark:via-[#122b2b] dark:to-[#0f2027] border-emerald-500 shadow-[0_8px_22px_-6px_rgba(16,185,129,0.5)]'
+                  : 'bg-white/70 dark:bg-[#0d1426]/80 border-slate-200/80 dark:border-slate-700/70 opacity-85 hover:opacity-100'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1 flex-nowrap min-w-0">
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 text-[8px] font-black uppercase tracking-wide whitespace-nowrap shrink-0 leading-none">
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${activeRoomId === HDASE_MINI_ROOM_ID ? 'bg-emerald-500 animate-pulse' : 'bg-teal-400'}`} />
+                  {language === 'am' ? '100 ካርቴላ' : 'Mini 100'}
+                </span>
+                {activeRoomId === HDASE_MINI_ROOM_ID && (
+                  <span className="text-[7.5px] font-black px-1.5 py-0.5 rounded-full bg-emerald-500 text-white shadow-xs whitespace-nowrap shrink-0 leading-none">
+                    {language === 'am' ? '✓ ተመርጧል' : '✓ ACTIVE'}
+                  </span>
+                )}
+              </div>
+
+              <div className="my-1.5">
+                <div className="text-[15px] font-black leading-tight tracking-tight">
+                  <span className="text-slate-900 dark:text-white">{language === 'am' ? 'ህዳሴ ' : 'HDASE '}</span>
+                  <span className="text-emerald-600 dark:text-emerald-400">100</span>
+                </div>
+                <p className="text-[9.5px] font-bold text-slate-500 dark:text-slate-400 mt-0.5">
+                  {language === 'am' ? '100 ካርቴላ • ፈጣን ማሸነፍ' : '100 Cartelas • Fast Win'}
+                </p>
+              </div>
+
+              <div className="flex items-center justify-between pt-1 border-t border-emerald-200/60 dark:border-slate-700/60 text-[9.5px] font-black">
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  👥 {miniDisplayPlayers.toLocaleString('en-US')}
+                </span>
+                <span className="text-teal-700 dark:text-teal-300">
+                  {language === 'am' ? 'ፈጣን' : 'FAST'}
+                </span>
+              </div>
+            </button>
           </div>
 
-          {/* ── Support & Ethiopia phone numbers — bottom corners ── */}
-          <div className="absolute bottom-1.5 left-2 right-2 flex justify-between items-center pointer-events-none z-20">
-            {/* SUPPORT button — bottom left */}
+          {/* ── BOTTOM BAR: SUPPORT (left) | PLAY NOW (center) | PHONE (right) ── */}
+          <div className="relative z-20 px-2 pb-2 pt-0.5 flex items-center justify-between gap-1.5">
+            {/* SUPPORT button — left */}
             <button
               type="button"
               onClick={e => {
@@ -1129,15 +1218,36 @@ export default function Home() {
                   window.open(tgUrl, '_blank');
                 }
               }}
-              className="pointer-events-auto flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-cyan-400 via-cyan-400 to-teal-400 text-slate-950 border border-cyan-200/90 dark:border-cyan-300/40 shadow-xs active:scale-95 transition-all select-none shrink-0"
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-gradient-to-r from-cyan-400 via-cyan-400 to-teal-400 text-slate-950 border border-cyan-200/90 dark:border-cyan-300/40 shadow-xs active:scale-95 transition-all select-none shrink-0"
             >
               <Headphones size={11} className="stroke-[2.5]" />
-              <span className="text-[9.5px] font-black tracking-widest uppercase leading-none">
+              <span className="text-[9px] font-black tracking-wide uppercase leading-none">
                 {t[language].home.supportBtn}
               </span>
             </button>
 
-            {/* Ethiopia — bottom right */}
+            {/* PLAY NOW (አሁን ይጫወቱ →) — CENTER between Support and Phone */}
+            <Link
+              to={`/bingo/live?room=${activeRoomId}`}
+              onClick={(e) => {
+                if (!user && !WebApp?.initData) {
+                  e.preventDefault();
+                  setAuthModalOpen(true);
+                  return;
+                }
+                if (isBalanceReady && playableBalance < minPlayableStake) {
+                  e.preventDefault();
+                  openInsufficientBalanceNotice(minPlayableStake);
+                  return;
+                }
+                if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('medium');
+              }}
+              className="flex-1 text-center bg-gradient-to-r from-orange-500 via-amber-500 to-orange-500 hover:from-orange-600 hover:to-amber-600 text-white px-3 py-1.5 rounded-full font-black text-[11px] shadow-[0_4px_14px_rgba(249,115,22,0.45)] border border-amber-300/40 active:scale-95 transition-all truncate"
+            >
+              {t[language].home.playNow}
+            </Link>
+
+            {/* Ethiopia Phone — right */}
             <button
               type="button"
               onClick={e => {
@@ -1146,13 +1256,13 @@ export default function Home() {
                 if (typeof WebApp !== 'undefined') WebApp.HapticFeedback?.impactOccurred('medium');
                 window.location.href = `tel:${formatEthPhone(supportPhoneEth).replace(/[\s()\-]/g, '')}`;
               }}
-              className="pointer-events-auto flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/5 dark:bg-slate-900/80 border border-transparent dark:border-slate-700/60 text-slate-900 dark:text-slate-200 active:scale-95 active:opacity-75 transition-all shrink-0"
+              className="flex items-center gap-1 px-2 py-1.5 rounded-full bg-black/5 dark:bg-slate-900/80 border border-slate-200/70 dark:border-slate-700/60 text-slate-900 dark:text-slate-200 active:scale-95 active:opacity-75 transition-all shrink-0"
             >
-              <span className="text-[14px] leading-none" role="img" aria-label="Ethiopia">🇪🇹</span>
-              <span className="text-[10.5px] font-black leading-none tracking-tight">{formatEthPhone(supportPhoneEth)}</span>
+              <span className="text-[12px] leading-none" role="img" aria-label="Ethiopia">🇪🇹</span>
+              <span className="text-[9.5px] font-black leading-none tracking-tight">{formatEthPhone(supportPhoneEth)}</span>
             </button>
           </div>
-        </Link>
+        </div>
       </div>
 
       {/* ══════════ LIVE STAKE TABLES SECTION (SELECT MEDEB) ══════════ */}

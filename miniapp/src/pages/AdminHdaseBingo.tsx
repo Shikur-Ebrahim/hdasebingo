@@ -39,6 +39,7 @@ import {
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 const HDASE_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
+const HDASE_MINI_ROOM_ID = 'a100b100-0100-4100-8100-000000000100';
 
 interface StakeConfig {
   min: number;
@@ -645,6 +646,10 @@ export default function AdminHdaseBingo() {
                 {selectedRoomId === HDASE_ROOM_ID ? (
                   <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 uppercase tracking-wider">
                     OFFICIAL
+                  </span>
+                ) : selectedRoomId === HDASE_MINI_ROOM_ID ? (
+                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 uppercase tracking-wider">
+                    100 CARTELAS • 500 BOTS
                   </span>
                 ) : (
                   <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-indigo-100 text-indigo-800 uppercase tracking-wider">
@@ -1961,8 +1966,9 @@ export default function AdminHdaseBingo() {
               {filteredRooms.map((r, idx) => {
                 const isSelected = r.id === selectedRoomId;
                 const isOfficial = r.id === HDASE_ROOM_ID;
+                const isMini = r.id === HDASE_MINI_ROOM_ID;
                 const isPro = r.system_players_pro_level >= 1;
-                const isPriority = isOfficial || isPro;
+                const isPriority = isOfficial || isMini || isPro;
 
                 // Section divider when viewing 'all' and not searching
                 const showProHeader =

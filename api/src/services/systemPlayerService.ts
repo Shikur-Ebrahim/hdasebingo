@@ -172,6 +172,76 @@ export function generateStylizedSystemNames(count = 1000): string[] {
   return list;
 }
 
+// Separate name pool exclusively for HDASE 100 (Mini 100-cartela room) — 0% overlap with Official BOT_ROOTS
+const MINI_ROOM_ROOTS = [
+  'abraha', 'adem', 'afyaf', 'alemayehu', 'alula', 'amare', 'andualem', 'aragaw', 'asrat', 'atnafu',
+  'awol', 'ayalew', 'ayele', 'bahta', 'bekele', 'berhane', 'berhe', 'beyene', 'biniam', 'birhanu',
+  'bogale', 'dagne', 'degefu', 'demeke', 'desalegn', 'dibaba', 'dinku', 'ejigu', 'endalk', 'eshetu',
+  'fantu', 'fenta', 'fekre', 'feyisa', 'gashaw', 'gebru', 'gedion', 'gemechu', 'gessese', 'getaneh',
+  'gizaw', 'gobena', 'goshu', 'guluma', 'habtamu', 'hailu', 'hasen', 'hassen', 'ibrahim', 'imran',
+  'jemal', 'kadir', 'kalayu', 'kebret', 'kefale', 'kenea', 'kiflu', 'kinfe', 'lemma', 'liben',
+  'mamush', 'medhin', 'megersa', 'mekonen', 'melaku', 'melese', 'mengistu', 'meseret', 'mesfin', 'minilik',
+  'misael', 'mitiku', 'mohammed', 'mokenen', 'moti', 'muhammed', 'mulatu', 'nasir', 'negatu', 'nigus',
+  'olana', 'omar', 'rahel', 'sadia', 'saed', 'salim', 'seid', 'seifu', 'shewa', 'shiferaw',
+  'shukri', 'sileshi', 'simeneh', 'sisay', 'solomon', 'tadele', 'takel', 'taye', 'tefera', 'tekalign'
+];
+const MINI_ROOM_TAGS = ['mini', 'quick', 'rush', 'ace', 'nova', 'club', 'zone', 'play', 'hub', 'max', 'dash', 'bolt', 'peak', 'edge', 'wave', 'glow', 'fire', 'hero', 'champ', 'prime'];
+const MINI_ROOM_PREFIXES = ['mr', 'ms', 'xo', 'zz', 'hx', 'et', 'ab', 'kx', 'vx', 'rx'];
+const MINI_ROOM_EMOJIS = ['♠️', '♣️', '♦️', '♥️', '🎪', '🏅', '🎖️', '💠', '🔷', '🔶', '🟢', '🟣', '🟡', '🔵', '⚔️', '🛡️', '🌈', '☄️', '🪐', '🎵'];
+const MINI_ROOM_NUMS = ['12', '15', '18', '22', '25', '33', '44', '45', '50', '55', '66', '75', '81', '90', '95', '101', '202'];
+
+export function generateMiniRoomSystemNames(count = 500): string[] {
+  const officialSet = new Set(generateStylizedSystemNames(1000).map(n => n.toLowerCase()));
+  const set = new Set<string>();
+  const list: string[] = [];
+
+  const add = (name: string) => {
+    const key = name.toLowerCase();
+    if (!set.has(key) && !officialSet.has(key) && list.length < count) {
+      set.add(key);
+      list.push(name);
+    }
+  };
+
+  let cycle = 0;
+  while (list.length < count && cycle < 200) {
+    for (let i = 0; i < MINI_ROOM_ROOTS.length && list.length < count; i++) {
+      const r = MINI_ROOM_ROOTS[i];
+      const tag = MINI_ROOM_TAGS[(i + cycle * 3) % MINI_ROOM_TAGS.length];
+      const pref = MINI_ROOM_PREFIXES[(i + cycle * 5) % MINI_ROOM_PREFIXES.length];
+      const em = MINI_ROOM_EMOJIS[(i + cycle * 7) % MINI_ROOM_EMOJIS.length];
+      const num = MINI_ROOM_NUMS[(i + cycle * 11) % MINI_ROOM_NUMS.length];
+
+      const pType = (i + cycle) % 16;
+      let name = '';
+      switch (pType) {
+        case 0: name = `${cap(r)}_${tag}`; break;
+        case 1: name = `${pref}.${r}${num}`; break;
+        case 2: name = `${em}${cap(r)}~`; break;
+        case 3: name = `${cap(r)}-${num}`; break;
+        case 4: name = `${tag}${cap(r)}${num}`; break;
+        case 5: name = `~${cap(r)}_${num}`; break;
+        case 6: name = `${cap(r)}.100`; break;
+        case 7: name = `${em}${r}.${tag}`; break;
+        case 8: name = `${pref}_${cap(r)}`; break;
+        case 9: name = `${cap(r)}!${num}`; break;
+        case 10: name = `✦${cap(r)}✦`; break;
+        case 11: name = `${r}+${tag}`; break;
+        case 12: name = `${cap(r)}/${num}`; break;
+        case 13: name = `${em} ${cap(r)} ${num}`; break;
+        case 14: name = `${tag}_${r}_${num}`; break;
+        case 15: name = `${cap(r)}•${tag}`; break;
+      }
+      add(name);
+    }
+    cycle++;
+  }
+
+  return list;
+}
+
+const MINI_ROOM_ID = 'a100b100-0100-4100-8100-000000000100';
+
 // In-memory tracking of assigned target bot count per active game
 const gameBotTargets = new Map<string, number>();
 
@@ -372,6 +442,7 @@ export class SystemPlayerService {
    */
   async seedSystemPlayersPool(roomId: string, targetCount = 1000): Promise<number> {
     try {
+      const effectiveTarget = roomId === MINI_ROOM_ID ? Math.min(targetCount, 500) : targetCount;
       const { count, error } = await supabase
         .from('system_players')
         .select('*', { count: 'exact', head: true })
@@ -383,7 +454,7 @@ export class SystemPlayerService {
       }
 
       const existingCount = count || 0;
-      if (existingCount >= targetCount) {
+      if (existingCount >= effectiveTarget) {
         // Check if existing pool contains old non-stylized names (e.g. "Haile L.")
         const { data: sample } = await supabase
           .from('system_players')
@@ -394,13 +465,15 @@ export class SystemPlayerService {
         const hasOldStyle = sample?.some(b => /\b[A-Z]\.$/.test(b.first_name || ''));
         if (hasOldStyle) {
           console.log(`🤖 Detected old non-stylized names in room ${roomId}. Auto-refreshing to stylized handles...`);
-          return await this.reseedSystemPlayersPool(roomId, targetCount);
+          return await this.reseedSystemPlayersPool(roomId, effectiveTarget);
         }
         return existingCount;
       }
 
-      const needed = targetCount - existingCount;
-      const allNames = generateStylizedSystemNames(targetCount);
+      const needed = effectiveTarget - existingCount;
+      const allNames = roomId === MINI_ROOM_ID
+        ? generateMiniRoomSystemNames(effectiveTarget)
+        : generateStylizedSystemNames(effectiveTarget);
       const namesToInsert = allNames.slice(existingCount, existingCount + needed);
 
       const startTelegramId = await this.getNextSystemTelegramId();
@@ -451,10 +524,13 @@ export class SystemPlayerService {
    */
   async reseedSystemPlayersPool(roomId: string, targetCount = 1000): Promise<number> {
     try {
+      const effectiveTarget = roomId === MINI_ROOM_ID ? Math.min(targetCount, 500) : targetCount;
       // Clear old bot names for this room
       await supabase.from('system_players').delete().eq('room_id', roomId);
 
-      const allNames = generateStylizedSystemNames(targetCount);
+      const allNames = roomId === MINI_ROOM_ID
+        ? generateMiniRoomSystemNames(effectiveTarget)
+        : generateStylizedSystemNames(effectiveTarget);
       const startTelegramId = await this.getNextSystemTelegramId();
 
       const batchSize = 100;
@@ -499,7 +575,9 @@ export class SystemPlayerService {
     // is platform owned: always active, never needs pro upgrade or monthly renewal!
     if (
       room.id === 'd7c9114a-e112-426f-8f9b-13c00050279c' ||
+      room.id === MINI_ROOM_ID ||
       room.room_name === 'HDASE BINGO' ||
+      room.room_name === 'HDASE 100' ||
       room.agent_id === '5b3ac1f4-6a29-4929-9fc4-5043c0118572'
     ) {
       return true;
@@ -1039,8 +1117,10 @@ export class SystemPlayerService {
 
     if (chosenBots.length === 0) return;
 
-    // Find available seats across the full configured cartela range (ensure capacity for targetBots + real players)
-    const maxSeat = Math.max(10, Number(cfg.max_players || 300), isWaiterMode ? 10 : Math.min(2000, targetBots + 5));
+    // Find available seats across the room's configured cartela range (strictly 1..100 for HDASE 100 Mini Room)
+    const maxSeat = room.id === MINI_ROOM_ID
+      ? 100
+      : Math.max(10, Number(cfg.max_players || 300), isWaiterMode ? 10 : Math.min(2000, targetBots + 5));
     const availableSeats: number[] = [];
     for (let s = 1; s <= maxSeat; s++) {
       if (!takenSeats.has(s)) {
@@ -1053,7 +1133,9 @@ export class SystemPlayerService {
     const stakeAmt = Number(game.stake || 5);
     const isOfficialHdaseRoom =
       room.id === 'd7c9114a-e112-426f-8f9b-13c00050279c' ||
+      room.id === MINI_ROOM_ID ||
       room.room_name === 'HDASE BINGO' ||
+      room.room_name === 'HDASE 100' ||
       room.agent_id === '5b3ac1f4-6a29-4929-9fc4-5043c0118572';
 
     // If Waiter Mode & not platform room: check agent balance

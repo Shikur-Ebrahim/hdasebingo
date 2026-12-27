@@ -9,6 +9,20 @@ import { fetchAllPaginatedRows } from './financialAuditService';
 const TICK_MS = 300; // 300ms responsive tick for exact call_interval_ms execution
 export const DEFAULT_ROOM_STAKES = [5, 10, 20, 35];
 export const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
+export const HDASE_MINI_ROOM_ID = 'a100b100-0100-4100-8100-000000000100';
+export const HDASE_MINI_ROOM_MAX_CARTELAS = 100;
+export const OFFICIAL_ROOM_IDS = [HDASE_OFFICIAL_ROOM_ID, HDASE_MINI_ROOM_ID];
+
+export function resolveOfficialRoomId(raw?: unknown): string {
+  const s = String(raw || '').trim();
+  if (s === HDASE_MINI_ROOM_ID) return HDASE_MINI_ROOM_ID;
+  return HDASE_OFFICIAL_ROOM_ID;
+}
+
+export function getRoomMaxCartelas(roomId: string | null | undefined, globalMax: number): number {
+  if (roomId === HDASE_MINI_ROOM_ID) return HDASE_MINI_ROOM_MAX_CARTELAS;
+  return globalMax;
+}
 
 // Deterministic 32-bit PRNG (Mulberry32)
 function mulberry32(a: number) {
@@ -182,7 +196,7 @@ class BingoEngine {
         await supabase
           .from('bingo_games')
           .delete()
-          .neq('room_id', HDASE_OFFICIAL_ROOM_ID)
+          .not('room_id', 'in', `(${OFFICIAL_ROOM_IDS.join(',')})`)
           .eq('status', 'waiting')
           .eq('total_players', 0);
       } catch {}
@@ -203,11 +217,11 @@ class BingoEngine {
   }
 
   private async step() {
-    // Single Official Room Mode: run ONLY Official HDASE BINGO so extra rooms never make the engine busy!
+    // Official Dual-Room Mode: run ONLY Official HDASE BINGO (500 cartelas) & HDASE 100 (100 cartelas)
     const { data: activeRooms } = await supabase
       .from('rooms')
       .select('id, stakes, room_name, agent_id, commission_rate, promoter_id, promoter_commission_rate, system_players_enabled, system_players_pro_level, system_players_pro_expires_at, system_players_schedule_start, system_players_schedule_end, system_players_stake_configs, system_players_risk_percent, waiter_players_enabled, waiter_players_stake_configs, system_players_night_unlocked')
-      .eq('id', HDASE_OFFICIAL_ROOM_ID)
+      .in('id', OFFICIAL_ROOM_IDS)
       .eq('status', 'active');
 
     const rooms = activeRooms || [];

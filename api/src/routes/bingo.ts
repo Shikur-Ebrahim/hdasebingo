@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { AuthRequest, validateTelegramAuth, optionalTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
-import { generateBingoCard, getFixedCartelaMatrix, checkBingo, engine, HDASE_OFFICIAL_ROOM_ID } from '../services/BingoEngine';
+import { generateBingoCard, getFixedCartelaMatrix, checkBingo, engine, HDASE_OFFICIAL_ROOM_ID, getRoomMaxCartelas, resolveOfficialRoomId } from '../services/BingoEngine';
 import { systemPlayerService } from '../services/systemPlayerService';
 import { targetedWinnerService } from '../services/targetedWinnerService';
 import { getSettings } from './adminSettings';
@@ -74,9 +74,9 @@ async function runWithUserLock<T>(userId: string, task: () => Promise<T>): Promi
   }
 }
 
-// ── GET /api/bingo/pools ── server-side unique player count (Official HDASE BINGO only) ──
-router.get('/pools', async (_req, res) => {
-  const roomId = HDASE_OFFICIAL_ROOM_ID;
+// ── GET /api/bingo/pools ── server-side unique player count (supports Official HDASE BINGO & HDASE 100) ──
+router.get('/pools', async (req, res) => {
+  const roomId = resolveOfficialRoomId(req.query.room || req.query.room_id || req.query.roomId);
   const cacheKey = roomId;
   const now = Date.now();
 
@@ -397,7 +397,7 @@ async function buildCurrentSharedSnapshot(
     finishedWinnerSet,
     finishedParticipantSet,
     room_stakes,
-    max_players: cfg.max_players,
+    max_players: getRoomMaxCartelas(roomId, cfg.max_players),
     max_cartelas_per_user: cfg.max_cartelas_per_user,
   };
 }
@@ -407,11 +407,11 @@ async function buildCurrentSharedSnapshot(
 router.get('/current', optionalTelegramAuth, async (req: AuthRequest, res) => {
   const telegramId = req.telegramUser?.id ? req.telegramUser.id.toString() : null;
   const stake = Number(req.query.stake) || 5;
-  const roomId = HDASE_OFFICIAL_ROOM_ID;
+  const roomId = resolveOfficialRoomId(req.query.room || req.query.room_id || req.query.roomId);
   const watchingGameId = (req.query.watching_game_id as string | undefined)?.trim();
   const includeMatrices = req.query.include_matrices === '1';
 
-  const cacheKey = `${stake}:${watchingGameId || ''}:${includeMatrices ? '1' : '0'}`;
+  const cacheKey = `${roomId}:${stake}:${watchingGameId || ''}:${includeMatrices ? '1' : '0'}`;
   const cached = currentEndpointCache.get(cacheKey);
   let snap: CurrentSharedSnapshot;
   const cacheTtlMs = cached?.game?.status === 'waiting' ? 220 : 450;
@@ -518,12 +518,13 @@ router.post('/join', validateTelegramAuth, async (req: AuthRequest, res) => {
   const telegramId = req.telegramUser!.id.toString();
   return runWithUserLock(telegramId, async () => {
     const { cartela_number } = req.body;
-    const selectedRoomId = HDASE_OFFICIAL_ROOM_ID;
+    const selectedRoomId = resolveOfficialRoomId(req.body.room_id || req.body.roomId || req.query.room);
     const seat = Number(cartela_number);
     const cfg = await getSettings();
+    const roomMaxPlayers = getRoomMaxCartelas(selectedRoomId, cfg.max_players);
 
-    if (!seat || seat < 1 || seat > cfg.max_players) {
-      res.status(400).json({ error: `Pick a cartela between 1 and ${cfg.max_players}` }); return;
+    if (!seat || seat < 1 || seat > roomMaxPlayers) {
+      res.status(400).json({ error: `Pick a cartela between 1 and ${roomMaxPlayers}` }); return;
     }
 
     const requestedStake = req.body.stake || 5;

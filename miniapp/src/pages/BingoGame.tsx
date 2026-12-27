@@ -168,10 +168,18 @@ export default function BingoGame() {
   const { user, fetchUser: refreshUser, refreshBalance, subscribeToBalance, language, rooms, selectedRoomId: storeSelectedRoomId, fetchRooms, subscribeToRooms, setAuthModalOpen } = useGameStore();
 
   const urlStake = searchParams.get("stake");
-  // Official HDASE BINGO single-room mode (multi-room switching removed)
+  const urlRoom = searchParams.get("room");
+  // Official Dual-Room mode: HDASE BINGO (500 cartelas) & HDASE 100 (100 cartelas)
   const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
-  const selectedRoomId = HDASE_OFFICIAL_ROOM_ID;
-  const setSelectedRoomId = (_id: string | null) => {};
+  const HDASE_MINI_ROOM_ID = 'a100b100-0100-4100-8100-000000000100';
+  const selectedRoomId =
+    urlRoom === HDASE_MINI_ROOM_ID || (!urlRoom && storeSelectedRoomId === HDASE_MINI_ROOM_ID)
+      ? HDASE_MINI_ROOM_ID
+      : HDASE_OFFICIAL_ROOM_ID;
+  const setSelectedRoomId = (id: string | null) => {
+    const target = id === HDASE_MINI_ROOM_ID ? HDASE_MINI_ROOM_ID : HDASE_OFFICIAL_ROOM_ID;
+    useGameStore.getState().selectRoom(target);
+  };
   const [selectedStake, setSelectedStake] = useState<number | null>(urlStake ? Number(urlStake) : null);
   const [showStakeDropdown, setShowStakeDropdown] = useState(false);
   const [maxPlayers, setMaxPlayers] = useState<number>(300);

@@ -39,13 +39,23 @@ async function ensureHdaseRoomSetup() {
     const HDASE_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
     const HDASE_AGENT_ID = '5b3ac1f4-6a29-4929-9fc4-5043c0118572';
 
-    // 1. Fetch admin user from users table
-    const { data: adminUser } = await supabase
+    // 1. Fetch primary admin user from users table (explicitly exclude hdase_mini_100_owner)
+    let { data: adminUser } = await supabase
       .from('users')
       .select('id, first_name, username')
-      .or(`id.eq.${HDASE_AGENT_ID},role.eq.admin`)
-      .limit(1)
+      .eq('id', HDASE_AGENT_ID)
       .maybeSingle();
+
+    if (!adminUser) {
+      const fb = await supabase
+        .from('users')
+        .select('id, first_name, username')
+        .eq('role', 'admin')
+        .neq('telegram_id', 'hdase_mini_100_owner')
+        .limit(1)
+        .maybeSingle();
+      adminUser = fb.data;
+    }
 
     const targetAdminId = adminUser?.id || HDASE_AGENT_ID;
     const targetAdminName = adminUser?.first_name || adminUser?.username || 'Admin';

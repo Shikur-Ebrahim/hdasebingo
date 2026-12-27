@@ -4522,11 +4522,80 @@ router.post('/system-pro/requests/:id/review', async (req: AuthRequest, res: Res
 
 // ─── HDASE BINGO & ROOM SYSTEM PLAYER MANAGEMENT ─────────────────────────────
 const HDASE_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
+const HDASE_MINI_ROOM_ID = 'a100b100-0100-4100-8100-000000000100';
 const HDASE_AGENT_ID = '5b3ac1f4-6a29-4929-9fc4-5043c0118572';
 
-// GET /admin/rooms/all — list all rooms for admin room-management switcher (PRO priority sorted at top)
+async function ensureMiniRoomRecord() {
+  try {
+    const { data: existing } = await supabase
+      .from('rooms')
+      .select('*')
+      .eq('id', HDASE_MINI_ROOM_ID)
+      .maybeSingle();
+    if (existing) return existing;
+
+    const ownerTid = 'hdase_mini_100_owner';
+    let { data: ownerUser } = await supabase
+      .from('users')
+      .select('id')
+      .eq('telegram_id', ownerTid)
+      .maybeSingle();
+
+    if (!ownerUser) {
+      const { data: insertedOwner, error: ownerErr } = await supabase
+        .from('users')
+        .insert({
+          telegram_id: ownerTid,
+          first_name: 'HDASE 100',
+          username: 'hdase100_official',
+          role: 'agent',
+          status: 'active',
+        })
+        .select('id')
+        .single();
+      if (ownerErr) {
+        console.warn('[ensureMiniRoomRecord] owner insert err:', ownerErr.message);
+        return null;
+      }
+      ownerUser = insertedOwner;
+    }
+
+    const { data: created, error: createErr } = await supabase
+      .from('rooms')
+      .insert({
+        id: HDASE_MINI_ROOM_ID,
+        room_name: 'HDASE 100',
+        room_number: 2,
+        agent_id: ownerUser.id,
+        status: 'active',
+        is_pinned: true,
+        is_private: false,
+        stakes: [5, 10, 20, 50],
+        system_players_enabled: true,
+        system_players_pro_level: 1,
+        system_players_risk_percent: 0,
+        waiter_players_enabled: true,
+        updated_at: new Date().toISOString(),
+      })
+      .select()
+      .single();
+
+    if (createErr) {
+      console.warn('[ensureMiniRoomRecord] room insert err:', createErr.message);
+      return null;
+    }
+    systemPlayerService.seedSystemPlayersPool(HDASE_MINI_ROOM_ID, 500).catch(console.error);
+    return created;
+  } catch (err) {
+    console.warn('[ensureMiniRoomRecord] error:', err);
+    return null;
+  }
+}
+
+// GET /admin/rooms/all — list all rooms for admin room-management switcher (Official & HDASE 100 at top)
 router.get('/rooms/all', requireAdmin, async (_req: AuthRequest, res: Response) => {
   try {
+    await ensureMiniRoomRecord();
     const { data: allRooms, error } = await supabase
       .from('rooms')
       .select('id, room_name, status, is_pinned, stakes, system_players_enabled, system_players_pro_level, system_players_pro_expires_at')
@@ -4534,11 +4603,14 @@ router.get('/rooms/all', requireAdmin, async (_req: AuthRequest, res: Response) 
       .order('room_name', { ascending: true });
     if (error) throw error;
 
-    // Sort with Official Platform Room & PRO Rooms strictly at the top
+    // Sort with Official Platform Room & HDASE 100 Mini Room strictly at the top
     const sorted = (allRooms || []).sort((a: any, b: any) => {
       // 1. Official Platform Room first
       if (a.id === HDASE_ROOM_ID) return -1;
       if (b.id === HDASE_ROOM_ID) return 1;
+      // 2. HDASE 100 Mini Room second
+      if (a.id === HDASE_MINI_ROOM_ID) return -1;
+      if (b.id === HDASE_MINI_ROOM_ID) return 1;
 
       // 2. PRO Rooms (Level 1, Level 2, etc.) top priority
       const aPro = Number(a.system_players_pro_level || 0);
@@ -4580,9 +4652,13 @@ router.get('/hdase-room', requireAdmin, async (req: AuthRequest, res: Response) 
     }
 
     if (!room) {
-      if (targetRoomId !== HDASE_ROOM_ID) {
+      if (targetRoomId === HDASE_MINI_ROOM_ID) {
+        room = await ensureMiniRoomRecord();
+      }
+      if (!room && targetRoomId !== HDASE_ROOM_ID) {
         return res.status(404).json({ error: 'Room not found' });
       }
+      if (!room) {
 
       // Resolve admin user from users table
       const { data: adminUser } = await supabase
@@ -4619,6 +4695,7 @@ router.get('/hdase-room', requireAdmin, async (req: AuthRequest, res: Response) 
 
       if (createErr) throw createErr;
       room = newRoom;
+      }
     } else if (room.id === HDASE_ROOM_ID) {
       // Ensure agent_id is synced to admin user id for official platform room
       const { data: adminUser } = await supabase
@@ -4856,11 +4933,12 @@ router.put('/hdase-room', requireAdmin, async (req: AuthRequest, res: Response) 
   }
 });
 
-// POST /admin/hdase-room/reseed — force seed 1,000 Ethiopian bots for target room
+// POST /admin/hdase-room/reseed — force seed bots (500 distinct for HDASE 100, 1,000 for Official)
 router.post('/hdase-room/reseed', requireAdmin, async (req: AuthRequest, res: Response) => {
   try {
     const targetRoomId = (req.query.roomId || req.query.room_id || req.body?.roomId || req.body?.room_id || HDASE_ROOM_ID) as string;
-    await systemPlayerService.seedSystemPlayersPool(targetRoomId, 1000);
+    const defaultCount = targetRoomId === HDASE_MINI_ROOM_ID ? 500 : 1000;
+    await systemPlayerService.reseedSystemPlayersPool(targetRoomId, defaultCount);
     const { count } = await supabase
       .from('system_players')
       .select('*', { count: 'exact', head: true })
@@ -4868,8 +4946,8 @@ router.post('/hdase-room/reseed', requireAdmin, async (req: AuthRequest, res: Re
 
     res.json({
       success: true,
-      message: `Successfully seeded ${count || 1000} system players`,
-      bot_count: count || 1000,
+      message: `Successfully seeded ${count || defaultCount} system players`,
+      bot_count: count || defaultCount,
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
