@@ -811,6 +811,9 @@ export default function Home() {
           } else {
             setHomeBroadcastQueue([]);
             setHomeBroadcastIdx(0);
+            try {
+              window.dispatchEvent(new CustomEvent('hdase_highlight_rules_nav'));
+            } catch {}
           }
         }}
       />
