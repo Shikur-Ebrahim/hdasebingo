@@ -89,152 +89,178 @@ export function calculateWaitingDuration(targetBots: number, configuredWaitingSe
   return Math.min(120, Math.max(base, Math.round(35 + targetBots * 0.4)));
 }
 
-// Modern authentic player handles pool (featuring @, $, %, ., emojis, gaming tags, and non-repeated Ethiopian nicknames)
-const BOT_ROOTS = [
-  'miki', 'dani', 'alex', 'robel', 'natty', 'sami', 'yoni', 'teddy', 'bini', 'abdu',
-  'kaleb', 'dagi', 'aman', 'fasil', 'henok', 'ermias', 'nahom', 'brook', 'dawit', 'biruk',
-  'beti', 'hanna', 'sara', 'marta', 'tsion', 'liyu', 'helen', 'eden', 'ruth', 'feven',
-  'blen', 'genet', 'sosina', 'kalki', 'mimi', 'tigist', 'hiwi', 'mahlet', 'saron', 'ruta',
-  'hermela', 'nardos', 'meron', 'rediet', 'haset', 'lensa', 'bontu', 'hawine', 'chaltu', 'biftu',
-  'zeineb', 'rahwa', 'weyni', 'selam', 'abebe', 'kebede', 'almaz', 'chala', 'yared', 'abel',
-  'eyob', 'kibrom', 'bereket', 'surafel', 'tamirat', 'mikiyas', 'tewodros', 'desta', 'haile', 'girma',
-  'muluken', 'tesfaye', 'getachew', 'ashenafi', 'tadesse', 'kassahun', 'fikadu', 'mulugeta', 'worku', 'dereje',
-  'negash', 'endale', 'amanuel', 'fisseha', 'senay', 'bisrat', 'eskinder', 'tilahun', 'tariku', 'elias',
-  'tedros', 'nebiyu', 'dagim', 'samson', 'temesgen', 'zelalem', 'zelek', 'belay', 'belete', 'yonas'
-];
+// Authentic Ethiopian boy names pool across all regions (provided by admin)
+const ETHIOPIAN_BOY_NAMES_BY_REGION: Record<string, string[]> = {
+  Amhara: [
+    'Abebe', 'Alemayehu', 'Tadesse', 'Getachew', 'Tesfaye',
+    'Bekele', 'Kebede', 'Assefa', 'Demissie', 'Worku',
+    'Mulatu', 'Fikru', 'Mulugeta', 'Girma', 'Mengistu',
+    'Haile', 'Berhanu', 'Endale', 'Yared', 'Dawit',
+    'Solomon', 'Samuel', 'Daniel', 'Yohannes', 'Mekonnen',
+    'Kassahun', 'Sisay', 'Ayele', 'Fikre', 'Zewdu',
+    'Alemu', 'Belay', 'Tefera', 'Asmamaw', 'Getnet',
+    'Demeke', 'Eshetu', 'Tamrat', 'Melaku', 'Tewodros',
+    'Zerihun', 'Birhanu', 'Workneh', 'Fantahun', 'Nigussie',
+    'Desta', 'Abiy', 'Tilahun', 'Abreham', 'Wondimu',
+    'Teshome', 'Shiferaw', 'Wolde', 'Aklilu', 'Beyene',
+    'Gashaw', 'Yilma', 'Fekadu', 'Tesema', 'Mamo',
+    'Asefa', 'Kassa', 'Taye', 'Bulti', 'Wondwossen',
+    'Tewabe', 'Adugna', 'Asrat', 'Mekuria', 'Abate',
+    'Getahun', 'Befekadu', 'Teshager', 'Abdisa', 'Mulu',
+    'Arega', 'Yimer',
+  ],
+  Oromia: [
+    'Lammii', 'Gammachuu', 'Jaalataa', 'Caalaa', 'Galataa',
+    'Tolasaa', 'Kumsaa', 'Badhaasaa', 'Dajanee', 'Boonsaa',
+    'Gadaa', 'Roobaa', 'Elemoo', 'Leencoo', 'Dinqaa',
+    'Hirkoo', 'Tufaa', 'Boruu', 'Dhugumaa', 'Dureessaa',
+    'Fayyisaa', 'Bariisoo', 'Sanyii', 'Gutu', 'Tola',
+    'Jilo', 'Benti', 'Keno', 'Dida', 'Wako',
+    'Bultum', 'Dula', 'Bera', 'Guta', 'Chala',
+    'Falmataa', 'Jaldeessaa', 'Tolera', 'Kumsa', 'Bikila',
+    'Jemal', 'Daba', 'Abdi', 'Jibril', 'Feyisa',
+    'Gemechu', 'Bonsa', 'Diriba', 'Gudeta', 'Tufa',
+    'Hordofa', 'Lelisa', 'Boru', 'Duguma', 'Warqu',
+    'Dinku', 'Aba', 'Tolesa', 'Kebatu', 'Gonfa',
+    'Sori', 'Jara', 'Waqo', 'Gadisa', 'Bantayehu',
+    'Fikadu',
+  ],
+  Tigray: [
+    'Gebre', 'Gebremedhin', 'Gebrehiwot', 'Gebremariam', 'Gebrezgi',
+    'Hagos', 'Hailemariam', 'Hailemichael', 'Haileab', 'Tekle',
+    'Teklay', 'Mebrahtu', 'Berhe', 'Abraha', 'Atsbeha',
+    'Yemane', 'Fisseha', 'Kiros', 'Kidane', 'Tesfom',
+    'Tesfalem', 'Tsegay', 'Tewelde', 'Woldemariam', 'Woldemichael',
+    'Girmay', 'Asmelash', 'Kahsay', 'Hadush', 'Meles',
+    'Sebhat', 'Alula', 'Amanuel', 'Yonas', 'Nahom',
+    'Natnael', 'Fitsum', 'Robel', 'Mussie', 'Aregawi',
+    'Gebremichael', 'Tesfamariam', 'Weldegiorgis', 'Kiflom', 'Mihretab',
+    'Ghebreyesus', 'Berhane', 'Woldeselassie', 'Tekeste', 'Tesfay',
+    'Gebru', 'Mehari', 'Weldeab', 'Tewolde', 'Gebremeskel',
+  ],
+  Sidama: [
+    'Dagne', 'Shibiru', 'Terefe', 'Lemma', 'Badassa',
+    'Doyo', 'Gidena', 'Shalo', 'Lalo', 'Boka',
+    'Gosa', 'Kuma', 'Toma', 'Dugasa',
+  ],
+  Somali: [
+    'Ahmed', 'Mohamed', 'Hassan', 'Hussein', 'Omar',
+    'Ali', 'Yusuf', 'Ibrahim', 'Ismail', 'Abdullahi',
+    'Abdirahman', 'Abdinasir', 'Farah', 'Aden', 'Nur',
+    'Mahad', 'Liban', 'Jama', 'Warsame', 'Osman',
+    'Bashir', 'Salad', 'Sharmaarke', 'Said', 'Abdirizak',
+    'Mohamud', 'Guled', 'Barkhad', 'Ayanle', 'Mursal',
+    'Faisal', 'Khalif', 'Suleiman', 'Abdikarim', 'Yasin',
+    'Mahdi', 'Hamad', 'Salim', 'Mustafa', 'Jamal',
+    'Farhan', 'Anwar', 'Khalid', 'Nasir', 'Zakaria',
+    'Abdalla', 'Shukri', 'Salah', 'Mahmoud', 'Abdiqani',
+    'Abdirashid', 'Aweis', 'Isse', 'Nuradin', 'Bile',
+    'Dahir', 'Roble',
+  ],
+  Afar: [
+    'Mohammed', 'Abdullah', 'Moussa', 'Hamid', 'Abdulrahman',
+    'Abdallah', 'Mubarak', 'Abdulaziz', 'Salman', 'Ilyas',
+    'Abdulkarim', 'Abdulwahab', 'Abdulmalik', 'Abdulkadir',
+  ],
+  Gurage: [
+    'Elias', 'Abraham',
+  ],
+  Harari: [
+    'Abdulahi', 'Abdurahman',
+  ],
+  Gambella: [
+    'Ochan', 'Okello', 'Omod', 'Obang', 'Deng',
+    'Bol', 'Kuol', 'Thon', 'Gatluak', 'Tut',
+    'John', 'Peter', 'James', 'Simon', 'David',
+    'Joseph', 'Michael', 'Gabriel', 'Mabior', 'Malual',
+    'Makuach', 'Machar', 'Garang', 'Riek', 'Lual',
+    'Kuel', 'Biel', 'Dau', 'Nyach', 'Othow',
+    'Okwier', 'Dengdit', 'Gatwech', 'Majok', 'Manyang',
+    'Paw',
+  ],
+  OtherCommunities: [
+    'Henok', 'Yonatan', 'Kaleb', 'Mikael', 'Yosef',
+    'Mordecai', 'Zerai', 'Abel', 'Gideon', 'Nathan',
+    'Ephrem',
+  ],
+};
 
-const BOT_TAGS = ['pro', 'win', 'king', 'queen', 'star', 'lucky', 'boss', 'gold', 'cash', 'vip', 'fast', 'top', 'tiger', 'lion', 'speed', 'addis', 'ethio', 'habesha', 'bingo', 'money'];
-const BOT_EMOJIS = ['💎', '⚡', '🔥', '👑', '✨', '⭐', '🎯', '🚀', '🦁', '🏆', '💰', '🍀', '🌟', '💫', '🦅', '🎲', '💥', '🤍', '🌹', '🕊️', '💸', '🧨', '🥇', '🔮', '🎮'];
-const BOT_NUMS = ['01', '07', '10', '11', '21', '24', '77', '88', '99', '100', '777', '007', '1', '2', '3', '7', '9'];
-
-function cap(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1);
+export function getUniqueEthiopianBoyNames(): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const names of Object.values(ETHIOPIAN_BOY_NAMES_BY_REGION)) {
+    for (const raw of names) {
+      const n = raw.trim();
+      const key = n.toLowerCase();
+      if (n && !seen.has(key)) {
+        seen.add(key);
+        out.push(n);
+      }
+    }
+  }
+  return out;
 }
 
 /**
- * Generate 1,000 completely unique stylized system player handles
- * using characters like @, $, %, ., emojis, gaming nicknames, and numbers.
- * Zero duplicate names guaranteed.
+ * Generate clean, unique Ethiopian boy names (real single names first, then natural "First Father" pairs).
+ * Zero emojis, zero symbols, zero duplicates.
  */
 export function generateStylizedSystemNames(count = 1000): string[] {
-  const set = new Set<string>();
+  const base = getUniqueEthiopianBoyNames();
+  const seen = new Set<string>();
   const list: string[] = [];
 
   const add = (name: string) => {
-    if (!set.has(name) && list.length < count) {
-      set.add(name);
+    const key = name.toLowerCase();
+    if (!seen.has(key) && list.length < count) {
+      seen.add(key);
       list.push(name);
     }
   };
 
-  let cycle = 0;
-  while (list.length < count && cycle < 300) {
-    for (let i = 0; i < BOT_ROOTS.length && list.length < count; i++) {
-      const r = BOT_ROOTS[i];
-      const em = BOT_EMOJIS[(i + cycle * 3) % BOT_EMOJIS.length];
-      const tag = BOT_TAGS[(i + cycle * 5) % BOT_TAGS.length];
-      const num = BOT_NUMS[(i + cycle * 7) % BOT_NUMS.length];
+  // 1. All unique single Ethiopian boy names first
+  for (const n of base) add(n);
 
-      const pType = (i + cycle) % 25;
-      let name = '';
-      switch (pType) {
-        case 0: name = `@${r}_${num}`; break;
-        case 1: name = `${em}${cap(r)}$`; break;
-        case 2: name = `${cap(r)}%${num}`; break;
-        case 3: name = `@${r}.${tag}`; break;
-        case 4: name = `${em}${cap(r)}${em}`; break;
-        case 5: name = `${cap(r)}.x$`; break;
-        case 6: name = `@${tag}_${r}`; break;
-        case 7: name = `${cap(r)}.et%`; break;
-        case 8: name = `${cap(r)}$$`; break;
-        case 9: name = `${cap(r)}@${num}`; break;
-        case 10: name = `${tag}_${cap(r)}%`; break;
-        case 11: name = `${em} ${cap(r)}`; break;
-        case 12: name = `${cap(r)}_${num}%`; break;
-        case 13: name = `@${r}_${tag}${num}`; break;
-        case 14: name = `${cap(r)}${em}$`; break;
-        case 15: name = `★${cap(r)}★`; break;
-        case 16: name = `${cap(r)}.pro$`; break;
-        case 17: name = `🎯${cap(r)}🎯`; break;
-        case 18: name = `@${r}_win${num}`; break;
-        case 19: name = `${cap(r)}#${num}`; break;
-        case 20: name = `${em}${r}_${num}%`; break;
-        case 21: name = `@${tag}.${r}$`; break;
-        case 22: name = `${cap(r)}.win%`; break;
-        case 23: name = `💎${r}@${num}`; break;
-        case 24: name = `${cap(r)}${num}$$`; break;
+  // 2. Natural Ethiopian "First Father" combinations for remaining slots
+  for (let shift = 1; shift < base.length && list.length < count; shift++) {
+    for (let i = 0; i < base.length && list.length < count; i++) {
+      const first = base[i];
+      const father = base[(i * 7 + shift * 13) % base.length];
+      if (first !== father) {
+        add(`${first} ${father}`);
       }
-      add(name);
     }
-    cycle++;
   }
 
   return list;
 }
 
-// Separate name pool exclusively for HDASE 100 (Mini 100-cartela room) — 0% overlap with Official BOT_ROOTS
-const MINI_ROOM_ROOTS = [
-  'abraha', 'adem', 'afyaf', 'alemayehu', 'alula', 'amare', 'andualem', 'aragaw', 'asrat', 'atnafu',
-  'awol', 'ayalew', 'ayele', 'bahta', 'bekele', 'berhane', 'berhe', 'beyene', 'biniam', 'birhanu',
-  'bogale', 'dagne', 'degefu', 'demeke', 'desalegn', 'dibaba', 'dinku', 'ejigu', 'endalk', 'eshetu',
-  'fantu', 'fenta', 'fekre', 'feyisa', 'gashaw', 'gebru', 'gedion', 'gemechu', 'gessese', 'getaneh',
-  'gizaw', 'gobena', 'goshu', 'guluma', 'habtamu', 'hailu', 'hasen', 'hassen', 'ibrahim', 'imran',
-  'jemal', 'kadir', 'kalayu', 'kebret', 'kefale', 'kenea', 'kiflu', 'kinfe', 'lemma', 'liben',
-  'mamush', 'medhin', 'megersa', 'mekonen', 'melaku', 'melese', 'mengistu', 'meseret', 'mesfin', 'minilik',
-  'misael', 'mitiku', 'mohammed', 'mokenen', 'moti', 'muhammed', 'mulatu', 'nasir', 'negatu', 'nigus',
-  'olana', 'omar', 'rahel', 'sadia', 'saed', 'salim', 'seid', 'seifu', 'shewa', 'shiferaw',
-  'shukri', 'sileshi', 'simeneh', 'sisay', 'solomon', 'tadele', 'takel', 'taye', 'tefera', 'tekalign'
-];
-const MINI_ROOM_TAGS = ['mini', 'quick', 'rush', 'ace', 'nova', 'club', 'zone', 'play', 'hub', 'max', 'dash', 'bolt', 'peak', 'edge', 'wave', 'glow', 'fire', 'hero', 'champ', 'prime'];
-const MINI_ROOM_PREFIXES = ['mr', 'ms', 'xo', 'zz', 'hx', 'et', 'ab', 'kx', 'vx', 'rx'];
-const MINI_ROOM_EMOJIS = ['♠️', '♣️', '♦️', '♥️', '🎪', '🏅', '🎖️', '💠', '🔷', '🔶', '🟢', '🟣', '🟡', '🔵', '⚔️', '🛡️', '🌈', '☄️', '🪐', '🎵'];
-const MINI_ROOM_NUMS = ['12', '15', '18', '22', '25', '33', '44', '45', '50', '55', '66', '75', '81', '90', '95', '101', '202'];
-
-export function generateMiniRoomSystemNames(count = 500): string[] {
-  const officialSet = new Set(generateStylizedSystemNames(1000).map(n => n.toLowerCase()));
-  const set = new Set<string>();
+/**
+ * Generate clean, unique Ethiopian boy names exclusively for HDASE 100 (Mini room),
+ * guaranteed 0% overlap with generateStylizedSystemNames(1000).
+ */
+export function generateMiniRoomSystemNames(count = 1000): string[] {
+  const officialSet = new Set(generateStylizedSystemNames(1000).map((n) => n.toLowerCase()));
+  const base = getUniqueEthiopianBoyNames();
+  const seen = new Set<string>();
   const list: string[] = [];
 
   const add = (name: string) => {
     const key = name.toLowerCase();
-    if (!set.has(key) && !officialSet.has(key) && list.length < count) {
-      set.add(key);
+    if (!seen.has(key) && !officialSet.has(key) && list.length < count) {
+      seen.add(key);
       list.push(name);
     }
   };
 
-  let cycle = 0;
-  while (list.length < count && cycle < 200) {
-    for (let i = 0; i < MINI_ROOM_ROOTS.length && list.length < count; i++) {
-      const r = MINI_ROOM_ROOTS[i];
-      const tag = MINI_ROOM_TAGS[(i + cycle * 3) % MINI_ROOM_TAGS.length];
-      const pref = MINI_ROOM_PREFIXES[(i + cycle * 5) % MINI_ROOM_PREFIXES.length];
-      const em = MINI_ROOM_EMOJIS[(i + cycle * 7) % MINI_ROOM_EMOJIS.length];
-      const num = MINI_ROOM_NUMS[(i + cycle * 11) % MINI_ROOM_NUMS.length];
-
-      const pType = (i + cycle) % 16;
-      let name = '';
-      switch (pType) {
-        case 0: name = `${cap(r)}_${tag}`; break;
-        case 1: name = `${pref}.${r}${num}`; break;
-        case 2: name = `${em}${cap(r)}~`; break;
-        case 3: name = `${cap(r)}-${num}`; break;
-        case 4: name = `${tag}${cap(r)}${num}`; break;
-        case 5: name = `~${cap(r)}_${num}`; break;
-        case 6: name = `${cap(r)}.100`; break;
-        case 7: name = `${em}${r}.${tag}`; break;
-        case 8: name = `${pref}_${cap(r)}`; break;
-        case 9: name = `${cap(r)}!${num}`; break;
-        case 10: name = `✦${cap(r)}✦`; break;
-        case 11: name = `${r}+${tag}`; break;
-        case 12: name = `${cap(r)}/${num}`; break;
-        case 13: name = `${em} ${cap(r)} ${num}`; break;
-        case 14: name = `${tag}_${r}_${num}`; break;
-        case 15: name = `${cap(r)}•${tag}`; break;
+  for (let shift = 1; shift < base.length && list.length < count; shift++) {
+    for (let i = base.length - 1; i >= 0 && list.length < count; i--) {
+      const first = base[i];
+      const father = base[(i * 11 + shift * 17 + 5) % base.length];
+      if (first !== father) {
+        add(`${first} ${father}`);
       }
-      add(name);
     }
-    cycle++;
   }
 
   return list;
