@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Trophy,
@@ -6,10 +6,14 @@ import {
   Hand,
   Sparkles,
   Power,
+  Megaphone,
+  X,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useGameStore } from '../store/gameStore';
 import { t } from '../lib/translations';
+
+const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 interface PatternCard3D {
   id: string;
@@ -250,6 +254,31 @@ export default function Rules() {
 
   const [previewManualOn, setPreviewManualOn] = useState(false);
   const [activePatternId, setActivePatternId] = useState<string | null>(null);
+  const [announcementImages, setAnnouncementImages] = useState<Array<{ id: string; image_url: string }>>([]);
+  const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API_URL}/broadcast/home-popup`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        const rawList = Array.isArray(data?.popups)
+          ? data.popups
+          : data?.popup?.image_url
+          ? [data.popup]
+          : [];
+        setAnnouncementImages(
+          rawList
+            .filter((p: any) => p && typeof p.image_url === 'string' && p.image_url.trim())
+            .map((p: any) => ({ id: String(p.id), image_url: String(p.image_url).trim() }))
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#070b14] pb-24 text-slate-800 dark:text-slate-100 transition-colors">
@@ -365,7 +394,38 @@ export default function Rules() {
           </div>
         </div>
 
-        {/* ═══ 6 OFFICIAL 3D BINGO WINNING PATTERNS (2 SIDE-BY-SIDE) ═══ */}
+        {/* ═══ ACTIVE ANNOUNCEMENT IMAGES (permanent until deleted in Admin Broadcast) ═══ */}
+        {announcementImages.length > 0 && (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between px-0.5">
+              <h2 className="text-sm font-black text-slate-900 dark:text-white tracking-wide flex items-center gap-1.5">
+                <Megaphone size={15} className="text-orange-500" />
+                <span>{isAm ? 'ማስታወቂያዎች' : 'Announcements'}</span>
+              </h2>
+              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-orange-100 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-500/30">
+                {announcementImages.length}
+              </span>
+            </div>
+            <div className={`grid gap-2.5 ${announcementImages.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+              {announcementImages.map((img) => (
+                <button
+                  key={img.id}
+                  type="button"
+                  onClick={() => setZoomImageUrl(img.image_url)}
+                  className="group relative overflow-hidden rounded-2xl bg-slate-900/5 dark:bg-slate-900 shadow-[0_10px_24px_-8px_rgba(15,23,42,0.28)] active:scale-[0.98] transition-all cursor-pointer"
+                >
+                  <img
+                    src={img.image_url}
+                    alt="Announcement"
+                    className={`w-full object-cover ${announcementImages.length === 1 ? 'max-h-[380px] object-contain bg-black/5 dark:bg-black/40' : 'aspect-[4/5]'}`}
+                  />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* ═══ 14 OFFICIAL 3D BINGO WINNING PATTERNS (2 SIDE-BY-SIDE) ═══ */}
         <div className="space-y-3">
           <div className="flex items-center justify-between px-0.5">
             <div>
@@ -495,6 +555,31 @@ export default function Rules() {
           </div>
         </div>
       </div>
+
+      {/* Fullscreen Image Lightbox */}
+      {zoomImageUrl && (
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm animate-in fade-in duration-150"
+          onClick={() => setZoomImageUrl(null)}
+        >
+          <div className="relative max-w-[94vw] max-h-[86vh] flex flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setZoomImageUrl(null)}
+              aria-label="Close"
+              className="absolute top-2.5 right-2.5 z-10 w-8 h-8 rounded-full bg-black/65 hover:bg-black/85 text-white flex items-center justify-center shadow-lg active:scale-90 transition-all cursor-pointer"
+            >
+              <X size={18} className="stroke-[2.5]" />
+            </button>
+            <img
+              src={zoomImageUrl}
+              alt="Announcement"
+              onClick={() => setZoomImageUrl(null)}
+              className="block max-w-full max-h-[78vh] w-auto h-auto object-contain rounded-2xl shadow-2xl cursor-pointer"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
