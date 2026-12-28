@@ -36,7 +36,7 @@ const MAX_BROADCAST_IMAGES = 5;
 type SendTo = 'bot' | 'channel' | 'both' | 'home';
 type PostStatus = 'draft' | 'scheduled' | 'sending' | 'sent' | 'failed';
 type MediaType = 'image' | 'video' | null;
-type FilterTab = 'all' | 'sent' | 'scheduled' | 'draft' | 'failed';
+type FilterTab = 'all' | 'home' | 'sent' | 'scheduled' | 'draft' | 'failed';
 
 interface BroadcastMediaItem {
   url: string;
@@ -167,6 +167,7 @@ export default function AdminBroadcast() {
   // Filtered posts
   const filteredPosts = useMemo(() => {
     if (activeFilter === 'all') return posts;
+    if (activeFilter === 'home') return posts.filter(p => p.send_to === 'home');
     return posts.filter(p => p.status === activeFilter);
   }, [posts, activeFilter]);
 
@@ -174,6 +175,7 @@ export default function AdminBroadcast() {
   const counts = useMemo(() => {
     return {
       all: posts.length,
+      home: posts.filter(p => p.send_to === 'home').length,
       sent: posts.filter(p => p.status === 'sent').length,
       scheduled: posts.filter(p => p.status === 'scheduled').length,
       draft: posts.filter(p => p.status === 'draft').length,
@@ -1111,6 +1113,7 @@ export default function AdminBroadcast() {
         <div className="flex space-x-1.5 overflow-x-auto pb-1 scrollbar-none">
           {[
             { key: 'all', label: 'All', count: counts.all },
+            { key: 'home', label: 'Home Popup', count: counts.home },
             { key: 'sent', label: 'Delivered', count: counts.sent },
             { key: 'scheduled', label: 'Scheduled', count: counts.scheduled },
             { key: 'draft', label: 'Drafts', count: counts.draft },
