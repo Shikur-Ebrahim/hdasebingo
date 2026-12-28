@@ -570,7 +570,8 @@ export default function Home() {
     }
   }, [showVideoPopup, showAnnouncement, showRulesPopup, onboardingStatus, onboardingDismissedThisSession]);
 
-  // Fetch Home Broadcast Image Popups (sequential queue: first saved shows first, default 15s auto-close, 1 view)
+  // Fetch Home Broadcast Image Popups (sequential queue: first saved shows first, default 15s auto-close)
+  // Popups wait until Video/Announcement/Dual-Room popups close, and each view is counted ONLY when actually shown.
   useEffect(() => {
     let cancelled = false;
     fetch(`${API_URL}/broadcast/home-popup`)
@@ -593,11 +594,6 @@ export default function Home() {
           }
         }
         if (eligible.length > 0) {
-          // Mark the first popup as viewed immediately; subsequent ones are marked when they open
-          const first = eligible[0];
-          const firstKey = `home_bc_popup_${first.id}_${first.version}`;
-          const firstViews = parseInt(localStorage.getItem(firstKey) || '0', 10);
-          localStorage.setItem(firstKey, String(firstViews + 1));
           setHomeBroadcastQueue(eligible);
           setHomeBroadcastIdx(0);
         }
@@ -607,6 +603,28 @@ export default function Home() {
       cancelled = true;
     };
   }, []);
+
+  const canShowHomeBroadcastPopup =
+    !showVideoPopup &&
+    !showAnnouncement &&
+    !showRulesPopup &&
+    !pendingRulesPopupRef.current &&
+    !pendingAnnouncementRef.current;
+
+  const activeHomeBroadcastPopup = canShowHomeBroadcastPopup
+    ? (homeBroadcastQueue[homeBroadcastIdx] || null)
+    : null;
+
+  // Track view count ONLY when a Home Broadcast popup is actually displayed on screen
+  const countedHomePopupKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!activeHomeBroadcastPopup) return;
+    const viewKey = `home_bc_popup_${activeHomeBroadcastPopup.id}_${activeHomeBroadcastPopup.version}`;
+    if (countedHomePopupKeysRef.current.has(viewKey)) return;
+    countedHomePopupKeysRef.current.add(viewKey);
+    const currentViews = parseInt(localStorage.getItem(viewKey) || '0', 10);
+    localStorage.setItem(viewKey, String(currentViews + 1));
+  }, [activeHomeBroadcastPopup?.id, activeHomeBroadcastPopup?.version]);
 
   // Check for Pending Loyalty Reward for this player
   useEffect(() => {
@@ -783,16 +801,12 @@ export default function Home() {
         />
       )}
 
-      {/* HOME BROADCAST BORDERLESS IMAGE POPUP QUEUE (Admin Broadcast → Home Popup, first saved first, default 15s auto-close) */}
+      {/* HOME BROADCAST BORDERLESS IMAGE POPUP QUEUE (shows strictly AFTER Dual-Room popup closes, first saved first, default 15s auto-close) */}
       <HomeImagePopupModal
-        popup={homeBroadcastQueue[homeBroadcastIdx] || null}
+        popup={activeHomeBroadcastPopup}
         onClose={() => {
           const nextIdx = homeBroadcastIdx + 1;
-          const nextPopup = homeBroadcastQueue[nextIdx];
-          if (nextPopup) {
-            const nextKey = `home_bc_popup_${nextPopup.id}_${nextPopup.version}`;
-            const nextViews = parseInt(localStorage.getItem(nextKey) || '0', 10);
-            localStorage.setItem(nextKey, String(nextViews + 1));
+          if (homeBroadcastQueue[nextIdx]) {
             setHomeBroadcastIdx(nextIdx);
           } else {
             setHomeBroadcastQueue([]);
