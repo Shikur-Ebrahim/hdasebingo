@@ -33,7 +33,7 @@ import { fastUploadMediaFile, inferMediaMimeType, MAX_UPLOAD_BYTES } from '../li
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 const MAX_BROADCAST_IMAGES = 5;
 
-type SendTo = 'bot' | 'channel' | 'both';
+type SendTo = 'bot' | 'channel' | 'both' | 'home';
 type PostStatus = 'draft' | 'scheduled' | 'sending' | 'sent' | 'failed';
 type MediaType = 'image' | 'video' | null;
 type FilterTab = 'all' | 'sent' | 'scheduled' | 'draft' | 'failed';
@@ -67,6 +67,9 @@ interface BroadcastPost {
   media_items?: BroadcastMediaItem[];
   send_to: SendTo;
   channel_id: string | null;
+  popup_max_views?: number;
+  popup_auto_close_seconds?: number;
+  is_active_home_popup?: boolean;
   status: PostStatus;
   scheduled_at: string | null;
   sent_at: string | null;
@@ -90,6 +93,7 @@ const AUDIENCE_OPTIONS: { value: SendTo; label: string; sub: string; icon: any }
   { value: 'both',    label: 'Bot + Channel', sub: 'All players & @hdasebingo', icon: Megaphone },
   { value: 'bot',     label: 'Bot Only',      sub: 'All registered players',   icon: Users },
   { value: 'channel', label: 'Channel Only',  sub: 'Public Telegram channel',  icon: AtSign },
+  { value: 'home',    label: 'Home Popup',    sub: 'Full image popup on Home', icon: ImageIcon },
 ];
 
 export default function AdminBroadcast() {
@@ -106,6 +110,8 @@ export default function AdminBroadcast() {
   const [body, setBody] = useState('');
   const [sendTo, setSendTo] = useState<SendTo>('both');
   const [channelId, setChannelId] = useState('@hdasebingo');
+  const [popupMaxViews, setPopupMaxViews] = useState<number>(1);
+  const [popupAutoCloseSeconds, setPopupAutoCloseSeconds] = useState<number>(30);
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [scheduledAt, setScheduledAt] = useState('');
   const [mediaItems, setMediaItems] = useState<MediaAttachment[]>([]);
@@ -189,6 +195,8 @@ export default function AdminBroadcast() {
     setBody('');
     setSendTo('both');
     setChannelId(defaultChannel || '@hdasebingo');
+    setPopupMaxViews(1);
+    setPopupAutoCloseSeconds(30);
     setScheduleEnabled(false);
     setScheduledAt('');
     setMediaItems([]);
@@ -209,6 +217,8 @@ export default function AdminBroadcast() {
     setBody(post.body);
     setSendTo(post.send_to);
     setChannelId(post.channel_id || defaultChannel || '@hdasebingo');
+    setPopupMaxViews(post.popup_max_views && post.popup_max_views >= 1 ? post.popup_max_views : 1);
+    setPopupAutoCloseSeconds(post.popup_auto_close_seconds && post.popup_auto_close_seconds >= 5 ? post.popup_auto_close_seconds : 30);
     setScheduleEnabled(Boolean(post.scheduled_at));
     setScheduledAt(post.scheduled_at ? post.scheduled_at.slice(0, 16) : '');
     const hydrated: BroadcastMediaItem[] =
@@ -411,7 +421,13 @@ export default function AdminBroadcast() {
   };
 
   const handleSave = async (autoSendImmediately: boolean = false) => {
-    if (!body.trim()) {
+    if (sendTo === 'home') {
+      const hasImage = mediaItems.some((m) => m.type === 'image');
+      if (!hasImage) {
+        setError('Please upload an image for the Home Popup');
+        return;
+      }
+    } else if (!body.trim()) {
       setError('Message text is required');
       return;
     }
@@ -447,13 +463,15 @@ export default function AdminBroadcast() {
 
       const payload = {
         title: title.trim(),
-        body: body.trim(),
+        body: body.trim() || (sendTo === 'home' ? (title.trim() || 'Home Popup') : ''),
         media_items: readyMedia,
         media_url: readyMedia[0]?.url || null,
         media_key: readyMedia[0]?.key || null,
         media_type: readyMedia[0]?.type || null,
         send_to: sendTo,
         channel_id: targetChannel,
+        popup_max_views: sendTo === 'home' ? popupMaxViews : undefined,
+        popup_auto_close_seconds: sendTo === 'home' ? popupAutoCloseSeconds : undefined,
         scheduled_at: (scheduleEnabled && !autoSendImmediately) ? new Date(scheduledAt).toISOString() : null,
       };
 
@@ -581,7 +599,7 @@ export default function AdminBroadcast() {
             {/* Target Audience Segmented Buttons */}
             <div className="bg-white rounded-2xl p-3.5 border border-slate-100 shadow-sm space-y-2">
               <label className="text-[11px] font-bold text-slate-500">Target Audience</label>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                 {AUDIENCE_OPTIONS.map((opt) => {
                   const Icon = opt.icon;
                   const selected = sendTo === opt.value;
@@ -602,6 +620,73 @@ export default function AdminBroadcast() {
                   );
                 })}
               </div>
+
+              {/* Home Popup Display Times selector */}
+              {sendTo === 'home' && (
+                <div className="pt-2 border-t border-slate-100 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-slate-700">Popup Display Times (per user)</span>
+                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                      {popupMaxViews}× {popupMaxViews === 1 ? 'time' : 'times'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[1, 2, 3, 5].map((cnt) => (
+                      <button
+                        key={cnt}
+                        type="button"
+                        onClick={() => setPopupMaxViews(cnt)}
+                        className={`py-1.5 rounded-xl text-[11px] font-black border transition-all active:scale-95 ${
+                          popupMaxViews === cnt
+                            ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {cnt}×
+                      </button>
+                    ))}
+                  </div>
+                  <div className="pt-1.5 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-700">Auto-Close Timer (seconds)</span>
+                      <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                        {popupAutoCloseSeconds}s
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {[10, 15, 30, 60].map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => setPopupAutoCloseSeconds(sec)}
+                          className={`py-1.5 rounded-xl text-[11px] font-black border transition-all active:scale-95 ${
+                            popupAutoCloseSeconds === sec
+                              ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
+                              : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          {sec}s
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="number"
+                      min={5}
+                      max={300}
+                      value={popupAutoCloseSeconds}
+                      onChange={(e) => {
+                        const v = Math.floor(Number(e.target.value));
+                        if (Number.isFinite(v)) setPopupAutoCloseSeconds(Math.max(5, Math.min(300, v)));
+                      }}
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-400"
+                      placeholder="Custom seconds (5–300)"
+                    />
+                  </div>
+                  <p className="text-[10px] text-slate-500 leading-relaxed">
+                    Displays as a <strong>borderless full image</strong> on the Home screen when users open the Mini App or PWA, with an <strong>X</strong> close button and <strong>{popupAutoCloseSeconds}s auto-close</strong>.
+                  </p>
+                </div>
+              )}
 
               {/* Telegram Channel handle input if channel or both */}
               {(sendTo === 'channel' || sendTo === 'both') && (
@@ -886,6 +971,7 @@ export default function AdminBroadcast() {
             </div>
 
             {/* Telegram Interactive Button Preview */}
+            {sendTo !== 'home' && (
             <div className="bg-white rounded-2xl p-3.5 border border-slate-100 shadow-sm space-y-2">
               <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-1.5">
@@ -905,6 +991,7 @@ export default function AdminBroadcast() {
                 </div>
               </div>
             </div>
+            )}
 
             {/* Scheduling Section */}
             <div className="bg-white rounded-2xl p-3.5 border border-slate-100 shadow-sm space-y-2.5">
@@ -1141,11 +1228,22 @@ export default function AdminBroadcast() {
                         {post.send_to === 'both' && '📡 Bot + Channel'}
                         {post.send_to === 'bot' && '🤖 Bot Only'}
                         {post.send_to === 'channel' && `📢 ${post.channel_id || '@hdasebingo'}`}
+                        {post.send_to === 'home' && `🏠 Home Popup${post.popup_max_views ? ` (${post.popup_max_views}×)` : ''}`}
                       </span>
 
-                      <span className="inline-flex items-center space-x-1 bg-emerald-50 text-emerald-700 text-[10px] font-bold px-2 py-0.5 rounded-md border border-emerald-100">
-                        <span>🎮 Play Button</span>
-                      </span>
+                      {post.send_to === 'home' ? (
+                        <span className={`inline-flex items-center space-x-1 text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                          post.is_active_home_popup
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-amber-50 text-amber-700 border-amber-100'
+                        }`}>
+                          <span>{post.is_active_home_popup ? `🟢 Live (${post.popup_auto_close_seconds || 30}s)` : `⏱ ${post.popup_auto_close_seconds || 30}s Auto-Close`}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center space-x-1 bg-emerald-50 text-emerald-700 text-[10px] font-bold px-2 py-0.5 rounded-md border border-emerald-100">
+                          <span>🎮 Play Button</span>
+                        </span>
+                      )}
 
                       {post.scheduled_at && post.status === 'scheduled' && (
                         <span className="inline-flex items-center space-x-1 bg-blue-50 text-blue-700 text-[10px] font-bold px-2 py-0.5 rounded-md">

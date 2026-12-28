@@ -29,6 +29,69 @@ const router = Router();
 
 export const DEFAULT_CHANNEL = '@hdasebingo';
 export const MAX_BROADCAST_IMAGES = 5;
+const HOME_POPUP_CONFIG_KEY = 'home_popup_broadcast_config';
+
+export interface HomePopupMeta {
+  id: string;
+  image_url: string;
+  max_views: number;
+  auto_close_seconds: number;
+  version: string;
+  active: boolean;
+}
+
+let homePopupCache: { time: number; popup: HomePopupMeta | null } | null = null;
+
+function invalidateHomePopupCache() {
+  homePopupCache = null;
+}
+
+async function readHomePopupMetaMap(): Promise<{
+  activeId: string | null;
+  viewsById: Record<string, number>;
+  secondsById: Record<string, number>;
+  versionById: Record<string, string>;
+}> {
+  try {
+    const { data } = await supabase.from('settings').select('value').eq('key', HOME_POPUP_CONFIG_KEY).maybeSingle();
+    if (!data?.value) return { activeId: null, viewsById: {}, secondsById: {}, versionById: {} };
+    const parsed = JSON.parse(data.value);
+    return {
+      activeId: parsed?.activeId ? String(parsed.activeId) : null,
+      viewsById: parsed?.viewsById && typeof parsed.viewsById === 'object' ? parsed.viewsById : {},
+      secondsById: parsed?.secondsById && typeof parsed.secondsById === 'object' ? parsed.secondsById : {},
+      versionById: parsed?.versionById && typeof parsed.versionById === 'object' ? parsed.versionById : {},
+    };
+  } catch {
+    return { activeId: null, viewsById: {}, secondsById: {}, versionById: {} };
+  }
+}
+
+async function saveHomePopupMetaMap(cfg: {
+  activeId: string | null;
+  viewsById: Record<string, number>;
+  secondsById: Record<string, number>;
+  versionById: Record<string, string>;
+}) {
+  await supabase.from('settings').upsert({
+    key: HOME_POPUP_CONFIG_KEY,
+    value: JSON.stringify(cfg),
+    updated_at: new Date().toISOString(),
+  });
+  invalidateHomePopupCache();
+}
+
+function normalizePopupMaxViews(val: unknown): number {
+  const n = Math.floor(Number(val));
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(20, n);
+}
+
+function normalizePopupAutoCloseSeconds(val: unknown): number {
+  const n = Math.floor(Number(val));
+  if (!Number.isFinite(n) || n < 5) return 30;
+  return Math.min(300, n);
+}
 
 export interface BroadcastMediaItem {
   url: string;
@@ -395,6 +458,38 @@ async function executeBroadcast(postId: string): Promise<void> {
 
   if (!post) return;
 
+  // Handle Home Popup broadcasts (no Telegram delivery needed — activates immediately on Home screen)
+  if (post.send_to === 'home') {
+    const hydratedHome = hydrateBroadcastPost(post);
+    const imgItem = (hydratedHome.media_items || []).find((m: BroadcastMediaItem) => m.type === 'image') || null;
+    if (!imgItem?.url) {
+      await supabase.from('broadcast_posts').update({
+        status: 'failed',
+        error_message: 'Home popup requires at least 1 image.',
+        updated_at: new Date().toISOString(),
+      }).eq('id', postId);
+      return;
+    }
+    const meta = await readHomePopupMetaMap();
+    meta.activeId = postId;
+    if (!meta.viewsById[postId]) meta.viewsById[postId] = 1;
+    if (!meta.secondsById[postId]) meta.secondsById[postId] = 30;
+    meta.versionById[postId] = String(Date.now());
+    await saveHomePopupMetaMap(meta);
+
+    await supabase.from('broadcast_posts').update({
+      status: 'sent',
+      sent_at: new Date().toISOString(),
+      sent_count: 1,
+      failed_count: 0,
+      error_message: null,
+      updated_at: new Date().toISOString(),
+    }).eq('id', postId);
+    invalidateHomePopupCache();
+    console.log(`[Broadcast] Home Popup ${postId} activated`);
+    return;
+  }
+
   const botToken = process.env.BOT_TOKEN;
   if (!botToken) {
     await supabase.from('broadcast_posts').update({
@@ -584,6 +679,69 @@ export function startBroadcastScheduler() {
   console.log('📢 Broadcast scheduler running');
 }
 
+// ── GET /api/broadcast/home-popup ── public lightweight endpoint for Home screen image popup ──
+router.get('/home-popup', async (_req, res) => {
+  try {
+    const now = Date.now();
+    if (homePopupCache && now - homePopupCache.time < 10000) {
+      res.json({ popup: homePopupCache.popup });
+      return;
+    }
+
+    const meta = await readHomePopupMetaMap();
+    let row: any = null;
+    if (meta.activeId) {
+      const { data } = await supabase
+        .from('broadcast_posts')
+        .select('id, media_url, media_key, media_type, send_to, status, updated_at')
+        .eq('id', meta.activeId)
+        .eq('send_to', 'home')
+        .eq('status', 'sent')
+        .maybeSingle();
+      row = data;
+    }
+
+    if (!row) {
+      const { data } = await supabase
+        .from('broadcast_posts')
+        .select('id, media_url, media_key, media_type, send_to, status, updated_at')
+        .eq('send_to', 'home')
+        .eq('status', 'sent')
+        .order('sent_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      row = data;
+    }
+
+    if (!row) {
+      homePopupCache = { time: now, popup: null };
+      res.json({ popup: null });
+      return;
+    }
+
+    const hydrated = hydrateBroadcastPost(row);
+    const imgItem = (hydrated.media_items || []).find((m: BroadcastMediaItem) => m.type === 'image');
+    if (!imgItem?.url) {
+      homePopupCache = { time: now, popup: null };
+      res.json({ popup: null });
+      return;
+    }
+
+    const popup: HomePopupMeta = {
+      id: row.id,
+      image_url: imgItem.url,
+      max_views: normalizePopupMaxViews(meta.viewsById[row.id] ?? 1),
+      auto_close_seconds: normalizePopupAutoCloseSeconds(meta.secondsById[row.id] ?? 30),
+      version: meta.versionById[row.id] || String(row.updated_at || row.id),
+      active: true,
+    };
+    homePopupCache = { time: now, popup };
+    res.json({ popup });
+  } catch {
+    res.json({ popup: null });
+  }
+});
+
 // ── GET /api/broadcast/channel-default ────────────────────────────────────────
 router.get('/channel-default', validateTelegramAuth, requireAdmin, async (_req, res) => {
   const channel = await resolveChannelId();
@@ -599,7 +757,14 @@ router.get('/', validateTelegramAuth, requireAdmin, async (_req, res) => {
     .limit(100);
 
   if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json({ posts: (data || []).map(hydrateBroadcastPost) });
+  const meta = await readHomePopupMetaMap();
+  const posts = (data || []).map((row: any) => ({
+    ...hydrateBroadcastPost(row),
+    popup_max_views: row.send_to === 'home' ? normalizePopupMaxViews(meta.viewsById[row.id] ?? 1) : undefined,
+    popup_auto_close_seconds: row.send_to === 'home' ? normalizePopupAutoCloseSeconds(meta.secondsById[row.id] ?? 30) : undefined,
+    is_active_home_popup: row.send_to === 'home' && meta.activeId === row.id && row.status === 'sent',
+  }));
+  res.json({ posts });
 });
 
 // ── POST /api/broadcast/presign ───────────────────────────────────────────────
@@ -649,17 +814,23 @@ router.post('/presign', validateTelegramAuth, requireAdmin, async (req: AuthRequ
 // ── POST /api/broadcast ───────────────────────────────────────────────────────
 router.post('/', validateTelegramAuth, requireAdmin, async (req: AuthRequest, res) => {
   const telegramId = req.telegramUser!.id.toString();
-  const { title, body, send_to, channel_id, scheduled_at } = req.body;
+  const { title, body, send_to, channel_id, scheduled_at, popup_max_views, popup_auto_close_seconds } = req.body;
 
-  if (!body || !body.trim()) {
-    res.status(400).json({ error: 'Post body is required' }); return;
-  }
+  const sendTo = ['bot', 'channel', 'both', 'home'].includes(send_to) ? send_to : 'bot';
   const normalizedMedia = normalizeMediaInput(req.body);
   if ('error' in normalizedMedia) {
     res.status(400).json({ error: normalizedMedia.error }); return;
   }
 
-  const sendTo = ['bot', 'channel', 'both'].includes(send_to) ? send_to : 'bot';
+  if (sendTo === 'home') {
+    const hasImage = normalizedMedia.items.some((m) => m.type === 'image');
+    if (!hasImage) {
+      res.status(400).json({ error: 'Please upload an image for the Home Popup.' }); return;
+    }
+  } else if (!body || !body.trim()) {
+    res.status(400).json({ error: 'Post body is required' }); return;
+  }
+
   const status = scheduled_at ? 'scheduled' : 'draft';
   const resolvedChannel = (sendTo === 'channel' || sendTo === 'both')
     ? normalizeTelegramChannel(channel_id)
@@ -667,7 +838,7 @@ router.post('/', validateTelegramAuth, requireAdmin, async (req: AuthRequest, re
 
   const baseRow = {
     title: title || '',
-    body: body.trim(),
+    body: body?.trim() || (sendTo === 'home' ? (title?.trim() || 'Home Popup') : ''),
     media_url: normalizedMedia.media_url,
     media_key: normalizedMedia.media_key,
     media_type: normalizedMedia.media_type,
@@ -699,13 +870,21 @@ router.post('/', validateTelegramAuth, requireAdmin, async (req: AuthRequest, re
   }
 
   if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json({ post: hydrateBroadcastPost(data) });
+  const maxViews = sendTo === 'home' ? normalizePopupMaxViews(popup_max_views ?? 1) : undefined;
+  const autoCloseSec = sendTo === 'home' ? normalizePopupAutoCloseSeconds(popup_auto_close_seconds ?? 30) : undefined;
+  if (sendTo === 'home' && data?.id) {
+    const meta = await readHomePopupMetaMap();
+    meta.viewsById[data.id] = maxViews!;
+    meta.secondsById[data.id] = autoCloseSec!;
+    await saveHomePopupMetaMap(meta);
+  }
+  res.json({ post: { ...hydrateBroadcastPost(data), popup_max_views: maxViews, popup_auto_close_seconds: autoCloseSec } });
 });
 
 // ── PUT /api/broadcast/:id ────────────────────────────────────────────────────
 router.put('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
   const { id } = req.params;
-  const { title, body, send_to, channel_id, scheduled_at } = req.body;
+  const { title, body, send_to, channel_id, scheduled_at, popup_max_views, popup_auto_close_seconds } = req.body;
 
   let { data: existing, error: exErr } = await supabase
     .from('broadcast_posts')
@@ -741,7 +920,10 @@ router.put('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
     }
   }
 
-  const sendTo = ['bot', 'channel', 'both'].includes(send_to) ? send_to : 'bot';
+  const sendTo = ['bot', 'channel', 'both', 'home'].includes(send_to) ? send_to : 'bot';
+  if (sendTo === 'home' && !normalizedMedia.items.some((m) => m.type === 'image')) {
+    res.status(400).json({ error: 'Please upload an image for the Home Popup.' }); return;
+  }
   const status = scheduled_at ? 'scheduled' : 'draft';
   const resolvedChannel = (sendTo === 'channel' || sendTo === 'both')
     ? normalizeTelegramChannel(channel_id)
@@ -749,7 +931,7 @@ router.put('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
 
   const baseUpdate = {
     title: title || '',
-    body: body?.trim(),
+    body: body?.trim() || (sendTo === 'home' ? (title?.trim() || 'Home Popup') : ''),
     media_url: normalizedMedia.media_url,
     media_key: normalizedMedia.media_key,
     media_type: normalizedMedia.media_type,
@@ -783,7 +965,15 @@ router.put('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
   }
 
   if (error) { res.status(500).json({ error: error.message }); return; }
-  res.json({ post: hydrateBroadcastPost(data) });
+  const maxViews = sendTo === 'home' ? normalizePopupMaxViews(popup_max_views ?? 1) : undefined;
+  const autoCloseSec = sendTo === 'home' ? normalizePopupAutoCloseSeconds(popup_auto_close_seconds ?? 30) : undefined;
+  if (sendTo === 'home' && data?.id) {
+    const meta = await readHomePopupMetaMap();
+    meta.viewsById[data.id] = maxViews!;
+    meta.secondsById[data.id] = autoCloseSec!;
+    await saveHomePopupMetaMap(meta);
+  }
+  res.json({ post: { ...hydrateBroadcastPost(data), popup_max_views: maxViews, popup_auto_close_seconds: autoCloseSec } });
 });
 
 // ── DELETE /api/broadcast/:id ─────────────────────────────────────────────────
@@ -813,6 +1003,15 @@ router.delete('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
 
   const { error } = await supabase.from('broadcast_posts').delete().eq('id', id);
   if (error) { res.status(500).json({ error: error.message }); return; }
+  const meta = await readHomePopupMetaMap();
+  if (meta.activeId === id || meta.viewsById[id] !== undefined) {
+    if (meta.activeId === id) meta.activeId = null;
+    delete meta.viewsById[id];
+    delete meta.secondsById[id];
+    delete meta.versionById[id];
+    await saveHomePopupMetaMap(meta);
+  }
+  invalidateHomePopupCache();
   res.json({ success: true });
 });
 

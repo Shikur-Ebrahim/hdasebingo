@@ -8,6 +8,7 @@ import { supabase } from '../lib/supabase';
 import LoyaltyRewardModal from '../components/LoyaltyRewardModal';
 import UserOnboardingPopup, { OnboardingPopupStatus } from '../components/UserOnboardingPopup';
 import DualRoomPopupModal from '../components/DualRoomPopupModal';
+import HomeImagePopupModal, { HomeBroadcastPopupData } from '../components/HomeImagePopupModal';
 import { getAuthHeaders } from '../lib/api';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
@@ -66,6 +67,7 @@ export default function Home() {
   // Home Video Guide Popup state
   const [loyaltyReward, setLoyaltyReward] = useState<any>(null);
   const [showLoyaltyModal, setShowLoyaltyModal] = useState(false);
+  const [homeBroadcastPopup, setHomeBroadcastPopup] = useState<HomeBroadcastPopupData | null>(null);
   const [homePopupVideo, setHomePopupVideo] = useState<{
     id: string;
     title: string;
@@ -567,6 +569,28 @@ export default function Home() {
     }
   }, [showVideoPopup, showAnnouncement, showRulesPopup, onboardingStatus, onboardingDismissedThisSession]);
 
+  // Fetch Home Broadcast Image Popup (borderless full image, X button, 30s auto-close, default 1 view per user)
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API_URL}/broadcast/home-popup`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.popup?.image_url) return;
+        const p: HomeBroadcastPopupData = data.popup;
+        const viewKey = `home_bc_popup_${p.id}_${p.version}`;
+        const views = parseInt(localStorage.getItem(viewKey) || '0', 10);
+        const maxViews = typeof p.max_views === 'number' && p.max_views > 0 ? p.max_views : 1;
+        if (views < maxViews) {
+          localStorage.setItem(viewKey, String(views + 1));
+          setHomeBroadcastPopup(p);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Check for Pending Loyalty Reward for this player
   useEffect(() => {
     const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
@@ -741,6 +765,12 @@ export default function Home() {
           }}
         />
       )}
+
+      {/* HOME BROADCAST BORDERLESS IMAGE POPUP (Admin Broadcast → Home Popup, 30s auto-close, default 1 view) */}
+      <HomeImagePopupModal
+        popup={homeBroadcastPopup}
+        onClose={() => setHomeBroadcastPopup(null)}
+      />
 
       {/* 3D DUAL-ROOM GUIDE POPUP (replaces Rules popup on Home; default 2 views) */}
       <DualRoomPopupModal
