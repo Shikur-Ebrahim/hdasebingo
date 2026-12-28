@@ -1007,6 +1007,33 @@ class BingoEngine {
 
       // Ensure players are cached so targeted-win rules & checkWinners share one snapshot
       const cachedPlayers = await this.getOrLoadPlayers(game.id);
+
+      // Hard guard: if any eligible winner (system bot or auto real player) ALREADY completed a Bingo pattern
+      // on the existing `called` numbers (e.g., after a transient claim retry), finish immediately on that
+      // exact ball instead of calling an unrelated extra ball that isn't on the winner's cartela!
+      if (called.length > 0 && cachedPlayers.length > 0) {
+        const preMask = buildCalledMask(called);
+        const alreadyWinning = cachedPlayers.some(
+          (p) =>
+            (p.is_system || !this.isPlayerManual(p.telegram_id, game.id, (p as any).is_manual)) &&
+            checkBingoWithMask(p.card_matrix as number[][], preMask)
+        );
+        if (alreadyWinning) {
+          const sysOnlyNow = await targetedWinnerService.shouldEnforceSystemOnlyOnOutcome(
+            game.id,
+            Number(game.stake),
+            cachedPlayers
+          );
+          const hasEligibleWinner = sysOnlyNow
+            ? cachedPlayers.some((p) => Boolean(p.is_system) && checkBingoWithMask(p.card_matrix as number[][], preMask))
+            : true;
+          if (hasEligibleWinner) {
+            await this.checkWinners(game.id, called, game.prize_pool, game.stake, game.room_id);
+            return;
+          }
+        }
+      }
+
       const targetPlan = cachedPlayers.length > 0
         ? await targetedWinnerService.getOrInitPlanForCallingGame(game, cachedPlayers, called)
         : null;
