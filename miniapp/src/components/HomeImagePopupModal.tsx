@@ -14,7 +14,7 @@ interface HomeImagePopupModalProps {
   onClose: () => void;
 }
 
-const DEFAULT_AUTO_DISMISS_SECONDS = 30;
+const DEFAULT_AUTO_DISMISS_SECONDS = 15;
 
 export default function HomeImagePopupModal({ popup, onClose }: HomeImagePopupModalProps) {
   const initialSeconds =

@@ -67,7 +67,8 @@ export default function Home() {
   // Home Video Guide Popup state
   const [loyaltyReward, setLoyaltyReward] = useState<any>(null);
   const [showLoyaltyModal, setShowLoyaltyModal] = useState(false);
-  const [homeBroadcastPopup, setHomeBroadcastPopup] = useState<HomeBroadcastPopupData | null>(null);
+  const [homeBroadcastQueue, setHomeBroadcastQueue] = useState<HomeBroadcastPopupData[]>([]);
+  const [homeBroadcastIdx, setHomeBroadcastIdx] = useState(0);
   const [homePopupVideo, setHomePopupVideo] = useState<{
     id: string;
     title: string;
@@ -569,20 +570,36 @@ export default function Home() {
     }
   }, [showVideoPopup, showAnnouncement, showRulesPopup, onboardingStatus, onboardingDismissedThisSession]);
 
-  // Fetch Home Broadcast Image Popup (borderless full image, X button, 30s auto-close, default 1 view per user)
+  // Fetch Home Broadcast Image Popups (sequential queue: first saved shows first, default 15s auto-close, 1 view)
   useEffect(() => {
     let cancelled = false;
     fetch(`${API_URL}/broadcast/home-popup`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (cancelled || !data?.popup?.image_url) return;
-        const p: HomeBroadcastPopupData = data.popup;
-        const viewKey = `home_bc_popup_${p.id}_${p.version}`;
-        const views = parseInt(localStorage.getItem(viewKey) || '0', 10);
-        const maxViews = typeof p.max_views === 'number' && p.max_views > 0 ? p.max_views : 1;
-        if (views < maxViews) {
-          localStorage.setItem(viewKey, String(views + 1));
-          setHomeBroadcastPopup(p);
+        if (cancelled) return;
+        const rawList: HomeBroadcastPopupData[] = Array.isArray(data?.popups)
+          ? data.popups
+          : data?.popup?.image_url
+          ? [data.popup]
+          : [];
+        const eligible: HomeBroadcastPopupData[] = [];
+        for (const p of rawList) {
+          if (!p?.image_url) continue;
+          const viewKey = `home_bc_popup_${p.id}_${p.version}`;
+          const views = parseInt(localStorage.getItem(viewKey) || '0', 10);
+          const maxViews = typeof p.max_views === 'number' && p.max_views > 0 ? p.max_views : 1;
+          if (views < maxViews) {
+            eligible.push(p);
+          }
+        }
+        if (eligible.length > 0) {
+          // Mark the first popup as viewed immediately; subsequent ones are marked when they open
+          const first = eligible[0];
+          const firstKey = `home_bc_popup_${first.id}_${first.version}`;
+          const firstViews = parseInt(localStorage.getItem(firstKey) || '0', 10);
+          localStorage.setItem(firstKey, String(firstViews + 1));
+          setHomeBroadcastQueue(eligible);
+          setHomeBroadcastIdx(0);
         }
       })
       .catch(() => {});
@@ -766,10 +783,22 @@ export default function Home() {
         />
       )}
 
-      {/* HOME BROADCAST BORDERLESS IMAGE POPUP (Admin Broadcast → Home Popup, 30s auto-close, default 1 view) */}
+      {/* HOME BROADCAST BORDERLESS IMAGE POPUP QUEUE (Admin Broadcast → Home Popup, first saved first, default 15s auto-close) */}
       <HomeImagePopupModal
-        popup={homeBroadcastPopup}
-        onClose={() => setHomeBroadcastPopup(null)}
+        popup={homeBroadcastQueue[homeBroadcastIdx] || null}
+        onClose={() => {
+          const nextIdx = homeBroadcastIdx + 1;
+          const nextPopup = homeBroadcastQueue[nextIdx];
+          if (nextPopup) {
+            const nextKey = `home_bc_popup_${nextPopup.id}_${nextPopup.version}`;
+            const nextViews = parseInt(localStorage.getItem(nextKey) || '0', 10);
+            localStorage.setItem(nextKey, String(nextViews + 1));
+            setHomeBroadcastIdx(nextIdx);
+          } else {
+            setHomeBroadcastQueue([]);
+            setHomeBroadcastIdx(0);
+          }
+        }}
       />
 
       {/* 3D DUAL-ROOM GUIDE POPUP (replaces Rules popup on Home; default 2 views) */}

@@ -111,7 +111,7 @@ export default function AdminBroadcast() {
   const [sendTo, setSendTo] = useState<SendTo>('both');
   const [channelId, setChannelId] = useState('@hdasebingo');
   const [popupMaxViews, setPopupMaxViews] = useState<number>(1);
-  const [popupAutoCloseSeconds, setPopupAutoCloseSeconds] = useState<number>(30);
+  const [popupAutoCloseSeconds, setPopupAutoCloseSeconds] = useState<number>(15);
   const [scheduleEnabled, setScheduleEnabled] = useState(false);
   const [scheduledAt, setScheduledAt] = useState('');
   const [mediaItems, setMediaItems] = useState<MediaAttachment[]>([]);
@@ -196,7 +196,7 @@ export default function AdminBroadcast() {
     setSendTo('both');
     setChannelId(defaultChannel || '@hdasebingo');
     setPopupMaxViews(1);
-    setPopupAutoCloseSeconds(30);
+    setPopupAutoCloseSeconds(15);
     setScheduleEnabled(false);
     setScheduledAt('');
     setMediaItems([]);
@@ -218,7 +218,7 @@ export default function AdminBroadcast() {
     setSendTo(post.send_to);
     setChannelId(post.channel_id || defaultChannel || '@hdasebingo');
     setPopupMaxViews(post.popup_max_views && post.popup_max_views >= 1 ? post.popup_max_views : 1);
-    setPopupAutoCloseSeconds(post.popup_auto_close_seconds && post.popup_auto_close_seconds >= 5 ? post.popup_auto_close_seconds : 30);
+    setPopupAutoCloseSeconds(post.popup_auto_close_seconds && post.popup_auto_close_seconds >= 5 ? post.popup_auto_close_seconds : 15);
     setScheduleEnabled(Boolean(post.scheduled_at));
     setScheduledAt(post.scheduled_at ? post.scheduled_at.slice(0, 16) : '');
     const hydrated: BroadcastMediaItem[] =
@@ -683,7 +683,7 @@ export default function AdminBroadcast() {
                     />
                   </div>
                   <p className="text-[10px] text-slate-500 leading-relaxed">
-                    Displays as a <strong>borderless full image</strong> on the Home screen when users open the Mini App or PWA, with an <strong>X</strong> close button and <strong>{popupAutoCloseSeconds}s auto-close</strong>.
+                    Displays as a <strong>borderless full image</strong> on the Home screen when users open the Mini App or PWA, with an <strong>X</strong> close button and <strong>{popupAutoCloseSeconds}s auto-close</strong>. Multiple live popups show one after another (first saved first).
                   </p>
                 </div>
               )}
@@ -1237,7 +1237,7 @@ export default function AdminBroadcast() {
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                             : 'bg-amber-50 text-amber-700 border-amber-100'
                         }`}>
-                          <span>{post.is_active_home_popup ? `🟢 Live (${post.popup_auto_close_seconds || 30}s)` : `⏱ ${post.popup_auto_close_seconds || 30}s Auto-Close`}</span>
+                          <span>{post.is_active_home_popup ? `🟢 Live (${post.popup_auto_close_seconds || 15}s)` : `⏱ ${post.popup_auto_close_seconds || 15}s Auto-Close`}</span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center space-x-1 bg-emerald-50 text-emerald-700 text-[10px] font-bold px-2 py-0.5 rounded-md border border-emerald-100">

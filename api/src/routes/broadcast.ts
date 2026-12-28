@@ -40,7 +40,7 @@ export interface HomePopupMeta {
   active: boolean;
 }
 
-let homePopupCache: { time: number; popup: HomePopupMeta | null } | null = null;
+let homePopupCache: { time: number; popups: HomePopupMeta[] } | null = null;
 
 function invalidateHomePopupCache() {
   homePopupCache = null;
@@ -89,7 +89,7 @@ function normalizePopupMaxViews(val: unknown): number {
 
 function normalizePopupAutoCloseSeconds(val: unknown): number {
   const n = Math.floor(Number(val));
-  if (!Number.isFinite(n) || n < 5) return 30;
+  if (!Number.isFinite(n) || n < 5) return 15;
   return Math.min(300, n);
 }
 
@@ -473,7 +473,7 @@ async function executeBroadcast(postId: string): Promise<void> {
     const meta = await readHomePopupMetaMap();
     meta.activeId = postId;
     if (!meta.viewsById[postId]) meta.viewsById[postId] = 1;
-    if (!meta.secondsById[postId]) meta.secondsById[postId] = 30;
+    if (!meta.secondsById[postId]) meta.secondsById[postId] = 15;
     meta.versionById[postId] = String(Date.now());
     await saveHomePopupMetaMap(meta);
 
@@ -679,66 +679,43 @@ export function startBroadcastScheduler() {
   console.log('📢 Broadcast scheduler running');
 }
 
-// ── GET /api/broadcast/home-popup ── public lightweight endpoint for Home screen image popup ──
+// ── GET /api/broadcast/home-popup ── public lightweight endpoint for sequential Home screen image popups ──
 router.get('/home-popup', async (_req, res) => {
   try {
     const now = Date.now();
     if (homePopupCache && now - homePopupCache.time < 10000) {
-      res.json({ popup: homePopupCache.popup });
+      res.json({ popup: homePopupCache.popups[0] || null, popups: homePopupCache.popups });
       return;
     }
 
     const meta = await readHomePopupMetaMap();
-    let row: any = null;
-    if (meta.activeId) {
-      const { data } = await supabase
-        .from('broadcast_posts')
-        .select('id, media_url, media_key, media_type, send_to, status, updated_at')
-        .eq('id', meta.activeId)
-        .eq('send_to', 'home')
-        .eq('status', 'sent')
-        .maybeSingle();
-      row = data;
+    const { data: rows } = await supabase
+      .from('broadcast_posts')
+      .select('id, media_url, media_key, media_type, send_to, status, sent_at, created_at, updated_at')
+      .eq('send_to', 'home')
+      .eq('status', 'sent')
+      .order('created_at', { ascending: true })
+      .limit(20);
+
+    const popups: HomePopupMeta[] = [];
+    for (const row of rows || []) {
+      const hydrated = hydrateBroadcastPost(row);
+      const imgItem = (hydrated.media_items || []).find((m: BroadcastMediaItem) => m.type === 'image');
+      if (!imgItem?.url) continue;
+      popups.push({
+        id: row.id,
+        image_url: imgItem.url,
+        max_views: normalizePopupMaxViews(meta.viewsById[row.id] ?? 1),
+        auto_close_seconds: normalizePopupAutoCloseSeconds(meta.secondsById[row.id] ?? 15),
+        version: meta.versionById[row.id] || String(row.updated_at || row.id),
+        active: true,
+      });
     }
 
-    if (!row) {
-      const { data } = await supabase
-        .from('broadcast_posts')
-        .select('id, media_url, media_key, media_type, send_to, status, updated_at')
-        .eq('send_to', 'home')
-        .eq('status', 'sent')
-        .order('sent_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      row = data;
-    }
-
-    if (!row) {
-      homePopupCache = { time: now, popup: null };
-      res.json({ popup: null });
-      return;
-    }
-
-    const hydrated = hydrateBroadcastPost(row);
-    const imgItem = (hydrated.media_items || []).find((m: BroadcastMediaItem) => m.type === 'image');
-    if (!imgItem?.url) {
-      homePopupCache = { time: now, popup: null };
-      res.json({ popup: null });
-      return;
-    }
-
-    const popup: HomePopupMeta = {
-      id: row.id,
-      image_url: imgItem.url,
-      max_views: normalizePopupMaxViews(meta.viewsById[row.id] ?? 1),
-      auto_close_seconds: normalizePopupAutoCloseSeconds(meta.secondsById[row.id] ?? 30),
-      version: meta.versionById[row.id] || String(row.updated_at || row.id),
-      active: true,
-    };
-    homePopupCache = { time: now, popup };
-    res.json({ popup });
+    homePopupCache = { time: now, popups };
+    res.json({ popup: popups[0] || null, popups });
   } catch {
-    res.json({ popup: null });
+    res.json({ popup: null, popups: [] });
   }
 });
 
@@ -761,8 +738,8 @@ router.get('/', validateTelegramAuth, requireAdmin, async (_req, res) => {
   const posts = (data || []).map((row: any) => ({
     ...hydrateBroadcastPost(row),
     popup_max_views: row.send_to === 'home' ? normalizePopupMaxViews(meta.viewsById[row.id] ?? 1) : undefined,
-    popup_auto_close_seconds: row.send_to === 'home' ? normalizePopupAutoCloseSeconds(meta.secondsById[row.id] ?? 30) : undefined,
-    is_active_home_popup: row.send_to === 'home' && meta.activeId === row.id && row.status === 'sent',
+    popup_auto_close_seconds: row.send_to === 'home' ? normalizePopupAutoCloseSeconds(meta.secondsById[row.id] ?? 15) : undefined,
+    is_active_home_popup: row.send_to === 'home' && row.status === 'sent',
   }));
   res.json({ posts });
 });
@@ -871,7 +848,7 @@ router.post('/', validateTelegramAuth, requireAdmin, async (req: AuthRequest, re
 
   if (error) { res.status(500).json({ error: error.message }); return; }
   const maxViews = sendTo === 'home' ? normalizePopupMaxViews(popup_max_views ?? 1) : undefined;
-  const autoCloseSec = sendTo === 'home' ? normalizePopupAutoCloseSeconds(popup_auto_close_seconds ?? 30) : undefined;
+  const autoCloseSec = sendTo === 'home' ? normalizePopupAutoCloseSeconds(popup_auto_close_seconds ?? 15) : undefined;
   if (sendTo === 'home' && data?.id) {
     const meta = await readHomePopupMetaMap();
     meta.viewsById[data.id] = maxViews!;
@@ -966,7 +943,7 @@ router.put('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
 
   if (error) { res.status(500).json({ error: error.message }); return; }
   const maxViews = sendTo === 'home' ? normalizePopupMaxViews(popup_max_views ?? 1) : undefined;
-  const autoCloseSec = sendTo === 'home' ? normalizePopupAutoCloseSeconds(popup_auto_close_seconds ?? 30) : undefined;
+  const autoCloseSec = sendTo === 'home' ? normalizePopupAutoCloseSeconds(popup_auto_close_seconds ?? 15) : undefined;
   if (sendTo === 'home' && data?.id) {
     const meta = await readHomePopupMetaMap();
     meta.viewsById[data.id] = maxViews!;
