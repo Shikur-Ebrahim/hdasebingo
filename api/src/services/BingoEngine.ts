@@ -1063,7 +1063,18 @@ class BingoEngine {
         }
       }
 
-      const newCalled = [...called, nextNumber];
+      // Strict sanity guard: guarantee nextNumber is an uncalled integer in 1..75
+      const existingCalledSet = new Set(called.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 75));
+      if (!Number.isInteger(nextNumber) || nextNumber < 1 || nextNumber > 75 || existingCalledSet.has(nextNumber)) {
+        const fallbackUncalled: number[] = [];
+        for (let i = 1; i <= 75; i++) {
+          if (!existingCalledSet.has(i)) fallbackUncalled.push(i);
+        }
+        if (fallbackUncalled.length === 0) return;
+        nextNumber = fallbackUncalled[Math.floor(Math.random() * fallbackUncalled.length)];
+      }
+
+      const newCalled = [...Array.from(existingCalledSet), nextNumber];
 
       const { error: updErr } = await supabase.from('bingo_games').update({
         called_numbers: newCalled,

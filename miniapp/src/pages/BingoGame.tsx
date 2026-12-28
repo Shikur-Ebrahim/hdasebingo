@@ -882,15 +882,20 @@ export default function BingoGame() {
       celebratedGamesRef.current.delete(oldest);
     }
 
-    // If finishing caught up quickly (< 6s), show the 3s winning-ball highlight then popup;
-    // if weak connection delayed delivery (>= 6s), show the celebration popup immediately!
-    const highlightDelayMs = finAgeMs >= 6000 ? 0 : 3000;
-
     // Preserve the user's cartelas so they remain on screen with marked numbers!
     if (myCartelasRef.current && myCartelasRef.current.length > 0) {
       finishedCartelasRef.current = myCartelasRef.current;
     }
     finishingGameRef.current = finGame;
+
+    const finalCalled = Array.isArray(finGame.called_numbers) ? finGame.called_numbers.map(Number) : [];
+    const finalBall = finalCalled.length > 0 ? Number(finalCalled[finalCalled.length - 1]) : null;
+    const alreadySawFinalBall = Boolean(finalBall && lastPlayedBallRef.current === finalBall);
+
+    // Show the 3s winning-ball highlight on fresh finishes;
+    // even on delayed/weak-network finishes, show a 1.5s highlight if the user hasn't seen the winning ball yet
+    // so the winning ball is NEVER "missing" from the called board when the celebration opens.
+    const highlightDelayMs = finAgeMs < 6000 ? 3000 : (alreadySawFinalBall ? 0 : 1500);
 
     if (highlightDelayMs > 0) {
       isFinishingRef.current = true;
@@ -904,14 +909,11 @@ export default function BingoGame() {
     setGame({
       ...finGame,
       status: 'finished',
-      called_numbers: finGame.called_numbers || [],
+      called_numbers: finalCalled,
     });
 
-    const finalCalled = finGame.called_numbers || [];
-    const finalBall = finalCalled.length > 0 ? Number(finalCalled[finalCalled.length - 1]) : null;
-
-    // 2. Play the final winning ball call sound only during the fresh 3s highlight
-    if (highlightDelayMs > 0 && finalBall && finalBall !== lastPlayedBallRef.current) {
+    // 2. Always play & record the final winning ball so the user sees and hears it before the celebration popup
+    if (finalBall && !alreadySawFinalBall) {
       lastPlayedBallRef.current = finalBall;
       playCallAudio(finalBall);
       if (typeof WebApp !== 'undefined' && WebApp?.HapticFeedback) {
