@@ -33,10 +33,10 @@ import { fastUploadMediaFile, inferMediaMimeType, MAX_UPLOAD_BYTES } from '../li
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 const MAX_BROADCAST_IMAGES = 5;
 
-type SendTo = 'bot' | 'channel' | 'both' | 'home';
+type SendTo = 'bot' | 'channel' | 'both' | 'home' | 'deposit';
 type PostStatus = 'draft' | 'scheduled' | 'sending' | 'sent' | 'failed';
 type MediaType = 'image' | 'video' | null;
-type FilterTab = 'all' | 'home' | 'sent' | 'scheduled' | 'draft' | 'failed';
+type FilterTab = 'all' | 'home' | 'deposit' | 'sent' | 'scheduled' | 'draft' | 'failed';
 
 interface BroadcastMediaItem {
   url: string;
@@ -94,6 +94,7 @@ const AUDIENCE_OPTIONS: { value: SendTo; label: string; sub: string; icon: any }
   { value: 'bot',     label: 'Bot Only',      sub: 'All registered players',   icon: Users },
   { value: 'channel', label: 'Channel Only',  sub: 'Public Telegram channel',  icon: AtSign },
   { value: 'home',    label: 'Home Popup',    sub: 'Full image popup on Home', icon: ImageIcon },
+  { value: 'deposit', label: 'Deposit Popup', sub: 'Image popup on Deposit',   icon: ImageIcon },
 ];
 
 export default function AdminBroadcast() {
@@ -168,6 +169,7 @@ export default function AdminBroadcast() {
   const filteredPosts = useMemo(() => {
     if (activeFilter === 'all') return posts;
     if (activeFilter === 'home') return posts.filter(p => p.send_to === 'home');
+    if (activeFilter === 'deposit') return posts.filter(p => p.send_to === 'deposit');
     return posts.filter(p => p.status === activeFilter);
   }, [posts, activeFilter]);
 
@@ -176,6 +178,7 @@ export default function AdminBroadcast() {
     return {
       all: posts.length,
       home: posts.filter(p => p.send_to === 'home').length,
+      deposit: posts.filter(p => p.send_to === 'deposit').length,
       sent: posts.filter(p => p.status === 'sent').length,
       scheduled: posts.filter(p => p.status === 'scheduled').length,
       draft: posts.filter(p => p.status === 'draft').length,
@@ -423,10 +426,11 @@ export default function AdminBroadcast() {
   };
 
   const handleSave = async (autoSendImmediately: boolean = false) => {
-    if (sendTo === 'home') {
+    const isPopup = sendTo === 'home' || sendTo === 'deposit';
+    if (isPopup) {
       const hasImage = mediaItems.some((m) => m.type === 'image');
       if (!hasImage) {
-        setError('Please upload an image for the Home Popup');
+        setError(`Please upload an image for the ${sendTo === 'deposit' ? 'Deposit' : 'Home'} Popup`);
         return;
       }
     } else if (!body.trim()) {
@@ -465,15 +469,15 @@ export default function AdminBroadcast() {
 
       const payload = {
         title: title.trim(),
-        body: body.trim() || (sendTo === 'home' ? (title.trim() || 'Home Popup') : ''),
+        body: body.trim() || (isPopup ? (title.trim() || (sendTo === 'deposit' ? 'Deposit Popup' : 'Home Popup')) : ''),
         media_items: readyMedia,
         media_url: readyMedia[0]?.url || null,
         media_key: readyMedia[0]?.key || null,
         media_type: readyMedia[0]?.type || null,
         send_to: sendTo,
         channel_id: targetChannel,
-        popup_max_views: sendTo === 'home' ? popupMaxViews : undefined,
-        popup_auto_close_seconds: sendTo === 'home' ? popupAutoCloseSeconds : undefined,
+        popup_max_views: isPopup ? popupMaxViews : undefined,
+        popup_auto_close_seconds: isPopup ? popupAutoCloseSeconds : undefined,
         scheduled_at: (scheduleEnabled && !autoSendImmediately) ? new Date(scheduledAt).toISOString() : null,
       };
 
@@ -623,8 +627,8 @@ export default function AdminBroadcast() {
                 })}
               </div>
 
-              {/* Home Popup Display Times selector */}
-              {sendTo === 'home' && (
+              {/* Home / Deposit Popup Display Times & Timer selector */}
+              {(sendTo === 'home' || sendTo === 'deposit') && (
                 <div className="pt-2 border-t border-slate-100 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-bold text-slate-700">Popup Display Times (per user)</span>
@@ -685,7 +689,7 @@ export default function AdminBroadcast() {
                     />
                   </div>
                   <p className="text-[10px] text-slate-500 leading-relaxed">
-                    Displays as a <strong>borderless full image</strong> on the Home screen when users open the Mini App or PWA, with an <strong>X</strong> close button and <strong>{popupAutoCloseSeconds}s auto-close</strong>. Multiple live popups show one after another (first saved first).
+                    Displays as a <strong>borderless full image</strong> on the <strong>{sendTo === 'deposit' ? 'Deposit' : 'Home'}</strong> screen when users open it, with an <strong>X</strong> close button and <strong>{popupAutoCloseSeconds}s auto-close</strong>. Multiple images show one after another (first saved first). Editing keeps previous viewers from seeing it again; delete and save a new post to show it to everyone.
                   </p>
                 </div>
               )}
@@ -973,7 +977,7 @@ export default function AdminBroadcast() {
             </div>
 
             {/* Telegram Interactive Button Preview */}
-            {sendTo !== 'home' && (
+            {sendTo !== 'home' && sendTo !== 'deposit' && (
             <div className="bg-white rounded-2xl p-3.5 border border-slate-100 shadow-sm space-y-2">
               <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-1.5">
@@ -1114,6 +1118,7 @@ export default function AdminBroadcast() {
           {[
             { key: 'all', label: 'All', count: counts.all },
             { key: 'home', label: 'Home Popup', count: counts.home },
+            { key: 'deposit', label: 'Deposit Popup', count: counts.deposit },
             { key: 'sent', label: 'Delivered', count: counts.sent },
             { key: 'scheduled', label: 'Scheduled', count: counts.scheduled },
             { key: 'draft', label: 'Drafts', count: counts.draft },
@@ -1163,7 +1168,7 @@ export default function AdminBroadcast() {
               const cfg = STATUS_CONFIG[post.status];
               const isSending = sendingId === post.id || post.status === 'sending';
               const canSend = post.status === 'draft' || post.status === 'scheduled' || post.status === 'failed';
-              const canEdit = post.status === 'draft' || post.status === 'scheduled' || post.status === 'failed';
+              const canEdit = canSend || post.send_to === 'home' || post.send_to === 'deposit';
 
               return (
                 <div
@@ -1232,9 +1237,10 @@ export default function AdminBroadcast() {
                         {post.send_to === 'bot' && '🤖 Bot Only'}
                         {post.send_to === 'channel' && `📢 ${post.channel_id || '@hdasebingo'}`}
                         {post.send_to === 'home' && `🏠 Home Popup${post.popup_max_views ? ` (${post.popup_max_views}×)` : ''}`}
+                        {post.send_to === 'deposit' && `💳 Deposit Popup${post.popup_max_views ? ` (${post.popup_max_views}×)` : ''}`}
                       </span>
 
-                      {post.send_to === 'home' ? (
+                      {post.send_to === 'home' || post.send_to === 'deposit' ? (
                         <span className={`inline-flex items-center space-x-1 text-[10px] font-bold px-2 py-0.5 rounded-md border ${
                           post.is_active_home_popup
                             ? 'bg-emerald-50 text-emerald-700 border-emerald-200'

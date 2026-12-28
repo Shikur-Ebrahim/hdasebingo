@@ -40,10 +40,23 @@ export interface HomePopupMeta {
   active: boolean;
 }
 
-let homePopupCache: { time: number; popups: HomePopupMeta[] } | null = null;
+type PopupTarget = 'home' | 'deposit';
+function isPopupTarget(v: unknown): v is PopupTarget {
+  return v === 'home' || v === 'deposit';
+}
 
-function invalidateHomePopupCache() {
-  homePopupCache = null;
+const popupCaches: Record<PopupTarget, { time: number; popups: HomePopupMeta[] } | null> = {
+  home: null,
+  deposit: null,
+};
+
+function invalidateHomePopupCache(target?: PopupTarget) {
+  if (target) {
+    popupCaches[target] = null;
+  } else {
+    popupCaches.home = null;
+    popupCaches.deposit = null;
+  }
 }
 
 async function readHomePopupMetaMap(): Promise<{
@@ -458,23 +471,24 @@ async function executeBroadcast(postId: string): Promise<void> {
 
   if (!post) return;
 
-  // Handle Home Popup broadcasts (no Telegram delivery needed — activates immediately on Home screen)
-  if (post.send_to === 'home') {
-    const hydratedHome = hydrateBroadcastPost(post);
-    const imgItem = (hydratedHome.media_items || []).find((m: BroadcastMediaItem) => m.type === 'image') || null;
+  // Handle Home / Deposit Popup broadcasts (no Telegram delivery needed — activates immediately on target screen)
+  if (isPopupTarget(post.send_to)) {
+    const popupTarget: PopupTarget = post.send_to;
+    const hydratedPopup = hydrateBroadcastPost(post);
+    const imgItem = (hydratedPopup.media_items || []).find((m: BroadcastMediaItem) => m.type === 'image') || null;
     if (!imgItem?.url) {
       await supabase.from('broadcast_posts').update({
         status: 'failed',
-        error_message: 'Home popup requires at least 1 image.',
+        error_message: `${popupTarget === 'deposit' ? 'Deposit' : 'Home'} popup requires at least 1 image.`,
         updated_at: new Date().toISOString(),
       }).eq('id', postId);
       return;
     }
     const meta = await readHomePopupMetaMap();
-    meta.activeId = postId;
+    if (popupTarget === 'home') meta.activeId = postId;
     if (!meta.viewsById[postId]) meta.viewsById[postId] = 1;
     if (!meta.secondsById[postId]) meta.secondsById[postId] = 15;
-    meta.versionById[postId] = String(Date.now());
+    if (!meta.versionById[postId]) meta.versionById[postId] = String(Date.now());
     await saveHomePopupMetaMap(meta);
 
     await supabase.from('broadcast_posts').update({
@@ -485,8 +499,8 @@ async function executeBroadcast(postId: string): Promise<void> {
       error_message: null,
       updated_at: new Date().toISOString(),
     }).eq('id', postId);
-    invalidateHomePopupCache();
-    console.log(`[Broadcast] Home Popup ${postId} activated`);
+    invalidateHomePopupCache(popupTarget);
+    console.log(`[Broadcast] ${popupTarget === 'deposit' ? 'Deposit' : 'Home'} Popup ${postId} activated`);
     return;
   }
 
@@ -679,56 +693,72 @@ export function startBroadcastScheduler() {
   console.log('📢 Broadcast scheduler running');
 }
 
-// ── GET /api/broadcast/home-popup ── public lightweight endpoint for sequential Home screen image popups ──
-router.get('/home-popup', async (_req, res) => {
-  try {
-    const now = Date.now();
-    if (homePopupCache && now - homePopupCache.time < 10000) {
-      res.json({ popup: homePopupCache.popups[0] || null, popups: homePopupCache.popups });
-      return;
-    }
+async function fetchPopupQueue(target: PopupTarget): Promise<HomePopupMeta[]> {
+  const now = Date.now();
+  const cached = popupCaches[target];
+  if (cached && now - cached.time < 10000) {
+    return cached.popups;
+  }
 
-    const meta = await readHomePopupMetaMap();
-    let { data: rows, error: rowsErr } = await supabase
+  const meta = await readHomePopupMetaMap();
+  let { data: rows, error: rowsErr } = await supabase
+    .from('broadcast_posts')
+    .select('id, media_url, media_key, media_type, media_items, send_to, status, sent_at, created_at, updated_at')
+    .eq('send_to', target)
+    .eq('status', 'sent')
+    .order('created_at', { ascending: true })
+    .limit(20);
+
+  if (rowsErr && rowsErr.message?.includes('media_items')) {
+    const fb = await supabase
       .from('broadcast_posts')
-      .select('id, media_url, media_key, media_type, media_items, send_to, status, sent_at, created_at, updated_at')
-      .eq('send_to', 'home')
+      .select('id, media_url, media_key, media_type, send_to, status, sent_at, created_at, updated_at')
+      .eq('send_to', target)
       .eq('status', 'sent')
       .order('created_at', { ascending: true })
       .limit(20);
+    rows = fb.data as any;
+  }
 
-    if (rowsErr && rowsErr.message?.includes('media_items')) {
-      const fb = await supabase
-        .from('broadcast_posts')
-        .select('id, media_url, media_key, media_type, send_to, status, sent_at, created_at, updated_at')
-        .eq('send_to', 'home')
-        .eq('status', 'sent')
-        .order('created_at', { ascending: true })
-        .limit(20);
-      rows = fb.data as any;
-    }
-
-    const popups: HomePopupMeta[] = [];
-    for (const row of rows || []) {
-      const hydrated = hydrateBroadcastPost(row);
-      const imgItems = (hydrated.media_items || []).filter((m: BroadcastMediaItem) => m.type === 'image' && m.url);
-      if (imgItems.length === 0) continue;
-      const maxViews = normalizePopupMaxViews(meta.viewsById[row.id] ?? 1);
-      const autoCloseSeconds = normalizePopupAutoCloseSeconds(meta.secondsById[row.id] ?? 15);
-      const version = meta.versionById[row.id] || String(row.updated_at || row.id);
-      imgItems.forEach((imgItem: BroadcastMediaItem, idx: number) => {
-        popups.push({
-          id: imgItems.length === 1 ? row.id : `${row.id}_${idx}`,
-          image_url: imgItem.url,
-          max_views: maxViews,
-          auto_close_seconds: autoCloseSeconds,
-          version,
-          active: true,
-        });
+  const popups: HomePopupMeta[] = [];
+  for (const row of rows || []) {
+    const hydrated = hydrateBroadcastPost(row);
+    const imgItems = (hydrated.media_items || []).filter((m: BroadcastMediaItem) => m.type === 'image' && m.url);
+    if (imgItems.length === 0) continue;
+    const maxViews = normalizePopupMaxViews(meta.viewsById[row.id] ?? 1);
+    const autoCloseSeconds = normalizePopupAutoCloseSeconds(meta.secondsById[row.id] ?? 15);
+    // Use stored version (or stable created_at/id fallback) so editing an image never resets prior viewers
+    const version = meta.versionById[row.id] || String(row.created_at || row.id);
+    imgItems.forEach((imgItem: BroadcastMediaItem, idx: number) => {
+      popups.push({
+        id: imgItems.length === 1 ? row.id : `${row.id}_${idx}`,
+        image_url: imgItem.url,
+        max_views: maxViews,
+        auto_close_seconds: autoCloseSeconds,
+        version,
+        active: true,
       });
-    }
+    });
+  }
 
-    homePopupCache = { time: now, popups };
+  popupCaches[target] = { time: now, popups };
+  return popups;
+}
+
+// ── GET /api/broadcast/home-popup ── public lightweight endpoint for sequential Home screen image popups ──
+router.get('/home-popup', async (_req, res) => {
+  try {
+    const popups = await fetchPopupQueue('home');
+    res.json({ popup: popups[0] || null, popups });
+  } catch {
+    res.json({ popup: null, popups: [] });
+  }
+});
+
+// ── GET /api/broadcast/deposit-popup ── public lightweight endpoint for sequential Deposit screen image popups ──
+router.get('/deposit-popup', async (_req, res) => {
+  try {
+    const popups = await fetchPopupQueue('deposit');
     res.json({ popup: popups[0] || null, popups });
   } catch {
     res.json({ popup: null, popups: [] });
@@ -753,9 +783,9 @@ router.get('/', validateTelegramAuth, requireAdmin, async (_req, res) => {
   const meta = await readHomePopupMetaMap();
   const posts = (data || []).map((row: any) => ({
     ...hydrateBroadcastPost(row),
-    popup_max_views: row.send_to === 'home' ? normalizePopupMaxViews(meta.viewsById[row.id] ?? 1) : undefined,
-    popup_auto_close_seconds: row.send_to === 'home' ? normalizePopupAutoCloseSeconds(meta.secondsById[row.id] ?? 15) : undefined,
-    is_active_home_popup: row.send_to === 'home' && row.status === 'sent',
+    popup_max_views: isPopupTarget(row.send_to) ? normalizePopupMaxViews(meta.viewsById[row.id] ?? 1) : undefined,
+    popup_auto_close_seconds: isPopupTarget(row.send_to) ? normalizePopupAutoCloseSeconds(meta.secondsById[row.id] ?? 15) : undefined,
+    is_active_home_popup: isPopupTarget(row.send_to) && row.status === 'sent',
   }));
   res.json({ posts });
 });
@@ -809,16 +839,17 @@ router.post('/', validateTelegramAuth, requireAdmin, async (req: AuthRequest, re
   const telegramId = req.telegramUser!.id.toString();
   const { title, body, send_to, channel_id, scheduled_at, popup_max_views, popup_auto_close_seconds } = req.body;
 
-  const sendTo = ['bot', 'channel', 'both', 'home'].includes(send_to) ? send_to : 'bot';
+  const sendTo = ['bot', 'channel', 'both', 'home', 'deposit'].includes(send_to) ? send_to : 'bot';
+  const isPopup = isPopupTarget(sendTo);
   const normalizedMedia = normalizeMediaInput(req.body);
   if ('error' in normalizedMedia) {
     res.status(400).json({ error: normalizedMedia.error }); return;
   }
 
-  if (sendTo === 'home') {
+  if (isPopup) {
     const hasImage = normalizedMedia.items.some((m) => m.type === 'image');
     if (!hasImage) {
-      res.status(400).json({ error: 'Please upload an image for the Home Popup.' }); return;
+      res.status(400).json({ error: `Please upload an image for the ${sendTo === 'deposit' ? 'Deposit' : 'Home'} Popup.` }); return;
     }
   } else if (!body || !body.trim()) {
     res.status(400).json({ error: 'Post body is required' }); return;
@@ -831,7 +862,7 @@ router.post('/', validateTelegramAuth, requireAdmin, async (req: AuthRequest, re
 
   const baseRow = {
     title: title || '',
-    body: body?.trim() || (sendTo === 'home' ? (title?.trim() || 'Home Popup') : ''),
+    body: body?.trim() || (isPopup ? (title?.trim() || (sendTo === 'deposit' ? 'Deposit Popup' : 'Home Popup')) : ''),
     media_url: normalizedMedia.media_url,
     media_key: normalizedMedia.media_key,
     media_type: normalizedMedia.media_type,
@@ -863,12 +894,15 @@ router.post('/', validateTelegramAuth, requireAdmin, async (req: AuthRequest, re
   }
 
   if (error) { res.status(500).json({ error: error.message }); return; }
-  const maxViews = sendTo === 'home' ? normalizePopupMaxViews(popup_max_views ?? 1) : undefined;
-  const autoCloseSec = sendTo === 'home' ? normalizePopupAutoCloseSeconds(popup_auto_close_seconds ?? 15) : undefined;
-  if (sendTo === 'home' && data?.id) {
+  const maxViews = isPopup ? normalizePopupMaxViews(popup_max_views ?? 1) : undefined;
+  const autoCloseSec = isPopup ? normalizePopupAutoCloseSeconds(popup_auto_close_seconds ?? 15) : undefined;
+  if (isPopup && data?.id) {
     const meta = await readHomePopupMetaMap();
     meta.viewsById[data.id] = maxViews!;
     meta.secondsById[data.id] = autoCloseSec!;
+    if (!meta.versionById[data.id]) {
+      meta.versionById[data.id] = String(data.created_at || data.id);
+    }
     await saveHomePopupMetaMap(meta);
   }
   res.json({ post: { ...hydrateBroadcastPost(data), popup_max_views: maxViews, popup_auto_close_seconds: autoCloseSec } });
@@ -881,21 +915,22 @@ router.put('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
 
   let { data: existing, error: exErr } = await supabase
     .from('broadcast_posts')
-    .select('status, media_url, media_key, media_type, media_items')
+    .select('status, send_to, media_url, media_key, media_type, media_items')
     .eq('id', id)
     .single();
 
   if (exErr && exErr.message?.includes('media_items')) {
     const fb = await supabase
       .from('broadcast_posts')
-      .select('status, media_url, media_key, media_type')
+      .select('status, send_to, media_url, media_key, media_type')
       .eq('id', id)
       .single();
     existing = fb.data as any;
   }
 
   if (!existing) { res.status(404).json({ error: 'Post not found' }); return; }
-  if (existing.status === 'sent' || existing.status === 'sending') {
+  const isEditingExistingPopup = isPopupTarget(existing.send_to);
+  if (existing.status === 'sending' || (existing.status === 'sent' && !isEditingExistingPopup)) {
     res.status(400).json({ error: 'Cannot edit a post that is already sent or sending' }); return;
   }
 
@@ -913,18 +948,20 @@ router.put('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
     }
   }
 
-  const sendTo = ['bot', 'channel', 'both', 'home'].includes(send_to) ? send_to : 'bot';
-  if (sendTo === 'home' && !normalizedMedia.items.some((m) => m.type === 'image')) {
-    res.status(400).json({ error: 'Please upload an image for the Home Popup.' }); return;
+  const sendTo = ['bot', 'channel', 'both', 'home', 'deposit'].includes(send_to) ? send_to : 'bot';
+  const isPopup = isPopupTarget(sendTo);
+  if (isPopup && !normalizedMedia.items.some((m) => m.type === 'image')) {
+    res.status(400).json({ error: `Please upload an image for the ${sendTo === 'deposit' ? 'Deposit' : 'Home'} Popup.` }); return;
   }
-  const status = scheduled_at ? 'scheduled' : 'draft';
+  // Keep status 'sent' when editing a live Home/Deposit popup so it stays active without re-triggering prior viewers
+  const status = (existing.status === 'sent' && isPopup) ? 'sent' : (scheduled_at ? 'scheduled' : 'draft');
   const resolvedChannel = (sendTo === 'channel' || sendTo === 'both')
     ? normalizeTelegramChannel(channel_id)
     : null;
 
   const baseUpdate = {
     title: title || '',
-    body: body?.trim() || (sendTo === 'home' ? (title?.trim() || 'Home Popup') : ''),
+    body: body?.trim() || (isPopup ? (title?.trim() || (sendTo === 'deposit' ? 'Deposit Popup' : 'Home Popup')) : ''),
     media_url: normalizedMedia.media_url,
     media_key: normalizedMedia.media_key,
     media_type: normalizedMedia.media_type,
@@ -958,12 +995,15 @@ router.put('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
   }
 
   if (error) { res.status(500).json({ error: error.message }); return; }
-  const maxViews = sendTo === 'home' ? normalizePopupMaxViews(popup_max_views ?? 1) : undefined;
-  const autoCloseSec = sendTo === 'home' ? normalizePopupAutoCloseSeconds(popup_auto_close_seconds ?? 15) : undefined;
-  if (sendTo === 'home' && data?.id) {
+  const maxViews = isPopup ? normalizePopupMaxViews(popup_max_views ?? 1) : undefined;
+  const autoCloseSec = isPopup ? normalizePopupAutoCloseSeconds(popup_auto_close_seconds ?? 15) : undefined;
+  if (isPopup && data?.id) {
     const meta = await readHomePopupMetaMap();
     meta.viewsById[data.id] = maxViews!;
     meta.secondsById[data.id] = autoCloseSec!;
+    if (!meta.versionById[data.id]) {
+      meta.versionById[data.id] = String(data.created_at || data.id);
+    }
     await saveHomePopupMetaMap(meta);
   }
   res.json({ post: { ...hydrateBroadcastPost(data), popup_max_views: maxViews, popup_auto_close_seconds: autoCloseSec } });

@@ -5,6 +5,7 @@ import WebApp from '@twa-dev/sdk';
 import { useGameStore } from '../store/gameStore';
 import { t } from '../lib/translations';
 import { getAuthHeaders } from '../lib/api';
+import HomeImagePopupModal, { HomeBroadcastPopupData } from '../components/HomeImagePopupModal';
 import { uploadReceiptFast, fetchWithTimeout } from '../lib/fastMediaUpload';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
@@ -91,6 +92,8 @@ export default function Deposit() {
   const inlineVideoRef = useRef<HTMLVideoElement>(null);
   const [showDepositPopup, setShowDepositPopup] = useState(false);
   const [isClosingDepositVideo, setIsClosingDepositVideo] = useState(false);
+  const [depositImagePopupQueue, setDepositImagePopupQueue] = useState<HomeBroadcastPopupData[]>([]);
+  const [depositImagePopupIdx, setDepositImagePopupIdx] = useState(0);
   const [highlightGuideBtn, setHighlightGuideBtn] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
 
@@ -313,6 +316,52 @@ export default function Deposit() {
 
   useEffect(() => { fetchMethods(); }, []);
 
+  // Fetch Deposit Broadcast Image Popups (Admin Broadcast → Deposit Popup, default 15s auto-close, 1 view)
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API_URL}/broadcast/deposit-popup`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        const rawList: HomeBroadcastPopupData[] = Array.isArray(data?.popups)
+          ? data.popups
+          : data?.popup?.image_url
+          ? [data.popup]
+          : [];
+        const eligible: HomeBroadcastPopupData[] = [];
+        for (const p of rawList) {
+          if (!p?.image_url) continue;
+          const viewKey = `deposit_bc_popup_${p.id}_${p.version}`;
+          const views = parseInt(localStorage.getItem(viewKey) || '0', 10);
+          const maxViews = typeof p.max_views === 'number' && p.max_views > 0 ? p.max_views : 1;
+          if (views < maxViews) {
+            eligible.push(p);
+          }
+        }
+        if (eligible.length > 0) {
+          setDepositImagePopupQueue(eligible);
+          setDepositImagePopupIdx(0);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const activeDepositImagePopup = depositImagePopupQueue[depositImagePopupIdx] || null;
+
+  // Count view ONLY when the deposit image popup is actually displayed
+  const countedDepositPopupKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!activeDepositImagePopup) return;
+    const viewKey = `deposit_bc_popup_${activeDepositImagePopup.id}_${activeDepositImagePopup.version}`;
+    if (countedDepositPopupKeysRef.current.has(viewKey)) return;
+    countedDepositPopupKeysRef.current.add(viewKey);
+    const currentViews = parseInt(localStorage.getItem(viewKey) || '0', 10);
+    localStorage.setItem(viewKey, String(currentViews + 1));
+  }, [activeDepositImagePopup?.id, activeDepositImagePopup?.version]);
+
   // Live 1-second display timer; keeps the user's priority lock intact even past 30 mins until submission
   useEffect(() => {
     if (sessionDeadlineMs === null) return;
@@ -395,18 +444,7 @@ export default function Deposit() {
         const vData = await videosRes.json();
         const vids = vData.videos || [];
         setDepositVideos(vids);
-
-        // One-time auto popup for deposit guidance
-        if (vids.length > 0 && vids[0].video_url) {
-          const firstVid = vids[0];
-          const viewedKey = `deposit_video_viewed_${firstVid.id}`;
-          const hasViewed = localStorage.getItem(viewedKey) || localStorage.getItem('deposit_guide_viewed_once');
-          if (!hasViewed) {
-            localStorage.setItem(viewedKey, 'true');
-            localStorage.setItem('deposit_guide_viewed_once', 'true');
-            setShowDepositPopup(true);
-          }
-        }
+        // Video no longer auto-pops on Deposit page; only opens when user clicks Video Guide button
       }
     } catch (err) {
       console.error(err);
@@ -1272,6 +1310,20 @@ export default function Deposit() {
           </button>
         </div>
       </div>
+
+      {/* DEPOSIT BROADCAST BORDERLESS IMAGE POPUP QUEUE (replaces auto-video popup on Deposit page) */}
+      <HomeImagePopupModal
+        popup={activeDepositImagePopup}
+        onClose={() => {
+          const nextIdx = depositImagePopupIdx + 1;
+          if (depositImagePopupQueue[nextIdx]) {
+            setDepositImagePopupIdx(nextIdx);
+          } else {
+            setDepositImagePopupQueue([]);
+            setDepositImagePopupIdx(0);
+          }
+        }}
+      />
 
       {/* OVERLAY OVER AVAILABLE METHODS SECTION (CLEAN WHITE THEME - NEVER COVERS NAV BAR) */}
       {showDepositPopup && depositVideos.length > 0 && (
