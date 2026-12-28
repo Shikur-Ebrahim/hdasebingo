@@ -6,7 +6,7 @@ import { recordInviterWagersForFinishedGame } from './inviterService';
 import { targetedWinnerService, selectTargetedNextNumber } from './targetedWinnerService';
 import { fetchAllPaginatedRows } from './financialAuditService';
 
-const TICK_MS = 750; // Balanced 750ms tick: cuts bingo_games query load by ~60% while keeping calls & starts responsive
+const TICK_MS = 1000; // 1s tick: reduces #1 bingo_games query load while keeping calls & starts responsive
 export const DEFAULT_ROOM_STAKES = [5, 10, 20, 35];
 export const HDASE_OFFICIAL_ROOM_ID = 'd7c9114a-e112-426f-8f9b-13c00050279c';
 export const HDASE_MINI_ROOM_ID = 'a100b100-0100-4100-8100-000000000100';

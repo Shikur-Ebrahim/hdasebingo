@@ -80,8 +80,8 @@ router.get('/pools', async (req, res) => {
   const cacheKey = roomId;
   const now = Date.now();
 
-  // Return cached result if under 1500ms old to reduce Supabase CPU while keeping lobby pools live
-  if (poolsCache[cacheKey] && (now - poolsCache[cacheKey].time) < 1500) {
+  // Return cached result if under 4000ms old to reduce Supabase CPU while keeping lobby pools live
+  if (poolsCache[cacheKey] && (now - poolsCache[cacheKey].time) < 4000) {
     res.json({ pools: poolsCache[cacheKey].pools, server_time: new Date().toISOString() });
     return;
   }
@@ -119,31 +119,13 @@ router.get('/pools', async (req, res) => {
   }
 
   const activeGames = Array.from(stakeMap.values());
-  const ids = activeGames.map(g => g.id);
 
-  const rows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
-    supabase
-      .from('bingo_players')
-      .select('game_id, telegram_id')
-      .in('game_id', ids)
-      .range(fromIdx, toIdx)
-  );
-
-  // Count unique players & total cartelas per game
-  const uniqueMap: Record<string, Set<string>> = {};
-  const cartelaMap: Record<string, number> = {};
-  (rows || []).forEach((r: any) => {
-    if (!uniqueMap[r.game_id]) uniqueMap[r.game_id] = new Set();
-    uniqueMap[r.game_id].add(r.telegram_id);
-    cartelaMap[r.game_id] = (cartelaMap[r.game_id] || 0) + 1;
-  });
-
+  // Read player count & prize pool directly from bingo_games (eliminates paginating 1,000+ bingo_players rows per lobby poll)
   const pools = activeGames.map(g => {
-    const uCount = uniqueMap[g.id]?.size || Number(g.total_players || 0);
-    const cCount = cartelaMap[g.id] || uCount;
+    const uCount = Number(g.total_players || 0);
     const stakeAmt = Number(g.stake);
     const prizePercent = uCount >= 3 ? 80 : 100;
-    const computedDerash = Math.floor((cCount * stakeAmt * prizePercent) / 100);
+    const computedDerash = Math.floor((uCount * stakeAmt * prizePercent) / 100);
     const finalDerash = Math.max(Number(g.prize_pool || 0), computedDerash);
 
     return {
@@ -153,7 +135,7 @@ router.get('/pools', async (req, res) => {
       status: g.status,
       players: uCount,
       unique_players: uCount,
-      cartelas: cCount,
+      cartelas: uCount,
       room_id: g.room_id,
     };
   });
@@ -210,8 +192,10 @@ async function buildCurrentSharedSnapshot(
   const snapKey = `${game.id}:${includeMatrices ? '1' : '0'}`;
   const snapCached = currentPlayersSnapshotCache.get(snapKey);
   const nowSnapMs = Date.now();
+  // Calling-game player lists are immutable — cache 15s; waiting games cache 2s (cuts massive PostgREST matrix reads)
+  const snapTtlMs = game.status === 'calling' ? 15000 : 2000;
   let rows: any[];
-  if (snapCached && nowSnapMs - snapCached.time < 450) {
+  if (snapCached && nowSnapMs - snapCached.time < snapTtlMs) {
     rows = snapCached.rows;
   } else {
     rows = await fetchAllPaginatedRows<any>((fromIdx, toIdx) =>
@@ -349,39 +333,49 @@ async function buildCurrentSharedSnapshot(
     }
   }
 
-  // Fetch live statuses of all stakes in this room once per snapshot
+  // Reuse in-memory poolsCache for room_stakes (avoids redundant bingo_games query on every snapshot)
   let room_stakes: Array<{ stake: number; status: string; prize_pool: number; total_players: number }> = [];
   if (roomId) {
-    const { data: activeGames } = await supabase
-      .from('bingo_games')
-      .select('stake, status, prize_pool, total_players, created_at')
-      .eq('room_id', roomId)
-      .in('status', ['waiting', 'calling'])
-      .order('created_at', { ascending: false });
+    const cachedRoomPools = poolsCache[roomId];
+    if (cachedRoomPools && (Date.now() - cachedRoomPools.time) < 6000) {
+      room_stakes = cachedRoomPools.pools.map((p: any) => ({
+        stake: Number(p.stake),
+        status: p.status,
+        prize_pool: Number(p.prize_pool || 0),
+        total_players: Number(p.players ?? p.unique_players ?? 0),
+      }));
+    } else {
+      const { data: activeGames } = await supabase
+        .from('bingo_games')
+        .select('stake, status, prize_pool, total_players, created_at')
+        .eq('room_id', roomId)
+        .in('status', ['waiting', 'calling'])
+        .order('created_at', { ascending: false });
 
-    if (activeGames) {
-      const stakeDedup = new Map<number, any>();
-      for (const g of activeGames) {
-        const s = Number(g.stake);
-        if (!stakeDedup.has(s)) {
-          stakeDedup.set(s, g);
-        } else {
-          const existing = stakeDedup.get(s);
-          if (existing.status !== 'calling' && g.status === 'calling') {
+      if (activeGames) {
+        const stakeDedup = new Map<number, any>();
+        for (const g of activeGames) {
+          const s = Number(g.stake);
+          if (!stakeDedup.has(s)) {
             stakeDedup.set(s, g);
-          } else if (existing.status === 'waiting' && g.status === 'waiting') {
-            if ((Number(g.total_players) || 0) > (Number(existing.total_players) || 0)) {
+          } else {
+            const existing = stakeDedup.get(s);
+            if (existing.status !== 'calling' && g.status === 'calling') {
               stakeDedup.set(s, g);
+            } else if (existing.status === 'waiting' && g.status === 'waiting') {
+              if ((Number(g.total_players) || 0) > (Number(existing.total_players) || 0)) {
+                stakeDedup.set(s, g);
+              }
             }
           }
         }
+        room_stakes = Array.from(stakeDedup.values()).map((g: any) => ({
+          stake: Number(g.stake),
+          status: g.status,
+          prize_pool: Number(g.prize_pool || 0),
+          total_players: Number(g.total_players || 0),
+        }));
       }
-      room_stakes = Array.from(stakeDedup.values()).map((g: any) => ({
-        stake: Number(g.stake),
-        status: g.status,
-        prize_pool: Number(g.prize_pool || 0),
-        total_players: Number(g.total_players || 0),
-      }));
     }
   }
 

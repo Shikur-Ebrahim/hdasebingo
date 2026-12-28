@@ -376,8 +376,8 @@ export default function BingoGame() {
     fetchPoolsRef.current = fetchPools;
     fetchPools();
 
-    // Balanced 3s polling fallback (Realtime pushes changes with 1.2s debounce) to cut DB load
-    pollTimer = setInterval(fetchPools, 3000);
+    // Balanced 6s polling fallback (Realtime pushes changes with 1.2s debounce) to cut DB load
+    pollTimer = setInterval(fetchPools, 6000);
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -1407,13 +1407,13 @@ export default function BingoGame() {
       setTimeLeft(left);
       if (left === 0) {
         fetchState(false);
-        // Fast 550ms catch-up polls while at 0s so Calling Board appears immediately
+        // Balanced 1200ms catch-up polls while at 0s (prevents thundering-herd DB spikes at game start)
         if (!fastTransitionTimer) {
           fastTransitionTimer = setInterval(() => {
             if (document.visibilityState === 'visible' && !isFinishingRef.current && !celebrationRef.current) {
               fetchState(false);
             }
-          }, 550);
+          }, 1200);
         }
       } else if (fastTransitionTimer) {
         clearInterval(fastTransitionTimer);
@@ -1431,7 +1431,8 @@ export default function BingoGame() {
   // Polling fallback: 550ms during waiting seat selection (if SSE drops/buffered) & 1500ms during calling (Realtime covers live balls)
   useEffect(() => {
     if (!selectedStake) return;
-    const pollIntervalMs = game?.status === 'waiting' && !seatSseConnectedRef.current ? 550 : 1500;
+    // Polling fallback: 550ms during waiting seat selection (if SSE drops/buffered) & 3500ms during calling (Realtime covers live balls)
+    const pollIntervalMs = game?.status === 'waiting' && !seatSseConnectedRef.current ? 550 : 3500;
     const pollId = setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       if (isFinishingRef.current || celebrationRef.current) return;

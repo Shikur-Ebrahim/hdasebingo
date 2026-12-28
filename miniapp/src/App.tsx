@@ -317,12 +317,12 @@ function App() {
     // 1. Subscribe to Realtime WebSocket
     const unsub = subscribeToBalance();
 
-    // 2. Fast Heartbeat Polling (every 2.5s) - updates balance instantly on deposit approval / transfer
+    // 2. Fallback Heartbeat Polling (every 15s) - Realtime WebSocket + focus listener already sync balance instantly
     const heartbeatTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         refreshBalance();
       }
-    }, 2500);
+    }, 15000);
 
     // 3. Instant refresh on app focus / tab visibility / network reconnect
     const handleFocusOrVisible = () => {

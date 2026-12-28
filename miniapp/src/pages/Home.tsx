@@ -384,7 +384,7 @@ export default function Home() {
     fetchPoolsRef.current = fetchPools;
     fetchPools();
 
-    pollTimer = setInterval(fetchPools, 3000);
+    pollTimer = setInterval(fetchPools, 6000);
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
