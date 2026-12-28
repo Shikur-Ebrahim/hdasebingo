@@ -97,6 +97,30 @@ export function buildCalledMask(called: number[]): Uint8Array {
   return mask;
 }
 
+export function cardContainsNumber(card: number[][], num: number): boolean {
+  if (!Array.isArray(card) || !num) return false;
+  for (let r = 0; r < 5; r++) {
+    const row = card[r];
+    if (!row) continue;
+    for (let c = 0; c < 5; c++) {
+      if (Number(row[c]) === num) return true;
+    }
+  }
+  return false;
+}
+
+export function isWinningPatternCompletedByBall(
+  card: number[][],
+  prevMask: Uint8Array,
+  lastBall: number
+): boolean {
+  if (!lastBall || !cardContainsNumber(card, lastBall)) return false;
+  if (checkBingoWithMask(card, prevMask)) return false;
+  const fullMask = new Uint8Array(prevMask);
+  fullMask[lastBall] = 1;
+  return checkBingoWithMask(card, fullMask);
+}
+
 export function checkBingoWithMask(card: number[][], mask: Uint8Array): boolean {
   if (!card || card.length < 5) return false;
   const r0 = card[0]; const r1 = card[1]; const r2 = card[2]; const r3 = card[3]; const r4 = card[4];
@@ -1169,6 +1193,26 @@ class BingoEngine {
       candidateRows = winningRows.filter((w) => Boolean(w.is_system));
       if (candidateRows.length === 0) {
         return;
+      }
+    }
+
+    // Strict consistency guard: prefer winners whose Bingo pattern was ACTUALLY completed by the final called ball
+    // so the winning card shown in the celebration popup always contains the final announced number!
+    const lastBall = called.length > 0 ? Number(called[called.length - 1]) : 0;
+    if (lastBall >= 1 && lastBall <= 75 && candidateRows.length > 0) {
+      const prevMask = buildCalledMask(called.slice(0, -1));
+      const completedByLastBall = candidateRows.filter((w) =>
+        isWinningPatternCompletedByBall(w.card_matrix as number[][], prevMask, lastBall)
+      );
+      if (completedByLastBall.length > 0) {
+        candidateRows = completedByLastBall;
+      } else {
+        const containsLastBall = candidateRows.filter((w) =>
+          cardContainsNumber(w.card_matrix as number[][], lastBall)
+        );
+        if (containsLastBall.length > 0) {
+          candidateRows = containsLastBall;
+        }
       }
     }
 
