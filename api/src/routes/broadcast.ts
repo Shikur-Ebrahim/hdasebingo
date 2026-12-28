@@ -700,15 +700,20 @@ router.get('/home-popup', async (_req, res) => {
     const popups: HomePopupMeta[] = [];
     for (const row of rows || []) {
       const hydrated = hydrateBroadcastPost(row);
-      const imgItem = (hydrated.media_items || []).find((m: BroadcastMediaItem) => m.type === 'image');
-      if (!imgItem?.url) continue;
-      popups.push({
-        id: row.id,
-        image_url: imgItem.url,
-        max_views: normalizePopupMaxViews(meta.viewsById[row.id] ?? 1),
-        auto_close_seconds: normalizePopupAutoCloseSeconds(meta.secondsById[row.id] ?? 15),
-        version: meta.versionById[row.id] || String(row.updated_at || row.id),
-        active: true,
+      const imgItems = (hydrated.media_items || []).filter((m: BroadcastMediaItem) => m.type === 'image' && m.url);
+      if (imgItems.length === 0) continue;
+      const maxViews = normalizePopupMaxViews(meta.viewsById[row.id] ?? 1);
+      const autoCloseSeconds = normalizePopupAutoCloseSeconds(meta.secondsById[row.id] ?? 15);
+      const version = meta.versionById[row.id] || String(row.updated_at || row.id);
+      imgItems.forEach((imgItem: BroadcastMediaItem, idx: number) => {
+        popups.push({
+          id: imgItems.length === 1 ? row.id : `${row.id}_${idx}`,
+          image_url: imgItem.url,
+          max_views: maxViews,
+          auto_close_seconds: autoCloseSeconds,
+          version,
+          active: true,
+        });
       });
     }
 
