@@ -1881,9 +1881,16 @@ export default function BingoGame() {
           setTaken(prev => prev.filter(n => n !== seat));
         }
         useGameStore.setState(s => ({ user: s.user ? { ...s.user, main_balance: mainBal, bonus_balance: bonusBal } : s.user }));
-        setErrMsg(d.error ?? "Could not join.");
-        if (d.seat_conflict) {
-          setTimeout(() => setErrMsg(prev => prev === (d.error ?? '') ? '' : prev), 2600);
+        const rawErr = String(d.error || '');
+        const isTakenErr = Boolean(d.seat_conflict) || /already taken|pick another/i.test(rawErr);
+        const localizedErr = isTakenErr
+          ? (language === 'am'
+              ? `ካርቴላ #${seat} በሌላ ተጫዋች ተይዟል! እባክዎ ሌላ ይምረጡ።`
+              : (rawErr || `Cartela #${seat} is already taken! Pick another.`))
+          : (rawErr || (language === 'am' ? 'መቀላቀል አልተቻለም።' : 'Could not join.'));
+        setErrMsg(localizedErr);
+        if (isTakenErr) {
+          setTimeout(() => setErrMsg(prev => prev === localizedErr ? '' : prev), 2600);
         }
         fetchState(true);
       }
