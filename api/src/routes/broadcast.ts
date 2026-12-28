@@ -689,13 +689,24 @@ router.get('/home-popup', async (_req, res) => {
     }
 
     const meta = await readHomePopupMetaMap();
-    const { data: rows } = await supabase
+    let { data: rows, error: rowsErr } = await supabase
       .from('broadcast_posts')
-      .select('id, media_url, media_key, media_type, send_to, status, sent_at, created_at, updated_at')
+      .select('id, media_url, media_key, media_type, media_items, send_to, status, sent_at, created_at, updated_at')
       .eq('send_to', 'home')
       .eq('status', 'sent')
       .order('created_at', { ascending: true })
       .limit(20);
+
+    if (rowsErr && rowsErr.message?.includes('media_items')) {
+      const fb = await supabase
+        .from('broadcast_posts')
+        .select('id, media_url, media_key, media_type, send_to, status, sent_at, created_at, updated_at')
+        .eq('send_to', 'home')
+        .eq('status', 'sent')
+        .order('created_at', { ascending: true })
+        .limit(20);
+      rows = fb.data as any;
+    }
 
     const popups: HomePopupMeta[] = [];
     for (const row of rows || []) {
