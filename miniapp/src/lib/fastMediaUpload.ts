@@ -244,7 +244,7 @@ export async function fastUploadMediaFile(
     return {
       url: publicUrl,
       key,
-      type: mediaType === 'video' ? 'video' : 'image',
+      type: mediaType === 'video' ? 'video' : mediaType === 'file' ? 'file' : 'image',
     };
   }
 
@@ -270,7 +270,7 @@ export async function fastUploadMediaFile(
     publicUrl: string;
     chunkSize: number;
     parts: Array<{ partNumber: number; uploadUrl: string }>;
-    mediaType: 'image' | 'video';
+    mediaType: 'image' | 'video' | 'file';
   };
 
   const partProgress = new Array<number>(parts.length).fill(0);
@@ -389,7 +389,7 @@ export async function fastUploadMediaFile(
     return {
       url: publicUrl,
       key,
-      type: mediaType === 'video' ? 'video' : 'image',
+      type: mediaType === 'video' ? 'video' : mediaType === 'file' ? 'file' : 'image',
     };
   } catch (err) {
     fetch(`${API_URL}/upload/multipart/abort`, {
