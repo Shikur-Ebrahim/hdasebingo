@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { MemoryRouter, Routes, Route, Link, useLocation, Navigate, useNavigate } from 'react-router-dom';
 import { Gamepad2, BookOpen, Trophy, User, Headphones, ShieldAlert, MessageCircle, Gift } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapApp } from '@capacitor/app';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from './store/gameStore';
 import { syncManifestWithRoom } from './lib/pwa';
@@ -61,6 +63,28 @@ function TelegramBackButton() {
     }
 
     return () => { WebApp.BackButton.offClick(handler); };
+  }, [isRoot]);
+
+  // Native Android hardware Back button support (Capacitor only — zero effect on Telegram/Web)
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    let handle: { remove: () => Promise<void> } | null = null;
+    CapApp.addListener('backButton', ({ canGoBack }) => {
+      if (!isRoot && canGoBack) {
+        navigateRef.current(-1);
+      } else if (!isRoot) {
+        navigateRef.current('/');
+      } else {
+        CapApp.exitApp();
+      }
+    }).then((h) => {
+      handle = h;
+    }).catch(() => {});
+
+    return () => {
+      handle?.remove?.().catch(() => {});
+    };
   }, [isRoot]);
 
   return null;
