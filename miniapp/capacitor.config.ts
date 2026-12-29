@@ -6,8 +6,10 @@ const config: CapacitorConfig = {
   webDir: 'dist',
   server: {
     androidScheme: 'https',
-    // Allow navigation to Telegram, Cloudflare R2 media, and backend APIs if opened inside WebView
+    // Allow navigation to hdasebingo.com, Supabase, Cloudflare R2 media, and backend APIs
     allowNavigation: [
+      'hdasebingo.com',
+      '*.hdasebingo.com',
       '*.supabase.co',
       '*.r2.dev',
       '*.vercel.app',
