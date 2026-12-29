@@ -2813,12 +2813,12 @@ export default function BingoGame() {
                 </div>
                 
                 {celebration.winners_list && celebration.winners_list.length > 0 ? (
-                  <div className="flex gap-2 w-full justify-center overflow-x-auto pb-2" style={{ scrollbarWidth: 'none' }}>
+                  <div className="grid grid-cols-2 gap-2 w-full max-w-[340px] mx-auto pb-2">
                     {celebration.winners_list.map((w, idx) => {
                       const winCells = getWinningCells(w.card_matrix, celebration.called);
                       const winTitle = getWinningPatternTitle(w.card_matrix, celebration.called);
                       return (
-                      <div key={idx} className="flex-shrink-0 w-[140px] bg-white dark:bg-[#12192c] rounded-2xl p-2 border-2 border-amber-200 dark:border-slate-700 shadow-xs flex flex-col items-center">
+                      <div key={idx} className="w-full min-w-0 bg-white dark:bg-[#12192c] rounded-2xl p-2 border-2 border-amber-200 dark:border-slate-700 shadow-xs flex flex-col items-center">
                         <p className="text-slate-900 dark:text-white font-black text-sm truncate w-full">{w.first_name}</p>
                         <div className="flex items-center justify-between w-full mb-1">
                           <p className="text-amber-700 dark:text-amber-400 text-[9px] font-bold flex items-center gap-1"><LayoutGrid size={10} className="text-amber-500 shrink-0" /> {t[language].bingo.cartelaNum.trim()} {w.cartela_number}</p>
