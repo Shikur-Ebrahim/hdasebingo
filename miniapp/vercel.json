@@ -1,6 +1,14 @@
 {
   "headers": [
     {
+      "source": "/HdaseBingo.apk",
+      "headers": [
+        { "key": "Content-Type", "value": "application/vnd.android.package-archive" },
+        { "key": "Content-Disposition", "value": "attachment; filename=\"HdaseBingo.apk\"" },
+        { "key": "Cache-Control", "value": "no-cache, must-revalidate" }
+      ]
+    },
+    {
       "source": "/sw.js",
       "headers": [
         { "key": "Content-Type", "value": "application/javascript; charset=utf-8" },
@@ -30,7 +38,7 @@
       "destination": "http://169.58.138.229:3004/api/:path*"
     },
     {
-      "source": "/((?!assets/|audio/|sw\\.js|manifest\\.json|.*\\.(?:ico|png|jpg|jpeg|svg|mp3|wav|ogg|json|js|webp|webmanifest)).*)",
+      "source": "/((?!assets/|audio/|sw\\.js|manifest\\.json|.*\\.(?:ico|png|jpg|jpeg|svg|mp3|wav|ogg|json|js|webp|webmanifest|apk)).*)",
       "destination": "/index.html"
     }
   ]
