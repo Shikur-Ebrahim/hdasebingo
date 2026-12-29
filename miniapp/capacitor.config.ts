@@ -5,6 +5,8 @@ const config: CapacitorConfig = {
   appName: 'Hdase Bingo',
   webDir: 'dist',
   server: {
+    url: 'https://hdasebingo.com',
+    cleartext: false,
     androidScheme: 'https',
     // Allow navigation to hdasebingo.com, Supabase, Cloudflare R2 media, and backend APIs
     allowNavigation: [
