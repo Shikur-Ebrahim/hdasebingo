@@ -63,9 +63,9 @@ export function PWAInstallPrompt() {
       if (isIosDevice) {
         setShowGuideModal(true);
       } else {
+        // Trigger immediate direct APK download on tap (fastest flow Android/Chrome allows)
         startApkDownload();
         setDownloadingToast(true);
-        setShowGuideModal(true);
         setTimeout(() => setDownloadingToast(false), 5000);
       }
     };
@@ -86,11 +86,11 @@ export function PWAInstallPrompt() {
       {/* ─── DOWNLOAD STARTED TOAST ─── */}
       {downloadingToast && (
         <div className="fixed top-3 left-3 right-3 z-[60] animate-in fade-in slide-in-from-top-4 duration-300">
-          <div className="bg-emerald-600 text-white p-3.5 rounded-2xl shadow-2xl flex items-center space-x-3 border border-emerald-400">
-            <CheckCircle2 size={24} className="shrink-0 text-white" />
+          <div className="bg-slate-950 text-white p-3.5 rounded-2xl shadow-2xl flex items-center space-x-3 border border-amber-400/80">
+            <CheckCircle2 size={24} className="shrink-0 text-amber-400" />
             <div className="flex-1 min-w-0">
               <p className="text-xs font-black">HdaseBingo.apk በመውረድ ላይ ነው! (1.7 MB)</p>
-              <p className="text-[10px] text-emerald-100">Tap the downloaded file to install the app.</p>
+              <p className="text-[10px] text-amber-200">ሲያልቅ Open → Install (ጫን) የሚለውን ይጫኑ!</p>
             </div>
           </div>
         </div>

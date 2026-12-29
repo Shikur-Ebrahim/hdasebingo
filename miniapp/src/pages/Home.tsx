@@ -1042,7 +1042,7 @@ export default function Home() {
           </div>
         </div>
 
-        {/* Single fixed Install App (APK) button — between Name and Balance (browser only) */}
+        {/* Single fixed attention-seeking Install App (APK) button — between Name and Balance (browser only) */}
         {typeof window !== 'undefined' &&
           !Capacitor.isNativePlatform() &&
           !window.matchMedia('(display-mode: standalone)').matches &&
@@ -1051,10 +1051,10 @@ export default function Home() {
             <button
               type="button"
               onClick={() => triggerPWAInstall()}
-              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-105 active:scale-95 text-white font-black text-[10.5px] shadow-md shadow-emerald-500/25 whitespace-nowrap transition-all"
+              className="relative shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-slate-950 via-slate-900 to-black hover:brightness-110 active:scale-95 text-white font-black text-[10.5px] border border-amber-400/90 shadow-[0_0_12px_rgba(251,191,36,0.45)] whitespace-nowrap transition-all animate-pulse"
             >
-              <Download size={12} strokeWidth={2.8} />
-              <span>{language === 'am' ? 'አፕ ጫን' : 'Install App'}</span>
+              <Download size={12} strokeWidth={3} className="text-amber-400 shrink-0" />
+              <span className="tracking-tight">{language === 'am' ? 'አፕ ጫን' : 'Install App'}</span>
             </button>
           )}
 
