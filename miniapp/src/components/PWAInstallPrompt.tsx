@@ -45,7 +45,6 @@ const startApkDownload = () => {
 };
 
 export function PWAInstallPrompt() {
-  const [shouldShow, setShouldShow] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
   const [showGuideModal, setShowGuideModal] = useState(false);
   const [downloadingToast, setDownloadingToast] = useState(false);
@@ -59,15 +58,6 @@ export function PWAInstallPrompt() {
     const ua = window.navigator.userAgent.toLowerCase();
     const isIosDevice = /iphone|ipad|ipod/.test(ua) && !(window as any).MSStream;
     setIsIOS(isIosDevice);
-
-    const dismissedAt = localStorage.getItem('hdase_apk_dismissed_at');
-    const isRecentlyDismissed = dismissedAt && Date.now() - Number(dismissedAt) < 24 * 60 * 60 * 1000;
-
-    const timer = setTimeout(() => {
-      if (!isRecentlyDismissed && !isNativeOrInstalled() && !isTelegramMiniApp()) {
-        setShouldShow(true);
-      }
-    }, 800);
 
     const handleTriggerInstall = () => {
       if (isIosDevice) {
@@ -83,27 +73,10 @@ export function PWAInstallPrompt() {
 
     return () => {
       window.removeEventListener('hdase-trigger-pwa-install', handleTriggerInstall);
-      clearTimeout(timer);
     };
   }, []);
 
-  const handleInstallClick = () => {
-    if (isIOS) {
-      setShowGuideModal(true);
-      return;
-    }
-    startApkDownload();
-    setDownloadingToast(true);
-    setShowGuideModal(true);
-    setTimeout(() => setDownloadingToast(false), 5000);
-  };
-
-  const handleDismiss = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setShouldShow(false);
-    localStorage.setItem('hdase_apk_dismissed_at', Date.now().toString());
-  };
-
+  // Top horizontal banner removed by design — triggered only from the fixed header button in Home.tsx
   if (Capacitor.isNativePlatform() || isTelegramMiniApp() || isNativeOrInstalled()) {
     return null;
   }
@@ -118,67 +91,6 @@ export function PWAInstallPrompt() {
             <div className="flex-1 min-w-0">
               <p className="text-xs font-black">HdaseBingo.apk በመውረድ ላይ ነው! (1.7 MB)</p>
               <p className="text-[10px] text-emerald-100">Tap the downloaded file to install the app.</p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ─── CLEAN CAPACITOR ANDROID APK INSTALL BANNER ─── */}
-      {shouldShow && (
-        <div className="sticky top-0 left-0 right-0 z-40 px-3 pt-2 pb-1 bg-slate-50 dark:bg-slate-900 animate-in fade-in slide-in-from-top-3 duration-300">
-          <div
-            onClick={handleInstallClick}
-            className="cursor-pointer bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950 text-white rounded-2xl p-2.5 shadow-lg border border-emerald-500/40 flex items-center justify-between gap-2.5 active:scale-[0.99] transition-transform"
-          >
-            {/* App Icon + Details */}
-            <div className="flex items-center space-x-2.5 min-w-0">
-              <div className="relative shrink-0">
-                <img
-                  src="/app-icon.png"
-                  alt="Hdase Bingo App Icon"
-                  className="w-11 h-11 rounded-xl object-contain bg-white p-0.5 border border-emerald-400/80 shadow-md"
-                />
-                <span className="absolute -bottom-1 -right-1 bg-emerald-500 text-white font-black text-[7.5px] px-1 rounded-full border border-white">
-                  {isIOS ? 'APP' : 'APK'}
-                </span>
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center space-x-1.5">
-                  <span className="font-black text-xs text-white truncate">HDASE BINGO</span>
-                  <span className="bg-emerald-400/20 text-emerald-300 text-[8.5px] font-black px-1.5 py-0.2 rounded-full border border-emerald-400/30">
-                    {isIOS ? 'iOS' : '1.7 MB'}
-                  </span>
-                </div>
-                <p className="text-[10px] text-emerald-200/95 font-bold truncate">
-                  {isIOS ? 'ወደ ስልክዎ ይጫኑ • Add to Home' : 'አንድሮይድ አፕ ይጫኑ • Android App'}
-                </p>
-                <p className="text-[9px] text-slate-300 truncate">
-                  {isIOS ? 'ፈጣን አጨዋወት • Full Screen' : 'ፈጣን • ማሳወቂያ • Auto Update'}
-                </p>
-              </div>
-            </div>
-
-            {/* Direct APK Install Button */}
-            <div className="flex items-center space-x-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleInstallClick();
-                }}
-                className="bg-gradient-to-r from-emerald-500 to-teal-400 hover:from-emerald-400 hover:to-teal-300 active:scale-95 text-slate-950 px-3.5 py-2 rounded-xl font-black text-xs shadow-md shadow-emerald-500/25 flex items-center space-x-1.5 transition-all whitespace-nowrap"
-              >
-                <Download size={13} strokeWidth={3} />
-                <span>ጫን / Install</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleDismiss}
-                className="w-7 h-7 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center active:scale-95 transition-all"
-                title="Dismiss"
-              >
-                <X size={14} />
-              </button>
             </div>
           </div>
         </div>

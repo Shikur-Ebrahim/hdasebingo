@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { t } from '../lib/translations';
-import { Gift, ArrowDownToLine, Share2, PlusCircle, Info, DoorOpen, Users, Gamepad2, RefreshCw, ChevronDown, Clapperboard, Play, X, Sparkles, Volume2, VolumeX, Headphones, Flame, Clock, Wallet, AlertTriangle } from 'lucide-react';
+import { Gift, ArrowDownToLine, Share2, PlusCircle, Info, DoorOpen, Users, Gamepad2, RefreshCw, ChevronDown, Clapperboard, Play, X, Sparkles, Volume2, VolumeX, Headphones, Flame, Clock, Wallet, AlertTriangle, Download } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { triggerPWAInstall } from '../components/PWAInstallPrompt';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
@@ -1023,13 +1025,13 @@ export default function Home() {
       )}
 
       {/* HEADER */}
-      <div className="bg-white dark:bg-[#0b1020]/95 backdrop-blur-md px-3.5 py-1.5 shadow-2xs border-b border-gray-100 dark:border-slate-800/80 flex items-center justify-between shrink-0 transition-colors">
-        <div className="flex items-center space-x-2.5">
-          <div className="w-8 h-8 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white font-black text-sm shadow-[0_0_10px_rgba(16,185,129,0.35)]">
+      <div className="bg-white dark:bg-[#0b1020]/95 backdrop-blur-md px-3.5 py-1.5 shadow-2xs border-b border-gray-100 dark:border-slate-800/80 flex items-center justify-between gap-2 shrink-0 transition-colors">
+        <div className="flex items-center space-x-2 min-w-0">
+          <div className="w-8 h-8 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white font-black text-sm shadow-[0_0_10px_rgba(16,185,129,0.35)] shrink-0">
             {initial}
           </div>
-          <div>
-            <p className="font-black text-xs uppercase tracking-wider text-slate-800 dark:text-white leading-tight">
+          <div className="min-w-0">
+            <p className="font-black text-xs uppercase tracking-wider text-slate-800 dark:text-white leading-tight truncate">
               {user?.first_name || (language === 'am' ? 'ተጫዋች' : 'USER')}
             </p>
             {user?.role !== 'user' && (
@@ -1039,7 +1041,24 @@ export default function Home() {
             )}
           </div>
         </div>
-        <div className="flex items-center space-x-3 text-right">
+
+        {/* Single fixed Install App (APK) button — between Name and Balance (browser only) */}
+        {typeof window !== 'undefined' &&
+          !Capacitor.isNativePlatform() &&
+          !window.matchMedia('(display-mode: standalone)').matches &&
+          !(window.navigator as any).standalone &&
+          !(window as any).Telegram?.WebApp?.initData && (
+            <button
+              type="button"
+              onClick={() => triggerPWAInstall()}
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-105 active:scale-95 text-white font-black text-[10.5px] shadow-md shadow-emerald-500/25 whitespace-nowrap transition-all"
+            >
+              <Download size={12} strokeWidth={2.8} />
+              <span>{language === 'am' ? 'አፕ ጫን' : 'Install App'}</span>
+            </button>
+          )}
+
+        <div className="flex items-center space-x-2.5 text-right shrink-0">
           <div className="flex flex-col items-center">
             <div className="flex items-center space-x-0.5 text-purple-500 dark:text-purple-400 mb-0.2">
               <Gift size={12} />
