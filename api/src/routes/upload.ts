@@ -4,6 +4,7 @@ import {
   PUBLIC_URL,
   MAX_IMAGE_UPLOAD_BYTES,
   MAX_VIDEO_UPLOAD_BYTES,
+  MAX_FILE_UPLOAD_BYTES,
   MULTIPART_CHUNK_SIZE,
   resolveAllowedMediaType,
   getPresignedUploadUrl,
@@ -23,20 +24,23 @@ const isAllowedUploadKey = (key: unknown): key is string =>
   (key.startsWith('videos/') ||
     key.startsWith('users/') ||
     key.startsWith('post-images/') ||
-    key.startsWith('post-videos/')) &&
+    key.startsWith('post-videos/') ||
+    key.startsWith('post-files/')) &&
   !key.includes('..');
 
 const buildUploadKey = (
   telegramId: string,
-  media: { kind: 'image' | 'video'; ext: string },
+  media: { kind: 'image' | 'video' | 'file'; ext: string },
   scope?: unknown
 ): string => {
   const uniqueId = crypto.randomBytes(10).toString('hex');
   if (scope === 'broadcast') {
+    if (media.kind === 'file') return `post-files/${uniqueId}.${media.ext}`;
     return media.kind === 'video'
       ? `post-videos/${uniqueId}.${media.ext}`
       : `post-images/${uniqueId}.${media.ext}`;
   }
+  if (media.kind === 'file') return `post-files/${uniqueId}.${media.ext}`;
   return media.kind === 'video'
     ? `videos/${uniqueId}.${media.ext}`
     : `users/${telegramId}/${uniqueId}.${media.ext}`;
@@ -49,14 +53,19 @@ const validateMediaAndSize = (
 ) => {
   const media = resolveAllowedMediaType(filename, contentType);
   if (!media) {
-    return { error: 'Only image or video files (MP4, MOV, WebM, MKV, AVI, 3GP) are allowed' };
+    return { error: 'Only image, video (MP4, MOV, WebM, MKV, AVI, 3GP), or APK files are allowed' };
   }
   if (fileSize !== undefined && fileSize !== null) {
     const numericSize = Number(fileSize);
     if (!Number.isFinite(numericSize) || numericSize <= 0) {
       return { error: 'Invalid fileSize' };
     }
-    const maxBytes = media.kind === 'video' ? MAX_VIDEO_UPLOAD_BYTES : MAX_IMAGE_UPLOAD_BYTES;
+    const maxBytes =
+      media.kind === 'video'
+        ? MAX_VIDEO_UPLOAD_BYTES
+        : media.kind === 'file'
+        ? MAX_FILE_UPLOAD_BYTES
+        : MAX_IMAGE_UPLOAD_BYTES;
     if (numericSize > maxBytes) {
       const limitMb = Math.round(maxBytes / (1024 * 1024));
       return { error: `File is too large. Maximum allowed size is ${limitMb} MB.` };

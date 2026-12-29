@@ -17,7 +17,7 @@ export interface UploadProgressInfo {
 export interface UploadedMediaResult {
   url: string;
   key: string;
-  type: 'image' | 'video';
+  type: 'image' | 'video' | 'file';
 }
 
 export function inferMediaMimeType(file: File): string {
@@ -39,6 +39,7 @@ export function inferMediaMimeType(file: File): string {
     mkv: 'video/x-matroska',
     avi: 'video/x-msvideo',
     '3gp': 'video/3gpp',
+    apk: 'application/vnd.android.package-archive',
   };
   return map[ext] || 'application/octet-stream';
 }

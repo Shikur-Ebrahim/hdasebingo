@@ -21,6 +21,7 @@ import {
   PUBLIC_URL,
   MAX_IMAGE_UPLOAD_BYTES,
   MAX_VIDEO_UPLOAD_BYTES,
+  MAX_FILE_UPLOAD_BYTES,
   resolveAllowedMediaType,
 } from '../services/r2';
 import crypto from 'crypto';
@@ -109,7 +110,14 @@ function normalizePopupAutoCloseSeconds(val: unknown): number {
 export interface BroadcastMediaItem {
   url: string;
   key?: string | null;
-  type: 'image' | 'video';
+  type: 'image' | 'video' | 'file';
+  name?: string | null;
+}
+
+function normalizeMediaItemType(t: unknown): 'image' | 'video' | 'file' {
+  if (t === 'video') return 'video';
+  if (t === 'file') return 'file';
+  return 'image';
 }
 
 export function extractBroadcastMediaItems(row: any): BroadcastMediaItem[] {
@@ -120,7 +128,8 @@ export function extractBroadcastMediaItems(row: any): BroadcastMediaItem[] {
       .map((m: any) => ({
         url: String(m.url).trim(),
         key: m.key ? String(m.key) : null,
-        type: m.type === 'video' ? ('video' as const) : ('image' as const),
+        type: normalizeMediaItemType(m.type),
+        name: m.name ? String(m.name) : null,
       }));
   }
 
@@ -133,7 +142,8 @@ export function extractBroadcastMediaItems(row: any): BroadcastMediaItem[] {
           .map((m: any) => ({
             url: String(m.url).trim(),
             key: m.key ? String(m.key) : null,
-            type: m.type === 'video' ? ('video' as const) : ('image' as const),
+            type: normalizeMediaItemType(m.type),
+            name: m.name ? String(m.name) : null,
           }));
       }
     } catch {
@@ -146,7 +156,7 @@ export function extractBroadcastMediaItems(row: any): BroadcastMediaItem[] {
       {
         url: row.media_url.trim(),
         key: row.media_key ? String(row.media_key) : null,
-        type: row.media_type === 'video' ? 'video' : 'image',
+        type: normalizeMediaItemType(row.media_type),
       },
     ];
   }
@@ -171,7 +181,7 @@ export function normalizeMediaInput(input: any):
       items: BroadcastMediaItem[];
       media_url: string | null;
       media_key: string | null;
-      media_type: 'image' | 'video' | null;
+      media_type: 'image' | 'video' | 'file' | null;
     }
   | { error: string } {
   let items: BroadcastMediaItem[] = [];
@@ -182,23 +192,25 @@ export function normalizeMediaInput(input: any):
       .map((m: any) => ({
         url: String(m.url).trim(),
         key: m.key ? String(m.key) : null,
-        type: m.type === 'video' ? ('video' as const) : ('image' as const),
+        type: normalizeMediaItemType(m.type),
+        name: m.name ? String(m.name) : null,
       }));
   } else if (typeof input?.media_url === 'string' && input.media_url.trim()) {
     items = [
       {
         url: input.media_url.trim(),
         key: input.media_key ? String(input.media_key) : null,
-        type: input.media_type === 'video' ? 'video' : 'image',
+        type: normalizeMediaItemType(input.media_type),
       },
     ];
   }
 
   const hasVideo = items.some((m) => m.type === 'video');
-  if (hasVideo && items.length > 1) {
-    return { error: 'Only 1 video or up to 5 images can be attached to a broadcast post.' };
+  const hasFile = items.some((m) => m.type === 'file');
+  if ((hasVideo || hasFile) && items.length > 1) {
+    return { error: 'Only 1 APK file, 1 video, or up to 5 images can be attached to a broadcast post.' };
   }
-  if (!hasVideo && items.length > MAX_BROADCAST_IMAGES) {
+  if (!hasVideo && !hasFile && items.length > MAX_BROADCAST_IMAGES) {
     return { error: `Maximum ${MAX_BROADCAST_IMAGES} images can be attached to one broadcast post.` };
   }
 
@@ -384,7 +396,7 @@ export async function sendTelegramMessage(
     mediaItems && mediaItems.length > 0
       ? mediaItems
       : mediaUrl
-      ? [{ url: mediaUrl, type: mediaType === 'video' ? 'video' : 'image' }]
+      ? [{ url: mediaUrl, type: normalizeMediaItemType(mediaType) }]
       : [];
 
   const hasMedia = resolvedItems.length > 0;
@@ -422,7 +434,33 @@ export async function sendTelegramMessage(
   }
 
   const primary = resolvedItems[0];
-  if (primary && primary.type === 'video') {
+  if (primary && primary.type === 'file') {
+    const existingRows = Array.isArray(replyMarkup?.inline_keyboard) ? replyMarkup.inline_keyboard : [];
+    const installButtonRow = [{ text: '📲 አሁን ጫን • Install App', url: primary.url }];
+    const apkMarkup = {
+      inline_keyboard: [installButtonRow, ...existingRows],
+    };
+    const apkCaption =
+      (caption && caption.trim()) ||
+      '📲 *የህዳሴ ቢንጎ ሞባይል አፕሊኬሽን*\n\nበፍጥነት እና ያለምንም መቆራረጥ ለመጫወት የሞባይል አፑን አሁኑኑ ይጫኑ!';
+
+    result = await sendTelegramRequest(base, 'sendDocument', {
+      chat_id: chatId,
+      document: primary.url,
+      caption: apkCaption,
+      parse_mode: 'Markdown',
+      reply_markup: apkMarkup,
+    });
+    // Fallback if Telegram rejects URL document (e.g. APK > 20 MB URL limit): send message with direct Install Now button!
+    if (!result.ok) {
+      result = await sendTelegramRequest(base, 'sendMessage', {
+        chat_id: chatId,
+        text: body?.trim() || apkCaption,
+        parse_mode: 'Markdown',
+        reply_markup: apkMarkup,
+      });
+    }
+  } else if (primary && primary.type === 'video') {
     result = await sendTelegramRequest(base, 'sendVideo', {
       chat_id: chatId,
       video: primary.url,
@@ -799,12 +837,17 @@ router.post('/presign', validateTelegramAuth, requireAdmin, async (req: AuthRequ
 
   const media = resolveAllowedMediaType(filename, contentType);
   if (!media) {
-    res.status(400).json({ error: 'Only image/video files allowed' }); return;
+    res.status(400).json({ error: 'Only image, video, or APK files allowed' }); return;
   }
 
   if (fileSize !== undefined && fileSize !== null) {
     const numericSize = Number(fileSize);
-    const maxBytes = media.kind === 'video' ? MAX_VIDEO_UPLOAD_BYTES : MAX_IMAGE_UPLOAD_BYTES;
+    const maxBytes =
+      media.kind === 'video'
+        ? MAX_VIDEO_UPLOAD_BYTES
+        : media.kind === 'file'
+        ? MAX_FILE_UPLOAD_BYTES
+        : MAX_IMAGE_UPLOAD_BYTES;
     if (Number.isFinite(numericSize) && numericSize > maxBytes) {
       res.status(400).json({
         error: `File is too large. Maximum allowed size is ${Math.round(maxBytes / (1024 * 1024))} MB.`,
@@ -813,8 +856,7 @@ router.post('/presign', validateTelegramAuth, requireAdmin, async (req: AuthRequ
     }
   }
 
-  const isVideo = media.kind === 'video';
-  const folder = isVideo ? 'post-videos' : 'post-images';
+  const folder = media.kind === 'video' ? 'post-videos' : media.kind === 'file' ? 'post-files' : 'post-images';
   const key = `${folder}/${crypto.randomBytes(10).toString('hex')}.${media.ext}`;
 
   try {

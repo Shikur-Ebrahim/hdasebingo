@@ -26,6 +26,7 @@ export const PUBLIC_URL = process.env.R2_PUBLIC_URL || 'https://pub-44e6a7036619
 
 export const MAX_IMAGE_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
 export const MAX_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB
+export const MAX_FILE_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB (APK / app packages)
 export const MULTIPART_CHUNK_SIZE = 6 * 1024 * 1024; // 6 MB (>= 5 MiB S3/R2 minimum part size)
 
 const IMAGE_MIME_MAP: Record<string, string> = {
@@ -51,7 +52,12 @@ const VIDEO_MIME_MAP: Record<string, string> = {
   'video/ogg': 'ogv',
 };
 
-const EXT_TO_MIME: Record<string, { kind: 'image' | 'video'; contentType: string; ext: string }> = {
+const FILE_MIME_MAP: Record<string, string> = {
+  'application/vnd.android.package-archive': 'apk',
+  'application/x-android-package-archive': 'apk',
+};
+
+const EXT_TO_MIME: Record<string, { kind: 'image' | 'video' | 'file'; contentType: string; ext: string }> = {
   jpg: { kind: 'image', contentType: 'image/jpeg', ext: 'jpg' },
   jpeg: { kind: 'image', contentType: 'image/jpeg', ext: 'jpg' },
   png: { kind: 'image', contentType: 'image/png', ext: 'png' },
@@ -70,6 +76,7 @@ const EXT_TO_MIME: Record<string, { kind: 'image' | 'video'; contentType: string
   mpeg: { kind: 'video', contentType: 'video/mpeg', ext: 'mpeg' },
   mpg: { kind: 'video', contentType: 'video/mpeg', ext: 'mpeg' },
   ogv: { kind: 'video', contentType: 'video/ogg', ext: 'ogv' },
+  apk: { kind: 'file', contentType: 'application/vnd.android.package-archive', ext: 'apk' },
 };
 
 /**
@@ -79,9 +86,21 @@ const EXT_TO_MIME: Record<string, { kind: 'image' | 'video'; contentType: string
 export function resolveAllowedMediaType(
   filename?: string,
   rawContentType?: string
-): { kind: 'image' | 'video'; contentType: string; ext: string } | null {
+): { kind: 'image' | 'video' | 'file'; contentType: string; ext: string } | null {
   const normalizedType = (rawContentType || '').split(';')[0].trim().toLowerCase();
   const extFromName = (filename || '').split('.').pop()?.trim().toLowerCase() || '';
+
+  if (normalizedType && FILE_MIME_MAP[normalizedType]) {
+    return {
+      kind: 'file',
+      contentType: 'application/vnd.android.package-archive',
+      ext: FILE_MIME_MAP[normalizedType],
+    };
+  }
+
+  if (extFromName === 'apk') {
+    return EXT_TO_MIME.apk;
+  }
 
   if (normalizedType && IMAGE_MIME_MAP[normalizedType]) {
     return {

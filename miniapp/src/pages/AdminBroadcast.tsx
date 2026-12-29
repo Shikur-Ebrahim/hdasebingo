@@ -25,6 +25,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Zap,
+  Smartphone,
+  Download,
 } from 'lucide-react';
 import WebApp from '@twa-dev/sdk';
 import { getAuthHeaders } from '../lib/api';
@@ -35,13 +37,21 @@ const MAX_BROADCAST_IMAGES = 5;
 
 type SendTo = 'bot' | 'channel' | 'both' | 'home' | 'deposit';
 type PostStatus = 'draft' | 'scheduled' | 'sending' | 'sent' | 'failed';
-type MediaType = 'image' | 'video' | null;
+type MediaType = 'image' | 'video' | 'file' | null;
 type FilterTab = 'all' | 'home' | 'deposit' | 'sent' | 'scheduled' | 'draft' | 'failed';
+
+const DEFAULT_APK_TITLE = '📲 የህዳሴ ቢንጎ ሞባይል አፕ (APK)';
+const DEFAULT_APK_BODY =
+  '🎉 *አዲሱ የህዳሴ ቢንጎ የሞባይል አፕሊኬሽን ደርሷል!*\n\n' +
+  '⚡ በፍጥነት፣ ያለምንም መቆራረጥ እና ቀላል አጠቃቀም በቀጥታ ከስልክዎ ላይ ይጫወቱ።\n' +
+  '✅ ከስር ያለውን *"አሁን ጫን"* የሚለውን ቁልፍ በመጫን አፑን አውርደው ይጫኑና መጫወት ይጀምሩ!\n\n' +
+  '🏆 ዕድልዎን አሁኑኑ ይሞክሩ!';
 
 interface BroadcastMediaItem {
   url: string;
   key: string | null;
-  type: 'image' | 'video';
+  type: 'image' | 'video' | 'file';
+  name?: string | null;
 }
 
 interface MediaAttachment {
@@ -49,7 +59,8 @@ interface MediaAttachment {
   previewUrl: string;
   url: string | null;
   key: string | null;
-  type: 'image' | 'video';
+  type: 'image' | 'video' | 'file';
+  name?: string | null;
   uploading: boolean;
   progress: number;
   speedBps?: number;
@@ -230,7 +241,13 @@ export default function AdminBroadcast() {
       post.media_items && post.media_items.length > 0
         ? post.media_items
         : post.media_url
-        ? [{ url: post.media_url, key: post.media_key || null, type: post.media_type === 'video' ? 'video' : 'image' }]
+        ? [
+            {
+              url: post.media_url,
+              key: post.media_key || null,
+              type: post.media_type === 'video' ? 'video' : post.media_type === 'file' ? 'file' : 'image',
+            },
+          ]
         : [];
     setMediaItems(
       hydrated.map((m, idx) => ({
@@ -239,6 +256,7 @@ export default function AdminBroadcast() {
         url: m.url,
         key: m.key || null,
         type: m.type,
+        name: m.name || null,
         uploading: false,
         progress: 100,
         error: null,
@@ -256,22 +274,66 @@ export default function AdminBroadcast() {
     setError('');
     const currentImages = mediaItems.filter((m) => m.type === 'image');
     const currentHasVideo = mediaItems.some((m) => m.type === 'video');
+    const currentHasFile = mediaItems.some((m) => m.type === 'file');
 
     const acceptedTasks: Array<{ file: File; attachment: MediaAttachment }> = [];
     const warnings: string[] = [];
 
     for (const file of selectedFiles) {
       const mime = inferMediaMimeType(file);
+      const isApk =
+        file.name.toLowerCase().endsWith('.apk') ||
+        mime === 'application/vnd.android.package-archive';
       const isVideo = mime.startsWith('video/');
       const isImage = mime.startsWith('image/');
 
-      if (!isVideo && !isImage) {
-        warnings.push(`"${file.name}" is not a supported image or video.`);
+      if (!isVideo && !isImage && !isApk) {
+        warnings.push(`"${file.name}" is not a supported image, video, or APK file.`);
         continue;
       }
 
       if (file.size > MAX_UPLOAD_BYTES) {
         warnings.push(`"${file.name}" is ${(file.size / (1024 * 1024)).toFixed(1)} MB (max 100 MB).`);
+        continue;
+      }
+
+      if (isApk) {
+        if (sendTo === 'home' || sendTo === 'deposit') {
+          warnings.push('APK files can only be sent to Bot / Channel audiences.');
+          continue;
+        }
+        if (currentImages.length > 0 || currentHasVideo || acceptedTasks.length > 0) {
+          warnings.push('Clear existing media first to attach an APK file.');
+          continue;
+        }
+        if (currentHasFile || acceptedTasks.some((t) => t.attachment.type === 'file')) {
+          warnings.push('Only 1 APK file can be attached per broadcast.');
+          continue;
+        }
+        const localId = `apk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        acceptedTasks.push({
+          file,
+          attachment: {
+            localId,
+            previewUrl: '',
+            url: null,
+            key: null,
+            type: 'file',
+            name: file.name,
+            uploading: true,
+            progress: 0,
+            fileSize: file.size,
+            error: null,
+          },
+        });
+        // Auto-fill attractive Amharic mobile app install title & body so admin doesn't have to type it
+        setTitle((prev) => (prev.trim() ? prev : DEFAULT_APK_TITLE));
+        setBody((prev) => (prev.trim() ? prev : DEFAULT_APK_BODY));
+        continue;
+      }
+
+      if (currentHasFile) {
+        warnings.push('Remove the APK file first to attach images or a video.');
         continue;
       }
 
@@ -465,6 +527,7 @@ export default function AdminBroadcast() {
           url: m.url!,
           key: m.key || null,
           type: m.type,
+          ...(m.name ? { name: m.name } : {}),
         }));
 
       const payload = {
@@ -563,9 +626,10 @@ export default function AdminBroadcast() {
   // ── FORM VIEW (Mobile First) ───────────────────────────────────────────────
   if (showForm) {
     const isMedia = mediaItems.length > 0;
+    const isApkAttachment = activeMediaType === 'file';
     const maxChars = isMedia ? 1024 : 4096;
     const isOverLimit = body.length > maxChars;
-    const canAddMoreImages = activeMediaType !== 'video' && mediaItems.length < MAX_BROADCAST_IMAGES;
+    const canAddMoreImages = activeMediaType !== 'video' && !isApkAttachment && mediaItems.length < MAX_BROADCAST_IMAGES;
 
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col justify-between">
@@ -727,9 +791,11 @@ export default function AdminBroadcast() {
             <div className="bg-white rounded-2xl p-3.5 border border-slate-100 shadow-sm space-y-2.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-2">
-                  <label className="text-[11px] font-bold text-slate-600">Photos or Video</label>
+                  <label className="text-[11px] font-bold text-slate-600">Photos, Video or APK App</label>
                   <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200/70">
-                    {activeMediaType === 'video'
+                    {activeMediaType === 'file'
+                      ? '1 APK File'
+                      : activeMediaType === 'video'
                       ? '1 Video'
                       : `${mediaItems.length} / ${MAX_BROADCAST_IMAGES} Images`}
                   </span>
@@ -747,7 +813,63 @@ export default function AdminBroadcast() {
               </div>
 
               {mediaItems.length > 0 ? (
-                activeMediaType === 'video' ? (
+                activeMediaType === 'file' ? (
+                  <div className="relative rounded-xl overflow-hidden border border-emerald-200 bg-gradient-to-br from-emerald-50 to-teal-50 p-3.5">
+                    <div className="flex items-center gap-3">
+                      <div className="w-12 h-12 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                        <Smartphone size={24} />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-black text-slate-800 truncate">
+                          {mediaItems[0].name || 'HdaseBingo.apk'}
+                        </p>
+                        <p className="text-[10px] font-bold text-emerald-700 mt-0.5">
+                          Android APK •{' '}
+                          {mediaItems[0].fileSize
+                            ? `${(mediaItems[0].fileSize / (1024 * 1024)).toFixed(1)} MB`
+                            : 'Ready to send'}
+                        </p>
+                        <p className="text-[10px] text-slate-500 mt-0.5">
+                          Includes <strong className="text-emerald-700">"📲 አሁን ጫን"</strong> button & Amharic text
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeMediaItem(mediaItems[0].localId)}
+                        className="w-7 h-7 rounded-full bg-white hover:bg-rose-50 text-slate-600 hover:text-rose-600 border border-slate-200 flex items-center justify-center shrink-0"
+                        aria-label="Remove APK"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                    {mediaItems[0].uploading && (
+                      <div className="mt-3 space-y-1.5">
+                        <div className="flex items-center justify-between text-[10px] font-bold text-emerald-800">
+                          <span className="flex items-center gap-1">
+                            <Loader2 size={12} className="animate-spin" />
+                            Uploading APK...
+                          </span>
+                          <span>
+                            {mediaItems[0].progress}%
+                            {mediaItems[0].speedBps ? ` • ${(mediaItems[0].speedBps / (1024 * 1024)).toFixed(1)} MB/s` : ''}
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-emerald-200/80 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-600 rounded-full transition-all"
+                            style={{ width: `${mediaItems[0].progress}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {mediaItems[0].error && !mediaItems[0].uploading && (
+                      <p className="mt-2 text-[10px] font-bold text-rose-600 flex items-center gap-1">
+                        <AlertCircle size={12} />
+                        {mediaItems[0].error}
+                      </p>
+                    )}
+                  </div>
+                ) : activeMediaType === 'video' ? (
                   <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-900">
                     <div className="relative w-full h-44 flex items-center justify-center">
                       <video src={mediaItems[0].previewUrl} className="h-full w-full object-cover" muted playsInline />
@@ -896,10 +1018,11 @@ export default function AdminBroadcast() {
                   <div className="flex items-center space-x-2 text-slate-400 mb-1">
                     <ImageIcon size={20} />
                     <Video size={20} />
+                    <Smartphone size={20} />
                   </div>
-                  <span className="text-xs font-bold text-slate-700">Tap to upload up to 5 Photos or 1 Video</span>
+                  <span className="text-xs font-bold text-slate-700">Tap to upload Photos, Video, or APK App</span>
                   <span className="text-[10px] text-slate-400 mt-0.5">
-                    Select multiple images (max 5) • Fast upload up to 100 MB each
+                    Max 5 images • 1 video • or 1 Android APK file (auto Amharic text)
                   </span>
                 </button>
               )}
@@ -908,7 +1031,7 @@ export default function AdminBroadcast() {
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept="image/*,video/*"
+                accept="image/*,video/*,.apk,application/vnd.android.package-archive"
                 className="hidden"
                 onChange={handleFileSelect}
               />
@@ -1194,6 +1317,22 @@ export default function AdminBroadcast() {
                       <img src={post.media_url} alt="broadcast" className="w-full h-full object-cover" />
                     </div>
                   ) : null}
+                  {post.media_url && post.media_type === 'file' && (
+                    <div className="w-full px-3.5 py-3 bg-gradient-to-r from-emerald-50 to-teal-50 border-b border-emerald-100 flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                        <Smartphone size={20} />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-black text-slate-800 truncate">
+                          {post.media_items?.[0]?.name || 'HdaseBingo.apk'}
+                        </p>
+                        <p className="text-[10px] font-bold text-emerald-700 flex items-center gap-1 mt-0.5">
+                          <Download size={10} />
+                          <span>Android APK • "አሁን ጫን" button attached</span>
+                        </p>
+                      </div>
+                    </div>
+                  )}
                   {post.media_url && post.media_type === 'video' && (
                     <div className="relative w-full h-36 bg-slate-900 flex items-center justify-center overflow-hidden">
                       <video src={post.media_url} className="h-full w-full object-cover" muted playsInline />
