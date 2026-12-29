@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
+import { Capacitor } from '@capacitor/core';
 import { triggerPWAInstall } from '../components/PWAInstallPrompt';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
@@ -319,8 +320,8 @@ export default function Profile() {
               <ChevronRight size={11} className="text-slate-300" />
             </button>
 
-            {/* Install App - only visible when visiting via external browser and not yet installed */}
-            {typeof window !== 'undefined' && !window.matchMedia('(display-mode: standalone)').matches && !(window.navigator as any).standalone && !(window as any).Telegram?.WebApp?.initData && localStorage.getItem('hdase_pwa_installed') !== 'true' && (
+            {/* Install App - only visible when visiting via external browser and not inside native APK / Telegram / installed PWA */}
+            {typeof window !== 'undefined' && !Capacitor.isNativePlatform() && !window.matchMedia('(display-mode: standalone)').matches && !(window.navigator as any).standalone && !(window as any).Telegram?.WebApp?.initData && localStorage.getItem('hdase_pwa_installed') !== 'true' && (
               <button onClick={() => { setProfileOpen(false); triggerPWAInstall(); }} className={`${row} bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/50 dark:border-amber-900/30`}>
                 <div className={icon('bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300')}><Download size={12} /></div>
                 <span className="flex-1 font-black text-amber-900 dark:text-amber-300 text-[10px]">መተግበሪያውን ጫን • Install App</span>
