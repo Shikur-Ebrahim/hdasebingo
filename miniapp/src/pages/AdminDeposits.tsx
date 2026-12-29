@@ -1108,33 +1108,6 @@ export default function AdminDeposits() {
                               </span>
                             </div>
                           )}
-                          <div className="pt-1 flex flex-wrap items-center gap-1.5">
-                            {dep.users?.phone_number && (
-                              <a
-                                href={`tel:${dep.users.phone_number.replace(/[\s()\-]/g, '')}`}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 active:scale-95 text-emerald-700 border border-emerald-200/90 text-[11px] font-black tracking-tight transition-all shadow-2xs"
-                                title="Tap to call user"
-                              >
-                                <PhoneCall size={11} className="shrink-0" />
-                                <span className="tabular-nums">{dep.users.phone_number}</span>
-                              </a>
-                            )}
-                            {dep.telegram_id && (
-                              <button
-                                type="button"
-                                onClick={() => copyTxRef(String(dep.telegram_id), `tg_${dep.id}`)}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 border border-slate-200/90 text-[11px] font-black tracking-tight transition-all shadow-2xs"
-                                title="Tap to copy Telegram ID"
-                              >
-                                <span className="tabular-nums">ID: {dep.telegram_id}</span>
-                                {copiedRefId === `tg_${dep.id}` ? (
-                                  <Check size={11} strokeWidth={3} className="text-emerald-600 shrink-0" />
-                                ) : (
-                                  <Copy size={11} className="text-slate-500 shrink-0" />
-                                )}
-                              </button>
-                            )}
-                          </div>
                         </div>
                       </div>
                     </div>
@@ -1152,6 +1125,37 @@ export default function AdminDeposits() {
                       )}
                     </div>
                   </div>
+
+                  {/* Phone & Telegram ID — always side-by-side on one full-width row */}
+                  {(dep.users?.phone_number || dep.telegram_id) && (
+                    <div className="mt-2 flex flex-nowrap items-center justify-start gap-2 overflow-x-auto" style={{ scrollbarWidth: 'none' }}>
+                      {dep.users?.phone_number && (
+                        <a
+                          href={`tel:${dep.users.phone_number.replace(/[\s()\-]/g, '')}`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-emerald-50 hover:bg-emerald-100 active:scale-95 text-emerald-700 border border-emerald-200/90 text-[11px] font-black tracking-tight transition-all shadow-2xs whitespace-nowrap shrink-0"
+                          title="Tap to call user"
+                        >
+                          <PhoneCall size={11} className="shrink-0" />
+                          <span className="tabular-nums">{dep.users.phone_number}</span>
+                        </a>
+                      )}
+                      {dep.telegram_id && (
+                        <button
+                          type="button"
+                          onClick={() => copyTxRef(String(dep.telegram_id), `tg_${dep.id}`)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 border border-slate-200/90 text-[11px] font-black tracking-tight transition-all shadow-2xs whitespace-nowrap shrink-0"
+                          title="Tap to copy Telegram ID"
+                        >
+                          <span className="tabular-nums">ID: {dep.telegram_id}</span>
+                          {copiedRefId === `tg_${dep.id}` ? (
+                            <Check size={11} strokeWidth={3} className="text-emerald-600 shrink-0" />
+                          ) : (
+                            <Copy size={11} className="text-slate-500 shrink-0" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {/* FT / Transaction Ref with 1-click copy */}
                   {(() => {
