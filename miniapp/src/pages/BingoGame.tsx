@@ -1116,21 +1116,30 @@ export default function BingoGame() {
           cartelaMatricesRef.current = { ...cartelaMatricesRef.current, ...d.cartela_matrices };
         }
         
-        // Guarantee celebration popup fires even if WebSocket was delayed or dropped,
-        // whenever the user was watching this game OR actively participated in it!
+        // Show celebration popup ONLY for the game the user is actively watching/playing right now.
+        // If the user opened this stake from Home when a NEW game already has a live countdown
+        // (or is already calling), never interrupt them with the previous game's celebration card!
         if (d.last_finished_game && !celebratedGamesRef.current.has(d.last_finished_game.id)) {
           const finId = d.last_finished_game.id;
-          const isActivelyWatching = Boolean(
+          const isCurrentlyWatchingFin = Boolean(
             (gameIdRef.current && gameIdRef.current === finId) ||
-            watchedGamesRef.current.has(finId) ||
-            d.last_finished_game_participated
+            watchedGamesRef.current.has(finId)
+          );
+          const nextGameAlreadyActive = Boolean(
+            d.game && (
+              d.game.status === 'calling' ||
+              (d.game.status === 'waiting' && d.game.start_at && new Date(d.game.start_at).getTime() < Date.now() + 86400000)
+            )
+          );
+          const shouldShowMissedWin = Boolean(
+            d.last_finished_game_participated && !nextGameAlreadyActive && !gameIdRef.current
           );
 
-          if (isActivelyWatching) {
+          if (isCurrentlyWatchingFin || shouldShowMissedWin) {
             triggerCelebrationRef.current(d.last_finished_game);
             return;
           } else {
-            // Visitor who just arrived from Home/another room and did not watch/play this finished game
+            // New game already started (or user didn't watch this finished game) -> skip stale popup!
             celebratedGamesRef.current.add(finId);
           }
         }

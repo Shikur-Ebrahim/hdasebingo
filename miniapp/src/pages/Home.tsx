@@ -393,17 +393,54 @@ export default function Home() {
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
 
-    // Filtered ONLY to Official HDASE BINGO game state changes (zero 800-row bingo_players flood)
+    // Filtered ONLY to this room's bingo_games changes (zero 800-row bingo_players flood).
+    // Apply Realtime payload DIRECTLY to state in 0ms (bypasses 4s poolsCache lag with 0 extra DB queries!)
     const ch = supabase.channel(`home_pools_${activeRoomId}`)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'bingo_games', filter: `room_id=eq.${activeRoomId}` },
-        () => {
-          if (!isMounted || rtDebounce) return;
-          rtDebounce = setTimeout(() => {
-            rtDebounce = null;
-            if (isMounted) fetchPools();
-          }, 1200);
+        (payload: any) => {
+          if (!isMounted) return;
+          const row = payload?.new;
+          if (row && row.stake !== undefined && row.status) {
+            const s = Number(row.stake);
+            if (row.status === 'finished') {
+              // Immediately clear finished card so it transitions cleanly to waiting while new game loads
+              setHomeGames(prev => ({
+                ...prev,
+                [s]: { pool: 0, start_at: new Date(Date.now() + 86400000 * 365).toISOString(), status: 'waiting', players: 0 },
+              }));
+              if (!rtDebounce) {
+                rtDebounce = setTimeout(() => {
+                  rtDebounce = null;
+                  if (isMounted) fetchPools();
+                }, 400);
+              }
+            } else {
+              const pool = Number(row.prize_pool || 0);
+              const players = Number(row.total_players || 0);
+              const status = row.status;
+              const start_at = row.start_at;
+              setHomeGames(prev => {
+                const cur = prev[s];
+                // Do not let an older waiting update overwrite an active calling card
+                if (cur && cur.status === 'calling' && status === 'waiting' && payload.eventType === 'INSERT') {
+                  return prev;
+                }
+                return {
+                  ...prev,
+                  [s]: { pool, start_at, status, players },
+                };
+              });
+            }
+            return;
+          }
+          if (!rtDebounce) {
+            rtDebounce = setTimeout(() => {
+              rtDebounce = null;
+              if (isMounted) fetchPools();
+            }, 600);
+          }
         }
       )
       .subscribe();
