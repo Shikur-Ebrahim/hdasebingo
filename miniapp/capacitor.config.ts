@@ -3,7 +3,8 @@ import type { CapacitorConfig } from '@capacitor/cli';
 const config: CapacitorConfig = {
   appId: 'com.hdasebingo.app',
   appName: 'Hdase Bingo',
-  webDir: 'dist',
+  // Ultra-light shell (only a few KB) because server.url loads live from https://hdasebingo.com
+  webDir: 'capacitor-shell',
   server: {
     url: 'https://hdasebingo.com',
     cleartext: false,
