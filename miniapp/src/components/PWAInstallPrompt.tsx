@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { Download, X, Share, PlusSquare, CheckCircle2 } from 'lucide-react';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -29,6 +30,7 @@ const isTelegramMiniApp = (): boolean => {
 const isPWAInstalledOrStandalone = (): boolean => {
   if (typeof window === 'undefined') return false;
   try {
+    if (Capacitor.isNativePlatform()) return true;
     const isStandaloneMedia = window.matchMedia('(display-mode: standalone)').matches;
     const isNavStandalone = (window.navigator as any).standalone === true;
     const isUrlPwa = window.location.search.includes('source=pwa') || window.location.search.includes('pwa=true');
@@ -46,6 +48,11 @@ export function PWAInstallPrompt() {
   const [justInstalled, setJustInstalled] = useState(false);
 
   useEffect(() => {
+    // 0. If running inside Capacitor native Android/iOS APK -> NEVER show PWA install prompt
+    if (Capacitor.isNativePlatform()) {
+      return;
+    }
+
     // 1. If inside Telegram Mini App -> NEVER show install prompt
     if (isTelegramMiniApp()) {
       return;
