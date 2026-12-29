@@ -303,12 +303,95 @@ async function resolveChannelId(customChannel?: string | null): Promise<string> 
   return DEFAULT_CHANNEL;
 }
 
+// ── Helper: extract message_ids from Telegram API JSON response ──────────────
+function extractTelegramMessageIds(json: any): number[] {
+  const res = json?.result;
+  if (!res) return [];
+  if (Array.isArray(res)) {
+    return res.map((m: any) => Number(m?.message_id)).filter((n) => Number.isFinite(n) && n > 0);
+  }
+  const mid = Number(res?.message_id);
+  return Number.isFinite(mid) && mid > 0 ? [mid] : [];
+}
+
+const BROADCAST_TG_MSGS_PREFIX = 'broadcast_tg_msgs_';
+
+async function saveBroadcastSentMessages(postId: string, targets: Array<[string, number]>) {
+  if (!postId || targets.length === 0) return;
+  try {
+    await supabase.from('settings').upsert({
+      key: `${BROADCAST_TG_MSGS_PREFIX}${postId}`,
+      value: JSON.stringify(targets),
+      updated_at: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.warn('[Broadcast] Failed to save sent message IDs:', err);
+  }
+}
+
+async function deleteBroadcastFromTelegram(postId: string): Promise<{ deleted: number; failed: number }> {
+  const botToken = process.env.BOT_TOKEN;
+  if (!botToken || !postId) return { deleted: 0, failed: 0 };
+
+  const key = `${BROADCAST_TG_MSGS_PREFIX}${postId}`;
+  const { data } = await supabase.from('settings').select('value').eq('key', key).maybeSingle();
+  if (!data?.value) return { deleted: 0, failed: 0 };
+
+  let targets: Array<[string, number]> = [];
+  try {
+    const parsed = JSON.parse(data.value);
+    if (Array.isArray(parsed)) {
+      targets = parsed.filter((t) => Array.isArray(t) && t.length === 2 && t[0] && Number(t[1]) > 0);
+    }
+  } catch {
+    targets = [];
+  }
+
+  let deleted = 0;
+  let failed = 0;
+  const base = `https://api.telegram.org/bot${botToken}`;
+  const BATCH = 10;
+
+  for (let i = 0; i < targets.length; i += BATCH) {
+    const slice = targets.slice(i, i + BATCH);
+    const results = await Promise.all(
+      slice.map(async ([chatId, messageId]) => {
+        try {
+          const r = await fetch(`${base}/deleteMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: chatId, message_id: messageId }),
+          });
+          const j = (await r.json().catch(() => null)) as any;
+          return r.ok && j?.ok ? true : false;
+        } catch {
+          return false;
+        }
+      })
+    );
+    for (const ok of results) {
+      if (ok) deleted++;
+      else failed++;
+    }
+    if (i + BATCH < targets.length) {
+      await new Promise((r) => setTimeout(r, 350)); // stay safely under Telegram rate limit
+    }
+  }
+
+  try {
+    await supabase.from('settings').delete().eq('key', key);
+  } catch {}
+
+  console.log(`[Broadcast] Deleted post ${postId} from Telegram: deleted=${deleted}, failed=${failed}`);
+  return { deleted, failed };
+}
+
 // ── Helper: send one Telegram request with fallback for markdown parse errors ─
 async function sendTelegramRequest(
   base: string,
   endpoint: string,
   payload: any
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; messageIds?: number[] }> {
   try {
     let r = await fetch(`${base}/${endpoint}`, {
       method: 'POST',
@@ -342,7 +425,10 @@ async function sendTelegramRequest(
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(urlPayload),
         });
-        if (retryBtn.ok) return { ok: true };
+        if (retryBtn.ok) {
+          const retryBtnJson = (await retryBtn.json().catch(() => null)) as any;
+          return { ok: true, messageIds: extractTelegramMessageIds(retryBtnJson) };
+        }
       }
 
       // If Markdown parse failed (bad entity / formatting), retry without Markdown
@@ -366,7 +452,10 @@ async function sendTelegramRequest(
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(plainPayload),
         });
-        if (retryR.ok) return { ok: true };
+        if (retryR.ok) {
+          const retryOkJson = (await retryR.json().catch(() => null)) as any;
+          return { ok: true, messageIds: extractTelegramMessageIds(retryOkJson) };
+        }
         const retryJson = (await retryR.json().catch(() => null)) as any;
         return { ok: false, error: retryJson?.description || retryR.statusText };
       }
@@ -374,7 +463,8 @@ async function sendTelegramRequest(
       return { ok: false, error: desc };
     }
 
-    return { ok: true };
+    const okJson = (await r.json().catch(() => null)) as any;
+    return { ok: true, messageIds: extractTelegramMessageIds(okJson) };
   } catch (err: any) {
     return { ok: false, error: err.message };
   }
@@ -391,7 +481,7 @@ async function sendApkDocumentNative(
   filename: string,
   caption: string,
   replyMarkup?: any
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; messageIds?: number[] }> {
   const cachedFileId = telegramDocumentFileIdCache.get(apkUrl);
   if (cachedFileId) {
     const byId = await sendTelegramRequest(base, 'sendDocument', {
@@ -448,7 +538,7 @@ async function sendApkDocumentNative(
       if (docFileId) {
         telegramDocumentFileIdCache.set(apkUrl, String(docFileId));
       }
-      return { ok: true };
+      return { ok: true, messageIds: extractTelegramMessageIds(json) };
     }
 
     return { ok: false, error: json?.description || resp.statusText };
@@ -466,7 +556,7 @@ export async function sendTelegramMessage(
   mediaType?: string | null,
   replyMarkup?: any,
   mediaItems?: BroadcastMediaItem[]
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; messageIds?: number[] }> {
   const base = `https://api.telegram.org/bot${botToken}`;
 
   const resolvedItems: BroadcastMediaItem[] =
@@ -483,7 +573,8 @@ export async function sendTelegramMessage(
   const isCaptionTooLong = hasMedia && body.length > 1020;
   const caption = isCaptionTooLong ? body.slice(0, 1017) + '...' : body;
 
-  let result: { ok: boolean; error?: string };
+  let result: { ok: boolean; error?: string; messageIds?: number[] };
+  const allSentIds: number[] = [];
 
   if (isAlbum) {
     const albumMedia = resolvedItems.slice(0, MAX_BROADCAST_IMAGES).map((item, idx) => ({
@@ -496,18 +587,20 @@ export async function sendTelegramMessage(
       chat_id: chatId,
       media: albumMedia,
     });
+    if (result.messageIds) allSentIds.push(...result.messageIds);
 
     // Telegram sendMediaGroup does not support inline_keyboard directly;
     // send a follow-up Play button (or full text if caption exceeded 1020 chars).
     if (result.ok && (isCaptionTooLong || replyMarkup)) {
-      await sendTelegramRequest(base, 'sendMessage', {
+      const followRes = await sendTelegramRequest(base, 'sendMessage', {
         chat_id: chatId,
         text: isCaptionTooLong ? body : '🎮 *አሁኑኑ ይጫወቱ • Tap below to play!*',
         parse_mode: 'Markdown',
         reply_markup: replyMarkup || undefined,
       });
+      if (followRes.messageIds) allSentIds.push(...followRes.messageIds);
     }
-    return result;
+    return { ...result, messageIds: allSentIds };
   }
 
   const primary = resolvedItems[0];
@@ -565,17 +658,20 @@ export async function sendTelegramMessage(
     });
   }
 
+  if (result.messageIds) allSentIds.push(...result.messageIds);
+
   // If caption was too long, send the full body as follow-up text message
   if (result.ok && isCaptionTooLong) {
-    await sendTelegramRequest(base, 'sendMessage', {
+    const followRes = await sendTelegramRequest(base, 'sendMessage', {
       chat_id: chatId,
       text: body,
       parse_mode: 'Markdown',
       reply_markup: replyMarkup || undefined,
     });
+    if (followRes.messageIds) allSentIds.push(...followRes.messageIds);
   }
 
-  return result;
+  return { ...result, messageIds: allSentIds };
 }
 
 // ── Core: broadcast a post to all eligible users and/or channel ───────────────
@@ -641,6 +737,7 @@ async function executeBroadcast(postId: string): Promise<void> {
   let sentCount = 0;
   let failedCount = 0;
   let lastError = '';
+  const sentTargets: Array<[string, number]> = [];
 
   const hydrated = hydrateBroadcastPost(post);
   const mediaItems: BroadcastMediaItem[] = hydrated.media_items || [];
@@ -699,6 +796,9 @@ async function executeBroadcast(postId: string): Promise<void> {
     );
     if (res.ok) {
       sentCount++;
+      for (const mid of res.messageIds || []) {
+        sentTargets.push([channelId, mid]);
+      }
       console.log(`[Broadcast] ✅ Successfully posted to channel ${channelId}`);
     } else {
       failedCount++;
@@ -757,6 +857,9 @@ async function executeBroadcast(postId: string): Promise<void> {
         );
         if (res.ok) {
           sentCount++;
+          for (const mid of res.messageIds || []) {
+            sentTargets.push([String(u.telegram_id), mid]);
+          }
         } else {
           failedCount++;
           if (!lastError && res.error) lastError = res.error;
@@ -769,6 +872,11 @@ async function executeBroadcast(postId: string): Promise<void> {
   }
 
   const finalStatus = sentCount > 0 ? 'sent' : 'failed';
+
+  // Persist sent Telegram chat_id/message_id pairs so Delete Everywhere removes them from channel & all users
+  if (sentTargets.length > 0) {
+    await saveBroadcastSentMessages(postId, sentTargets);
+  }
 
   await supabase.from('broadcast_posts').update({
     status: finalStatus,
@@ -1150,6 +1258,8 @@ router.delete('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
 
   if (!existing) { res.status(404).json({ error: 'Not found' }); return; }
 
+  const tgResult = await deleteBroadcastFromTelegram(id);
+
   const keys = collectMediaKeys(extractBroadcastMediaItems(existing), existing.media_key);
   for (const k of keys) {
     deleteFromR2(k).catch(() => {});
@@ -1166,7 +1276,11 @@ router.delete('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
     await saveHomePopupMetaMap(meta);
   }
   invalidateHomePopupCache();
-  res.json({ success: true });
+  res.json({
+    success: true,
+    deleted_from_telegram: tgResult.deleted,
+    failed_from_telegram: tgResult.failed,
+  });
 });
 
 // ── POST /api/broadcast/:id/send ─────────────────────────────────────────────

@@ -600,14 +600,28 @@ export default function AdminBroadcast() {
   };
 
   const handleDelete = async (postId: string) => {
-    if (!confirm('Are you sure you want to delete this broadcast post?')) return;
+    const target = posts.find((p) => p.id === postId);
+    const isSentToTg =
+      target &&
+      target.status === 'sent' &&
+      (target.send_to === 'bot' || target.send_to === 'channel' || target.send_to === 'both');
+    const msg = isSentToTg
+      ? 'Delete this post completely from Telegram (Channel/Group & all users who received it within 48h) and from Admin?'
+      : 'Are you sure you want to delete this broadcast post?';
+    if (!confirm(msg)) return;
     try {
       const r = await fetch(`${API_URL}/broadcast/${postId}`, {
         method: 'DELETE',
         headers: getAuthHeaders(false),
       });
+      const d = await r.json().catch(() => ({}));
       if (r.ok) {
         setPosts(prev => prev.filter(p => p.id !== postId));
+        if (isSentToTg && typeof d.deleted_from_telegram === 'number' && d.deleted_from_telegram > 0) {
+          alert(`✅ Deleted from Telegram (${d.deleted_from_telegram} message${d.deleted_from_telegram === 1 ? '' : 's'} removed).`);
+        }
+      } else {
+        setError(d.error || 'Failed to delete broadcast post');
       }
     } catch (err: any) {
       setError(err.message);
