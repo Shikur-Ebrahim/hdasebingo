@@ -3,6 +3,7 @@ import { MemoryRouter, Routes, Route, Link, useLocation, Navigate, useNavigate }
 import { Gamepad2, BookOpen, Trophy, User, Headphones, ShieldAlert, MessageCircle, Gift } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
+import { PushNotifications } from '@capacitor/push-notifications';
 import WebApp from '@twa-dev/sdk';
 import { useGameStore } from './store/gameStore';
 import { syncManifestWithRoom } from './lib/pwa';
@@ -276,6 +277,63 @@ function App() {
   const { user, fetchUser, fetchRooms, fetchActiveBonusDrop, refreshBalance, subscribeToBalance, isDarkMode, isBlocked, setProfileOpen, logoutPwa, setAuthModalOpen, staffLockConfig, isStaffLocked, lockStaffScreen } = useGameStore();
   const [supportUsername, setSupportUsername] = useState<string>('');
   const [isAppInitializing, setIsAppInitializing] = useState(true);
+
+  // Native Firebase Push Notifications (Capacitor APK only — zero effect on Telegram/Web)
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let regHandle: { remove: () => Promise<void> } | null = null;
+    let errHandle: { remove: () => Promise<void> } | null = null;
+    let cancelled = false;
+
+    const apiBase = import.meta.env.VITE_API_URL || 'https://hdasebingo.com/api';
+
+    const setupPush = async () => {
+      try {
+        await PushNotifications.createChannel({
+          id: 'hdase_bingo_alerts',
+          name: 'Hdase Bingo Alerts',
+          description: 'Broadcast announcements, bonuses, and game alerts',
+          importance: 5,
+          sound: 'default',
+          vibration: true,
+        }).catch(() => {});
+
+        let perm = await PushNotifications.checkPermissions();
+        if (perm.receive === 'prompt') {
+          perm = await PushNotifications.requestPermissions();
+        }
+        if (perm.receive !== 'granted' || cancelled) return;
+
+        regHandle = await PushNotifications.addListener('registration', async (tokenData) => {
+          try {
+            const token = tokenData?.value;
+            if (!token) return;
+            localStorage.setItem('hdase_fcm_token', token);
+            await fetch(`${apiBase}/broadcast/push/register`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                token,
+                telegram_id: user?.telegram_id || null,
+                platform: Capacitor.getPlatform(),
+              }),
+            });
+          } catch {}
+        });
+
+        errHandle = await PushNotifications.addListener('registrationError', () => {});
+        await PushNotifications.register();
+      } catch {}
+    };
+
+    void setupPush();
+
+    return () => {
+      cancelled = true;
+      regHandle?.remove?.().catch(() => {});
+      errHandle?.remove?.().catch(() => {});
+    };
+  }, [user?.telegram_id]);
 
   // Live Flash Bonus Drops monitor (immediate + realtime + 15s schedule check)
   useEffect(() => {

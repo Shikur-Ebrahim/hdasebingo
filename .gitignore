@@ -11,3 +11,8 @@ dist/
 *.log
 npm-debug.log*
 adwabingo.tar.gz
+
+# Firebase service account secrets - NEVER commit these
+api/firebase-service-account.json
+*-firebase-adminsdk-*.json
+firebase-service-account.json

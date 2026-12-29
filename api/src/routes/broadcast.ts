@@ -24,6 +24,11 @@ import {
   MAX_FILE_UPLOAD_BYTES,
   resolveAllowedMediaType,
 } from '../services/r2';
+import {
+  registerFcmToken,
+  getFcmTokenStats,
+  sendPushToAllAppUsers,
+} from '../services/pushNotificationService';
 import crypto from 'crypto';
 
 const router = Router();
@@ -781,7 +786,7 @@ async function executeBroadcast(postId: string): Promise<void> {
     : post.body.trim();
 
   // ── 1. Send to channel if requested ─────────────────────────────────────────
-  const sendToChannel = post.send_to === 'channel' || post.send_to === 'both';
+  const sendToChannel = post.send_to === 'channel' || post.send_to === 'both' || post.send_to === 'all_app';
   if (sendToChannel) {
     const channelId = await resolveChannelId(post.channel_id);
     console.log(`[Broadcast] Sending to Telegram channel: ${channelId} (post.id: ${postId})`);
@@ -817,7 +822,7 @@ async function executeBroadcast(postId: string): Promise<void> {
   }
 
   // ── 2. Send to all users (excluding admins, workers, and inactive accounts) ──
-  const sendToBot = post.send_to === 'bot' || post.send_to === 'both';
+  const sendToBot = post.send_to === 'bot' || post.send_to === 'both' || post.send_to === 'all_app';
   if (sendToBot) {
     let page = 0;
     const pageSize = 100;
@@ -869,6 +874,23 @@ async function executeBroadcast(postId: string): Promise<void> {
       if (users.length < pageSize) break;
       page++;
     }
+  }
+
+  // ── 3. Send native Firebase Push Notification to Capacitor Mobile App users ──
+  const sendToApp = post.send_to === 'app' || post.send_to === 'all_app';
+  if (sendToApp) {
+    const firstImage = mediaItems.find((m) => m.type === 'image')?.url || null;
+    const pushRes = await sendPushToAllAppUsers({
+      title: post.title || 'Hdase Bingo',
+      body: post.body || '',
+      imageUrl: firstImage,
+    });
+    sentCount += pushRes.sent;
+    failedCount += pushRes.failed;
+    if (!lastError && pushRes.lastError && pushRes.sent === 0) {
+      lastError = pushRes.lastError;
+    }
+    console.log(`[Broadcast] 🔔 Mobile App Push finished: sent=${pushRes.sent}, failed=${pushRes.failed}`);
   }
 
   const finalStatus = sentCount > 0 ? 'sent' : 'failed';
@@ -990,6 +1012,32 @@ router.get('/deposit-popup', async (_req, res) => {
   }
 });
 
+// ── POST /api/broadcast/push/register ── register Capacitor APK FCM device token ──
+router.post('/push/register', async (req: AuthRequest, res) => {
+  try {
+    const { token, telegram_id, platform } = req.body || {};
+    if (!token || typeof token !== 'string') {
+      res.status(400).json({ error: 'token is required' });
+      return;
+    }
+    const tid = telegram_id ? String(telegram_id) : (req.telegramUser?.id ? String(req.telegramUser.id) : null);
+    const result = await registerFcmToken(token, tid, String(platform || 'android'));
+    res.json({ success: true, total: result.total });
+  } catch (err: any) {
+    res.status(400).json({ error: err?.message || 'Failed to register push token' });
+  }
+});
+
+// ── GET /api/broadcast/push/stats ── admin check for registered Capacitor devices ──
+router.get('/push/stats', validateTelegramAuth, requireAdmin, async (_req, res) => {
+  try {
+    const stats = await getFcmTokenStats();
+    res.json(stats);
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load push stats' });
+  }
+});
+
 // ── GET /api/broadcast/channel-default ────────────────────────────────────────
 router.get('/channel-default', validateTelegramAuth, requireAdmin, async (_req, res) => {
   const channel = await resolveChannelId();
@@ -1068,7 +1116,7 @@ router.post('/', validateTelegramAuth, requireAdmin, async (req: AuthRequest, re
   const telegramId = req.telegramUser!.id.toString();
   const { title, body, send_to, channel_id, scheduled_at, popup_max_views, popup_auto_close_seconds } = req.body;
 
-  const sendTo = ['bot', 'channel', 'both', 'home', 'deposit'].includes(send_to) ? send_to : 'bot';
+  const sendTo = ['bot', 'channel', 'both', 'app', 'all_app', 'home', 'deposit'].includes(send_to) ? send_to : 'bot';
   const isPopup = isPopupTarget(sendTo);
   const normalizedMedia = normalizeMediaInput(req.body);
   if ('error' in normalizedMedia) {
@@ -1085,7 +1133,7 @@ router.post('/', validateTelegramAuth, requireAdmin, async (req: AuthRequest, re
   }
 
   const status = scheduled_at ? 'scheduled' : 'draft';
-  const resolvedChannel = (sendTo === 'channel' || sendTo === 'both')
+  const resolvedChannel = (sendTo === 'channel' || sendTo === 'both' || sendTo === 'all_app')
     ? normalizeTelegramChannel(channel_id)
     : null;
 
@@ -1177,14 +1225,14 @@ router.put('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
     }
   }
 
-  const sendTo = ['bot', 'channel', 'both', 'home', 'deposit'].includes(send_to) ? send_to : 'bot';
+  const sendTo = ['bot', 'channel', 'both', 'app', 'all_app', 'home', 'deposit'].includes(send_to) ? send_to : 'bot';
   const isPopup = isPopupTarget(sendTo);
   if (isPopup && !normalizedMedia.items.some((m) => m.type === 'image')) {
     res.status(400).json({ error: `Please upload an image for the ${sendTo === 'deposit' ? 'Deposit' : 'Home'} Popup.` }); return;
   }
   // Keep status 'sent' when editing a live Home/Deposit popup so it stays active without re-triggering prior viewers
   const status = (existing.status === 'sent' && isPopup) ? 'sent' : (scheduled_at ? 'scheduled' : 'draft');
-  const resolvedChannel = (sendTo === 'channel' || sendTo === 'both')
+  const resolvedChannel = (sendTo === 'channel' || sendTo === 'both' || sendTo === 'all_app')
     ? normalizeTelegramChannel(channel_id)
     : null;
 

@@ -35,10 +35,10 @@ import { fastUploadMediaFile, inferMediaMimeType, MAX_UPLOAD_BYTES } from '../li
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 const MAX_BROADCAST_IMAGES = 5;
 
-type SendTo = 'bot' | 'channel' | 'both' | 'home' | 'deposit';
+type SendTo = 'bot' | 'channel' | 'both' | 'app' | 'all_app' | 'home' | 'deposit';
 type PostStatus = 'draft' | 'scheduled' | 'sending' | 'sent' | 'failed';
 type MediaType = 'image' | 'video' | 'file' | null;
-type FilterTab = 'all' | 'home' | 'deposit' | 'sent' | 'scheduled' | 'draft' | 'failed';
+type FilterTab = 'all' | 'app' | 'home' | 'deposit' | 'sent' | 'scheduled' | 'draft' | 'failed';
 
 const DEFAULT_APK_TITLE = '📲 የህዳሴ ቢንጎ ሞባይል አፕ (APK)';
 const DEFAULT_APK_BODY =
@@ -104,6 +104,8 @@ const AUDIENCE_OPTIONS: { value: SendTo; label: string; sub: string; icon: any }
   { value: 'both',    label: 'Bot + Channel', sub: 'All players & @hdasebingo', icon: Megaphone },
   { value: 'bot',     label: 'Bot Only',      sub: 'All registered players',   icon: Users },
   { value: 'channel', label: 'Channel Only',  sub: 'Public Telegram channel',  icon: AtSign },
+  { value: 'app',     label: 'Mobile App',    sub: 'APK Push Notifications',   icon: Smartphone },
+  { value: 'all_app', label: 'All + App',     sub: 'Bot, Channel & APK Push',  icon: Zap },
   { value: 'home',    label: 'Home Popup',    sub: 'Full image popup on Home', icon: ImageIcon },
   { value: 'deposit', label: 'Deposit Popup', sub: 'Image popup on Deposit',   icon: ImageIcon },
 ];
@@ -180,6 +182,7 @@ export default function AdminBroadcast() {
   // Filtered posts
   const filteredPosts = useMemo(() => {
     if (activeFilter === 'all') return posts;
+    if (activeFilter === 'app') return posts.filter(p => p.send_to === 'app' || p.send_to === 'all_app');
     if (activeFilter === 'home') return posts.filter(p => p.send_to === 'home');
     if (activeFilter === 'deposit') return posts.filter(p => p.send_to === 'deposit');
     return posts.filter(p => p.status === activeFilter);
@@ -189,6 +192,7 @@ export default function AdminBroadcast() {
   const counts = useMemo(() => {
     return {
       all: posts.length,
+      app: posts.filter(p => p.send_to === 'app' || p.send_to === 'all_app').length,
       home: posts.filter(p => p.send_to === 'home').length,
       deposit: posts.filter(p => p.send_to === 'deposit').length,
       sent: posts.filter(p => p.status === 'sent').length,
@@ -519,7 +523,7 @@ export default function AdminBroadcast() {
     setError('');
 
     try {
-      const targetChannel = (sendTo === 'channel' || sendTo === 'both')
+      const targetChannel = (sendTo === 'channel' || sendTo === 'both' || sendTo === 'all_app')
         ? (channelId.trim() || defaultChannel || '@hdasebingo')
         : null;
 
@@ -604,7 +608,7 @@ export default function AdminBroadcast() {
     const isSentToTg =
       target &&
       target.status === 'sent' &&
-      (target.send_to === 'bot' || target.send_to === 'channel' || target.send_to === 'both');
+      (target.send_to === 'bot' || target.send_to === 'channel' || target.send_to === 'both' || target.send_to === 'all_app');
     const msg = isSentToTg
       ? 'Delete this post completely from Telegram (Channel/Group & all users who received it within 48h) and from Admin?'
       : 'Are you sure you want to delete this broadcast post?';
@@ -775,7 +779,7 @@ export default function AdminBroadcast() {
               )}
 
               {/* Telegram Channel handle input if channel or both */}
-              {(sendTo === 'channel' || sendTo === 'both') && (
+              {(sendTo === 'channel' || sendTo === 'both' || sendTo === 'all_app') && (
                 <div className="pt-2 border-t border-slate-100 space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-bold text-slate-600">Telegram Channel Username</span>
@@ -1282,6 +1286,7 @@ export default function AdminBroadcast() {
         <div className="flex space-x-1.5 overflow-x-auto pb-1 scrollbar-none">
           {[
             { key: 'all', label: 'All', count: counts.all },
+            { key: 'app', label: 'Mobile App', count: counts.app },
             { key: 'home', label: 'Home Popup', count: counts.home },
             { key: 'deposit', label: 'Deposit Popup', count: counts.deposit },
             { key: 'sent', label: 'Delivered', count: counts.sent },
@@ -1415,6 +1420,8 @@ export default function AdminBroadcast() {
                     <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                       <span className="inline-flex items-center space-x-1 bg-slate-100 text-slate-700 text-[10px] font-bold px-2 py-0.5 rounded-md">
                         {post.send_to === 'both' && '📡 Bot + Channel'}
+                        {post.send_to === 'app' && '📲 Mobile App Push'}
+                        {post.send_to === 'all_app' && '🚀 Bot + Channel + App'}
                         {post.send_to === 'bot' && '🤖 Bot Only'}
                         {post.send_to === 'channel' && `📢 ${post.channel_id || '@hdasebingo'}`}
                         {post.send_to === 'home' && `🏠 Home Popup${post.popup_max_views ? ` (${post.popup_max_views}×)` : ''}`}

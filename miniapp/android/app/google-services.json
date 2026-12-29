@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "957207978682",
+    "project_id": "hdasebingo",
+    "storage_bucket": "hdasebingo.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:957207978682:android:02345dec8100739ec1d883",
+        "android_client_info": {
+          "package_name": "com.hdasebingo.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCvg_kJGL_n8pWm79XPGNkrfWiBTY2LP54"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
