@@ -4,14 +4,12 @@ import { t } from '../lib/translations';
 import { 
   Wallet, Gift, PlusCircle, ArrowDownToLine, Share2, 
   ArrowRightLeft, History, Users, Globe, Headphones, Megaphone,
-  ChevronRight, X, Moon, Copy, Check, BookOpen, Bot, Sparkles, Download, LogOut,
+  ChevronRight, X, Moon, Copy, Check, BookOpen, Bot, Sparkles, LogOut,
   KeyRound, Lock, Eye, EyeOff, AlertCircle, CheckCircle2, DoorOpen, Search,
   Zap, Flame
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
-import { Capacitor } from '@capacitor/core';
-import { triggerPWAInstall } from '../components/PWAInstallPrompt';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
@@ -319,16 +317,6 @@ export default function Profile() {
               <span className="flex-1 font-bold text-slate-700 dark:text-slate-200 text-[10px]">{t[language].profile.invitePerson}</span>
               <ChevronRight size={11} className="text-slate-300" />
             </button>
-
-            {/* Install App - downloads Capacitor Android APK in browser (hidden inside APK / Telegram / standalone) */}
-            {typeof window !== 'undefined' && !Capacitor.isNativePlatform() && !window.matchMedia('(display-mode: standalone)').matches && !(window.navigator as any).standalone && !(window as any).Telegram?.WebApp?.initData && localStorage.getItem('hdase_pwa_installed') !== 'true' && (
-              <button onClick={() => { setProfileOpen(false); triggerPWAInstall(); }} className={`${row} bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/60 dark:border-emerald-900/30`}>
-                <div className={icon('bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300')}><Download size={12} /></div>
-                <span className="flex-1 font-black text-emerald-900 dark:text-emerald-300 text-[10px]">መተግበሪያውን ጫን • Install App</span>
-                <span className="text-[7.5px] font-black bg-emerald-500 text-white px-1.5 py-0.5 rounded-full mr-1 shadow-xs">APK</span>
-                <ChevronRight size={11} className="text-emerald-400" />
-              </button>
-            )}
 
             <button onClick={() => navigateTo('/rules')} className={row}>
               <div className={icon('bg-yellow-50 text-yellow-500')}><BookOpen size={12} /></div>
