@@ -170,6 +170,9 @@ class BingoEngine {
   private busy = false;
   private waitingBusy = false;
   private watchdogBusy = false;
+  private callingInFlight = new Set<string>();
+  private waitingInFlight = new Set<string>();
+  private creatingGamesInFlight = new Map<string, Promise<any>>();
   private activeRoomsCache: { time: number; rooms: any[] } | null = null;
   private playerManualModes = new Map<string, boolean>();
   private gameLastCallTime = new Map<string, number>();
@@ -334,20 +337,31 @@ class BingoEngine {
     }
 
     // ── STEP A & C-READY: PRIORITY 1 — LIVE CALLING & READY-TO-START GAMES ──
-    // Run calling games and countdown-expired waiting games concurrently on the fast path.
-    // Bot-join sweeps & watchdog NEVER block ball calling or game start!
+    // Fire each game INDEPENDENTLY with its own per-game lock so a slow DB call
+    // in one game NEVER stalls ball calling or game start in the other 7 games!
     const dueWaitingGames = waitingGames.filter(wg => {
       const sTime = new Date(wg.game.start_at).getTime();
       return sTime <= now && sTime < now + 86400000;
     });
 
-    const criticalTasks: Promise<any>[] = [];
-    for (const cg of callingGames) criticalTasks.push(this.handleCalling(cg));
-    for (const wg of dueWaitingGames) criticalTasks.push(this.handleWaiting(wg.game, wg.room));
-    for (const m of missingGames) criticalTasks.push(this.createGame(m.roomId, m.stake));
+    for (const cg of callingGames) {
+      if (this.callingInFlight.has(cg.id)) continue;
+      this.callingInFlight.add(cg.id);
+      void this.handleCalling(cg)
+        .catch(() => {})
+        .finally(() => { this.callingInFlight.delete(cg.id); });
+    }
 
-    if (criticalTasks.length > 0) {
-      await Promise.allSettled(criticalTasks);
+    for (const wg of dueWaitingGames) {
+      if (this.waitingInFlight.has(wg.game.id)) continue;
+      this.waitingInFlight.add(wg.game.id);
+      void this.handleWaiting(wg.game, wg.room)
+        .catch(() => {})
+        .finally(() => { this.waitingInFlight.delete(wg.game.id); });
+    }
+
+    for (const m of missingGames) {
+      void this.createGame(m.roomId, m.stake);
     }
 
     // ── STEP C-BACKGROUND: WAITING BOT JOINS (NON-BLOCKING) ─────────────────
@@ -648,6 +662,18 @@ class BingoEngine {
   }
 
   public async createGame(roomId: string, stake: number) {
+    const inflightKey = `${roomId}_${stake}`;
+    const existingPromise = this.creatingGamesInFlight.get(inflightKey);
+    if (existingPromise) return existingPromise;
+
+    const p = this._createGameInternal(roomId, stake).finally(() => {
+      this.creatingGamesInFlight.delete(inflightKey);
+    });
+    this.creatingGamesInFlight.set(inflightKey, p);
+    return p;
+  }
+
+  private async _createGameInternal(roomId: string, stake: number) {
     // Prevent duplicate active games: check if a waiting or calling game already exists
     const { data: existing } = await supabase
       .from('bingo_games')
@@ -978,7 +1004,8 @@ class BingoEngine {
       const timeSinceLastCall = Date.now() - lastCalledTime;
 
       // FIRST BALL FIX: If called is empty (ball #1), call immediately with 0 delay!
-      if (called.length > 0 && lastCalledTime > 0 && timeSinceLastCall < callIntervalMs) {
+      // 200ms jitter compensation ensures a 3.0s setting fires right on ~3.0s instead of waiting an extra 1.0s tick!
+      if (called.length > 0 && lastCalledTime > 0 && timeSinceLastCall < Math.max(800, callIntervalMs - 200)) {
         return;
       }
 
@@ -1450,6 +1477,11 @@ class BingoEngine {
         console.log(`🏆 Real Player "${w.first_name}" won Game #${formatGameId(gameId)}: ${finalPrize} ETB (Credited: ${credited}, Risk: -${roomOwnerRiskAmount} ETB)`);
       }
 
+      // Immediately open the next waiting game FIRST so players never see a stuck/refresh gap!
+      if (roomId) {
+        void this.createGame(roomId, stake);
+      }
+
       // Commission: ONLY taken from real players if real unique players >= 3 (above 2 players)
       await this.awardAgentCommission(roomId, realCartelasCount, stake, gameId, realUniqueCount);
       await recordInviterWagersForFinishedGame(realPlayers, stake);
@@ -1461,10 +1493,6 @@ class BingoEngine {
       this.gamePlayersCache.delete(gameId);
       invalidatePoolsCache(gameId);
       this.scheduleFinishedGameCleanup(gameId);
-
-      if (roomId) {
-        await this.createGame(roomId, stake);
-      }
       return;
     }
 
@@ -1580,6 +1608,11 @@ class BingoEngine {
       );
 
       console.log(`🤝 Game #${formatGameId(gameId)}: ${winners.length}-way tie — ${winnerNames} — ${splitPrize} ETB each`);
+      // Immediately open the next waiting game FIRST so players never see a stuck/refresh gap!
+      if (roomId) {
+        void this.createGame(roomId, stake);
+      }
+
       await this.awardAgentCommission(roomId, realCartelasCount, stake, gameId, realUniqueCount);
       await recordInviterWagersForFinishedGame(realPlayers, stake);
       await this.incrementRoomGames(roomId);
@@ -1590,10 +1623,6 @@ class BingoEngine {
       this.gamePlayersCache.delete(gameId);
       invalidatePoolsCache(gameId);
       this.scheduleFinishedGameCleanup(gameId);
-
-      if (roomId) {
-        await this.createGame(roomId, stake);
-      }
       return;
     }
 
@@ -1643,6 +1672,11 @@ class BingoEngine {
       )
     );
 
+    // Immediately open the next waiting game FIRST so players never see a stuck/refresh gap!
+    if (roomId) {
+      void this.createGame(roomId, stake);
+    }
+
     await this.incrementRoomGames(roomId);
     systemPlayerService.cleanupGame(gameId);
     systemPlayerService.recordGameFinished(roomId, Number(stake));
@@ -1650,10 +1684,6 @@ class BingoEngine {
     this.gameLastCallTime.delete(gameId);
     this.gamePlayersCache.delete(gameId);
     this.scheduleFinishedGameCleanup(gameId);
-
-    if (roomId) {
-      await this.createGame(roomId, stake);
-    }
     } catch (err) {
       console.error(`❌ Error in checkWinners for Game #${formatGameId(gameId)}:`, err);
     }
@@ -1952,6 +1982,11 @@ class BingoEngine {
     }
 
     console.log(`🏆 Manual BINGO Claim: Game #${formatGameId(gameId)} won by ${player.first_name} — ${finalPrize} ETB (Risk: -${roomOwnerRiskAmount} ETB)`);
+    // Immediately open the next waiting game FIRST so players never see a stuck/refresh gap!
+    if (game.room_id) {
+      void this.createGame(game.room_id, stake);
+    }
+
     await this.awardAgentCommission(game.room_id, realCartelasCount, stake, gameId, realUniqueCount);
     await recordInviterWagersForFinishedGame(realPlayers, stake);
     await this.incrementRoomGames(game.room_id);
@@ -1961,10 +1996,6 @@ class BingoEngine {
     this.gameLastCallTime.delete(gameId);
     this.gamePlayersCache.delete(gameId);
     this.scheduleFinishedGameCleanup(gameId);
-
-    if (game.room_id) {
-      await this.createGame(game.room_id, stake);
-    }
 
     return {
       success: true,
