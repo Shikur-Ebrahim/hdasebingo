@@ -132,6 +132,7 @@ export default function AdminBroadcast() {
   const [error, setError] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const apkInputRef = useRef<HTMLInputElement>(null);
   const uploadAbortRefs = useRef<Record<string, { cancelled: boolean; abortFn?: () => void }>>({});
 
   const isAnyUploading = mediaItems.some((m) => m.uploading);
@@ -485,6 +486,7 @@ export default function AdminBroadcast() {
     cancelAllActiveUploads();
     setMediaItems([]);
     if (fileInputRef.current) fileInputRef.current.value = '';
+    if (apkInputRef.current) apkInputRef.current.value = '';
   };
 
   const handleSave = async (autoSendImmediately: boolean = false) => {
@@ -1010,28 +1012,55 @@ export default function AdminBroadcast() {
                   </div>
                 )
               ) : (
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-full py-4 px-3 border-2 border-dashed border-slate-200 rounded-xl flex flex-col items-center justify-center text-slate-500 hover:border-amber-400 hover:bg-amber-50/20 active:scale-[0.99] transition-all"
-                >
-                  <div className="flex items-center space-x-2 text-slate-400 mb-1">
-                    <ImageIcon size={20} />
-                    <Video size={20} />
-                    <Smartphone size={20} />
-                  </div>
-                  <span className="text-xs font-bold text-slate-700">Tap to upload Photos, Video, or APK App</span>
-                  <span className="text-[10px] text-slate-400 mt-0.5">
-                    Max 5 images • 1 video • or 1 Android APK file (auto Amharic text)
-                  </span>
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="py-4 px-2 border-2 border-dashed border-slate-200 rounded-xl flex flex-col items-center justify-center text-slate-500 hover:border-amber-400 hover:bg-amber-50/20 active:scale-[0.98] transition-all"
+                  >
+                    <div className="flex items-center space-x-1.5 text-amber-500 mb-1.5">
+                      <ImageIcon size={20} />
+                      <Video size={20} />
+                    </div>
+                    <span className="text-xs font-bold text-slate-800">Photo / Video</span>
+                    <span className="text-[10px] text-slate-400 mt-0.5 text-center leading-tight">
+                      Max 5 photos or 1 video
+                    </span>
+                  </button>
+
+                  {sendTo !== 'home' && sendTo !== 'deposit' && (
+                    <button
+                      type="button"
+                      onClick={() => apkInputRef.current?.click()}
+                      className="py-4 px-2 border-2 border-dashed border-emerald-300 bg-emerald-50/40 rounded-xl flex flex-col items-center justify-center text-emerald-700 hover:border-emerald-500 hover:bg-emerald-50 active:scale-[0.98] transition-all"
+                    >
+                      <div className="flex items-center justify-center text-emerald-600 mb-1.5">
+                        <Smartphone size={22} />
+                      </div>
+                      <span className="text-xs font-bold text-emerald-800">APK File</span>
+                      <span className="text-[10px] text-emerald-600/90 mt-0.5 text-center leading-tight">
+                        Auto Amharic + Install
+                      </span>
+                    </button>
+                  )}
+                </div>
               )}
 
+              {/* Photo / Video gallery picker */}
               <input
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept="image/*,video/*,.apk,application/vnd.android.package-archive"
+                accept="image/*,video/*"
+                className="hidden"
+                onChange={handleFileSelect}
+              />
+
+              {/* Dedicated APK file manager picker (no image/video MIME so Android opens File Manager) */}
+              <input
+                ref={apkInputRef}
+                type="file"
+                accept=".apk,application/vnd.android.package-archive,application/octet-stream"
                 className="hidden"
                 onChange={handleFileSelect}
               />
