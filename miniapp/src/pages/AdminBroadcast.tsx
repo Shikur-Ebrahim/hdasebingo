@@ -1056,11 +1056,10 @@ export default function AdminBroadcast() {
                 onChange={handleFileSelect}
               />
 
-              {/* Dedicated APK file manager picker (no image/video MIME so Android opens File Manager) */}
+              {/* Dedicated APK file manager picker (no accept filter so Android/Samsung opens full File Manager -> Installation files) */}
               <input
                 ref={apkInputRef}
                 type="file"
-                accept=".apk,application/vnd.android.package-archive,application/octet-stream"
                 className="hidden"
                 onChange={handleFileSelect}
               />
