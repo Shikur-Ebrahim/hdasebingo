@@ -380,6 +380,83 @@ async function sendTelegramRequest(
   }
 }
 
+// Cache Telegram file_id for uploaded APK documents so broadcasts to thousands of users
+// upload the binary ONCE and reuse the instant file_id afterwards.
+const telegramDocumentFileIdCache = new Map<string, string>();
+
+async function sendApkDocumentNative(
+  base: string,
+  chatId: string,
+  apkUrl: string,
+  filename: string,
+  caption: string,
+  replyMarkup?: any
+): Promise<{ ok: boolean; error?: string }> {
+  const cachedFileId = telegramDocumentFileIdCache.get(apkUrl);
+  if (cachedFileId) {
+    const byId = await sendTelegramRequest(base, 'sendDocument', {
+      chat_id: chatId,
+      document: cachedFileId,
+      caption,
+      parse_mode: 'Markdown',
+      reply_markup: replyMarkup || undefined,
+    });
+    if (byId.ok) return byId;
+    telegramDocumentFileIdCache.delete(apkUrl);
+  }
+
+  // Upload real binary via multipart/form-data so Telegram posts a native downloadable/installable APK card
+  try {
+    const dl = await fetch(apkUrl);
+    if (!dl.ok) {
+      return { ok: false, error: `Failed to fetch APK from storage (${dl.status})` };
+    }
+    const arrayBuf = await dl.arrayBuffer();
+    // Telegram Bot API multipart upload limit is 50 MB
+    if (arrayBuf.byteLength > 49 * 1024 * 1024) {
+      return { ok: false, error: 'APK exceeds Telegram 50 MB direct upload limit' };
+    }
+
+    const safeName = (filename && filename.trim())
+      ? (filename.toLowerCase().endsWith('.apk') ? filename.trim() : `${filename.trim()}.apk`)
+      : 'HdaseBingo.apk';
+
+    const buildForm = (withMarkdown: boolean) => {
+      const form = new FormData();
+      form.append('chat_id', chatId);
+      form.append(
+        'document',
+        new Blob([arrayBuf], { type: 'application/vnd.android.package-archive' }),
+        safeName
+      );
+      if (caption) form.append('caption', caption);
+      if (withMarkdown && caption) form.append('parse_mode', 'Markdown');
+      if (replyMarkup) form.append('reply_markup', JSON.stringify(replyMarkup));
+      return form;
+    };
+
+    let resp = await fetch(`${base}/sendDocument`, { method: 'POST', body: buildForm(true) });
+    let json = (await resp.json().catch(() => null)) as any;
+
+    if (!resp.ok && String(json?.description || '').toLowerCase().includes('parse')) {
+      resp = await fetch(`${base}/sendDocument`, { method: 'POST', body: buildForm(false) });
+      json = (await resp.json().catch(() => null)) as any;
+    }
+
+    if (resp.ok && json?.ok) {
+      const docFileId = json?.result?.document?.file_id;
+      if (docFileId) {
+        telegramDocumentFileIdCache.set(apkUrl, String(docFileId));
+      }
+      return { ok: true };
+    }
+
+    return { ok: false, error: json?.description || resp.statusText };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'Failed to upload APK to Telegram' };
+  }
+}
+
 // ── Helper: send media / album / message to a user or channel ────────────────
 export async function sendTelegramMessage(
   botToken: string,
@@ -435,29 +512,31 @@ export async function sendTelegramMessage(
 
   const primary = resolvedItems[0];
   if (primary && primary.type === 'file') {
-    const existingRows = Array.isArray(replyMarkup?.inline_keyboard) ? replyMarkup.inline_keyboard : [];
-    const installButtonRow = [{ text: '📲 አሁን ጫን • Install App', url: primary.url }];
-    const apkMarkup = {
-      inline_keyboard: [installButtonRow, ...existingRows],
-    };
     const apkCaption =
       (caption && caption.trim()) ||
-      '📲 *የህዳሴ ቢንጎ ሞባይል አፕሊኬሽን*\n\nበፍጥነት እና ያለምንም መቆራረጥ ለመጫወት የሞባይል አፑን አሁኑኑ ይጫኑ!';
+      '📲 *የህዳሴ ቢንጎ ሞባይል አፕሊኬሽን*\n\nበፍጥነት እና ያለምንም መቆራረጥ ለመጫወት ከላይ ያለውን የ APK ፋይል በመጫን በቀጥታ ይጫኑ!';
 
-    result = await sendTelegramRequest(base, 'sendDocument', {
-      chat_id: chatId,
-      document: primary.url,
-      caption: apkCaption,
-      parse_mode: 'Markdown',
-      reply_markup: apkMarkup,
-    });
-    // Fallback if Telegram rejects URL document (e.g. APK > 20 MB URL limit): send message with direct Install Now button!
+    // Send as a REAL native Telegram APK document so tapping it downloads & installs directly in Android
+    result = await sendApkDocumentNative(
+      base,
+      chatId,
+      primary.url,
+      primary.name || 'HdaseBingo.apk',
+      apkCaption,
+      replyMarkup
+    );
+
+    // Fallback ONLY if APK > 49 MB (Telegram Bot API limit)
     if (!result.ok) {
+      const existingRows = Array.isArray(replyMarkup?.inline_keyboard) ? replyMarkup.inline_keyboard : [];
+      const fallbackMarkup = {
+        inline_keyboard: [[{ text: '📲 አሁን ጫን • Install App', url: primary.url }], ...existingRows],
+      };
       result = await sendTelegramRequest(base, 'sendMessage', {
         chat_id: chatId,
         text: body?.trim() || apkCaption,
         parse_mode: 'Markdown',
-        reply_markup: apkMarkup,
+        reply_markup: fallbackMarkup,
       });
     }
   } else if (primary && primary.type === 'video') {
