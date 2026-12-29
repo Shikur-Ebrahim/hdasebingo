@@ -1921,7 +1921,7 @@ export async function getZeroWinDepositorsAnalysis(filter: ZeroWinDepositorFilte
       const combined: AggregatedDepositorEntry[] = [];
       for (const u of allUsers || []) {
         const tid = String(u.telegram_id || '').trim();
-        if (!tid || tid.startsWith('10000000') || tid.startsWith('sys_')) continue;
+        if (!tid || /^1000000\d+$/.test(tid) || tid.startsWith('sys_')) continue;
         if (String(u.status || '').toLowerCase() === 'inactive') continue;
         if (u.role && u.role !== 'user') continue;
 

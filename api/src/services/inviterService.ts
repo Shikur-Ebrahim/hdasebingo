@@ -79,7 +79,7 @@ export function allocateWagerFifo<T extends WagerAllocatableRow>(
 
 async function sendTelegramSafe(chatId: string, text: string): Promise<void> {
   const botToken = process.env.BOT_TOKEN;
-  if (!botToken || !chatId || chatId.startsWith('sys_') || chatId.startsWith('10000000')) return;
+  if (!botToken || !chatId || chatId.startsWith('sys_') || /^1000000\d+$/.test(chatId)) return;
   try {
     await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
       method: 'POST',
@@ -297,7 +297,7 @@ export async function trackInviterDepositPending(params: {
  */
 export async function recordInviterWager(invitedTelegramId: string, wagerAmount: number): Promise<void> {
   if (!invitedTelegramId || wagerAmount <= 0) return;
-  if (invitedTelegramId.startsWith('sys_') || invitedTelegramId.startsWith('10000000')) return;
+  if (invitedTelegramId.startsWith('sys_') || /^1000000\d+$/.test(invitedTelegramId)) return;
 
   await withInvitedWagerLock(invitedTelegramId, async () => {
     try {

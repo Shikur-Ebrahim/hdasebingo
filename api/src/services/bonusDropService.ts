@@ -158,7 +158,7 @@ function isBotClaimRow(c: Partial<BonusDropClaim>): boolean {
   if (typeof c.is_system === 'boolean') return c.is_system;
   if (c.system_player_id) return true;
   const tid = String(c.telegram_id || '');
-  return tid.startsWith('sys_') || tid.startsWith('10000000');
+  return tid.startsWith('sys_') || /^1000000\d+$/.test(tid);
 }
 
 function computeEffectiveStatus(drop: BonusDrop, nowMs: number = Date.now()): BonusDropStatus {

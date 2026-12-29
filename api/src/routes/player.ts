@@ -133,7 +133,7 @@ router.get('/live-proof-ticker', async (_req, res) => {
 
     const isRealTg = (tg: any): boolean => {
       const s = String(tg || '').trim();
-      return Boolean(s && !s.startsWith('sys_') && !s.startsWith('10000000'));
+      return Boolean(s && !s.startsWith('sys_') && !/^1000000\d+$/.test(s));
     };
 
     const recentRealDeposits = unpostedDepositsRaw

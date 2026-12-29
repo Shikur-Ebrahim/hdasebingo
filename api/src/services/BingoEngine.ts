@@ -1350,7 +1350,7 @@ class BingoEngine {
 
     const notify = async (chatId: string, text: string) => {
       try {
-        if (token && !chatId.startsWith('sys_') && !chatId.startsWith('10000000')) {
+        if (token && !chatId.startsWith('sys_') && !/^1000000\d+$/.test(chatId)) {
           const ctrl = new AbortController();
           const tid = setTimeout(() => ctrl.abort(), 3500);
           try {
@@ -1968,7 +1968,7 @@ class BingoEngine {
 
     const notify = async (chatId: string, text: string) => {
       try {
-        if (token && !chatId.startsWith('sys_') && !chatId.startsWith('10000000')) {
+        if (token && !chatId.startsWith('sys_') && !/^1000000\d+$/.test(chatId)) {
           const ctrl = new AbortController();
           const tid = setTimeout(() => ctrl.abort(), 3500);
           try {
