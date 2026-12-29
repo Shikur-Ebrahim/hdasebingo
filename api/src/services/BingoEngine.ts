@@ -523,6 +523,15 @@ class BingoEngine {
             this.atomicPayoutRpcAvailable = false;
             useCasFallback = true;
           } else if (rpcErr) {
+            // Permanent error: user doesn't exist (e.g. deleted user or system bot ID) — NEVER retry forever!
+            const errCode = String((rpcErr as any)?.code || '');
+            const errMsg = String((rpcErr as any)?.message || '').toLowerCase();
+            if (errCode === 'P0001' && errMsg.includes('user not found')) {
+              console.warn(`⚠️ [Payout] Skipping permanent missing-user payout ${dedupKey}`);
+              this.markSettledKey(dedupKey);
+              this.pendingPayoutRetries.delete(dedupKey);
+              return false;
+            }
             throw rpcErr;
           }
         }
@@ -600,10 +609,16 @@ class BingoEngine {
   }
 
   private async reconcilePendingPayouts() {
-    // 1. Drain explicit queued retry items
+    // 1. Drain explicit queued retry items (with hard cap so no permanent error loops forever)
     if (this.pendingPayoutRetries.size > 0) {
       const entries = Array.from(this.pendingPayoutRetries.entries());
       for (const [key, item] of entries) {
+        if (item.attempts >= 5) {
+          console.warn(`⚠️ [Watchdog Payout Recovery] Dropping ${key} after ${item.attempts} failed attempts`);
+          this.markSettledKey(key);
+          this.pendingPayoutRetries.delete(key);
+          continue;
+        }
         const ok = await this.creditBingoPayoutWithRetry(item);
         if (ok) {
           this.pendingPayoutRetries.delete(key);
@@ -628,7 +643,8 @@ class BingoEngine {
           .split(',')
           .map((s) => s.trim())
           .filter(Boolean);
-        const tids = rawParts.filter((s) => !s.startsWith('sys_') && !s.startsWith('10000000'));
+        // Exclude ALL system bot IDs: sys_*, Official (10000000*), and Mini HDASE 100 (10000001*, 10000002*, ...)
+        const tids = rawParts.filter((s) => !s.startsWith('sys_') && !/^1000000\d+$/.test(s));
         if (tids.length === 0) continue;
 
         const isSplit =
