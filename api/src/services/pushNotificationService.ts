@@ -216,3 +216,99 @@ export async function sendPushToAllAppUsers(payload: {
 
   return { sent, failed, lastError };
 }
+
+/**
+ * Send targeted FCM push notifications ONLY to Capacitor devices logged into specific Telegram IDs
+ * (e.g., Admins or scheduled/assigned Workers — mirrors Telegram bot alerts!).
+ */
+export async function sendPushToTelegramIds(
+  telegramIds: string[],
+  payload: {
+    title: string;
+    body: string;
+    imageUrl?: string | null;
+    source?: string;
+  }
+): Promise<{ sent: number; failed: number; lastError: string }> {
+  if (!initFirebase()) {
+    return { sent: 0, failed: 0, lastError: 'Firebase Admin SDK is not configured.' };
+  }
+
+  const targetSet = new Set(
+    (telegramIds || []).map((id) => String(id || '').trim()).filter(Boolean)
+  );
+  if (targetSet.size === 0) {
+    return { sent: 0, failed: 0, lastError: 'No target telegram_ids provided.' };
+  }
+
+  const stored = await readStoredTokens();
+  const matched = stored.filter(
+    (s) => s.telegram_id && targetSet.has(String(s.telegram_id).trim())
+  );
+  if (matched.length === 0) {
+    return { sent: 0, failed: 0, lastError: 'No registered Capacitor devices for target accounts.' };
+  }
+
+  const cleanTitle = (payload.title && payload.title.trim()) || 'Hdase Bingo';
+  const cleanBody = String(payload.body || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/[*_]/g, '')
+    .trim()
+    .slice(0, 1000);
+
+  const tokens = matched.map((s) => s.token);
+  const invalidTokens = new Set<string>();
+  let sent = 0;
+  let failed = 0;
+  let lastError = '';
+
+  const BATCH_SIZE = 500;
+  for (let i = 0; i < tokens.length; i += BATCH_SIZE) {
+    const batch = tokens.slice(i, i + BATCH_SIZE);
+    try {
+      const resp = await getMessaging().sendEachForMulticast({
+        tokens: batch,
+        notification: {
+          title: cleanTitle,
+          body: cleanBody,
+          ...(payload.imageUrl ? { imageUrl: payload.imageUrl } : {}),
+        },
+        android: {
+          priority: 'high',
+          notification: {
+            channelId: 'hdase_bingo_alerts',
+            sound: 'default',
+            ...(payload.imageUrl ? { imageUrl: payload.imageUrl } : {}),
+          },
+        },
+        data: {
+          source: payload.source || 'hdase_staff_alert',
+        },
+      });
+      sent += resp.successCount;
+      failed += resp.failureCount;
+      resp.responses.forEach((r: { success: boolean; error?: { code?: string; message?: string } }, idx: number) => {
+        if (!r.success) {
+          const code = r.error?.code || '';
+          if (
+            code === 'messaging/registration-token-not-registered' ||
+            code === 'messaging/invalid-registration-token'
+          ) {
+            invalidTokens.add(batch[idx]);
+          }
+          if (!lastError && r.error?.message) lastError = r.error.message;
+        }
+      });
+    } catch (err: any) {
+      failed += batch.length;
+      if (!lastError) lastError = err?.message || 'FCM targeted send failed';
+    }
+  }
+
+  if (invalidTokens.size > 0) {
+    const remaining = stored.filter((s) => !invalidTokens.has(s.token));
+    await writeStoredTokens(remaining);
+  }
+
+  return { sent, failed, lastError };
+}

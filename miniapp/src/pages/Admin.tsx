@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useGameStore } from '../store/gameStore';
-import { Users, UserCog, ArrowDownToLine, ArrowUpFromLine, Landmark, CreditCard, Gamepad2, Settings2, Radio, Building2, Video, Megaphone, BadgeDollarSign, Percent, ShieldCheck, QrCode, Sparkles, Coins, Bot, Flame, Gift, Share2, LogOut, Target, UserPlus, Lock, KeyRound } from 'lucide-react';
+import { Users, UserCog, ArrowDownToLine, ArrowUpFromLine, Landmark, CreditCard, Gamepad2, Settings2, Radio, Building2, Video, Megaphone, BadgeDollarSign, Percent, ShieldCheck, QrCode, Sparkles, Coins, Bot, Flame, Gift, Share2, LogOut, Target, UserPlus, Lock, KeyRound, Trophy } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
@@ -21,6 +21,7 @@ export default function Admin() {
     unpostedProofWithdrawals: 0
   });
   const [pendingAgentWithdrawals, setPendingAgentWithdrawals] = useState(0);
+  const [itaFullAlert, setItaFullAlert] = useState(false);
 
   useEffect(() => {
     const fetchStats = async () => {
@@ -36,6 +37,14 @@ export default function Admin() {
           const agData = await agRes.json();
           setPendingAgentWithdrawals(agData.pending || 0);
         }
+
+        try {
+          const itaRes = await fetch(`${API_URL}/ita/current`);
+          if (itaRes.ok) {
+            const itaData = await itaRes.json();
+            setItaFullAlert(itaData?.active_round?.status === 'full');
+          }
+        } catch {}
 
         try {
           const proRes = await fetch(`${API_URL}/admin/system-pro/pending-count`, { headers: getAuthHeaders(false) });
@@ -93,6 +102,7 @@ export default function Admin() {
     { id: 'deposits', title: 'Deposits', icon: ArrowDownToLine, color: 'text-emerald-600', bg: 'bg-emerald-100', show: isAdmin || perms.deposits },
     { id: 'withdrawals', title: 'Withdrawals', icon: ArrowUpFromLine, color: 'text-rose-600', bg: 'bg-rose-100', show: isAdmin || perms.withdrawals },
     { id: 'bonus_drops', title: 'Bonus Drops', icon: Gift, color: 'text-orange-600', bg: 'bg-orange-100', show: isAdmin },
+    { id: 'ita_lottery', title: 'Ita Lottery (እጣ)', icon: Trophy, color: 'text-rose-600', bg: 'bg-rose-100', show: isAdmin },
     { id: 'loyalty_rewards', title: 'Loyalty Rewards', icon: Gift, color: 'text-pink-600', bg: 'bg-pink-100', show: isAdmin },
     { id: 'targeted_winners', title: 'Targeted Winners', icon: Target, color: 'text-amber-600', bg: 'bg-amber-100', show: isAdmin },
     { id: 'users', title: 'Users', icon: Users, color: 'text-indigo-600', bg: 'bg-indigo-100', show: isAdmin || perms.users },
@@ -334,6 +344,7 @@ export default function Admin() {
             hdase_bingo: '/admin/hdase-bingo',
             loyalty_rewards: '/admin/loyalty-rewards',
             bonus_drops: '/admin/bonus',
+            ita_lottery: '/admin/ita',
             targeted_winners: '/admin/targeted-winners',
             social_media: '/admin/social-media',
           };
@@ -352,6 +363,11 @@ export default function Admin() {
                   {mod.id === 'system_pro' && (stats.pendingSystemPro ?? 0) > 0 && (
                     <span className="bg-amber-500 text-white text-[10px] font-black px-1.5 py-0.5 rounded-md animate-pulse shadow-sm">
                       {stats.pendingSystemPro}
+                    </span>
+                  )}
+                  {mod.id === 'ita_lottery' && itaFullAlert && (
+                    <span className="bg-rose-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded-md animate-pulse shadow-sm">
+                      FULL!
                     </span>
                   )}
                   {mod.id === 'financial_audit' && stats.pendingTransfers > 0 && (

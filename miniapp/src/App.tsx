@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { MemoryRouter, Routes, Route, Link, useLocation, Navigate, useNavigate } from 'react-router-dom';
-import { Gamepad2, BookOpen, Trophy, User, Headphones, ShieldAlert, MessageCircle } from 'lucide-react';
+import { Gamepad2, BookOpen, Trophy, User, Headphones, ShieldAlert, MessageCircle, Ticket } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import WebApp from '@twa-dev/sdk';
@@ -115,9 +115,10 @@ function Navigation() {
     return null;
   }
 
-  // Bottom nav stays clean (4 tabs) — Bonus is accessed via the top horizontal banner on Home
-  const navItems: Array<{ path: string; label: string; icon: any }> = [
+  // Bottom nav (5 tabs) — Ita lottery sits right next to Games with a unique attention sticker!
+  const navItems: Array<{ path: string; label: string; icon: any; isIta?: boolean }> = [
     { path: '/', label: t[language].nav.games, icon: Gamepad2 },
+    { path: '/ita', label: t[language].nav.ita, icon: Ticket, isIta: true },
     { path: '/rules', label: t[language].nav.rules, icon: BookOpen },
     { path: '/leaderboard', label: t[language].nav.leaderboard, icon: Trophy },
     { path: '#', label: t[language].nav.profile, icon: User },
@@ -130,6 +131,7 @@ function Navigation() {
           const Icon = item.icon;
           const isProfileTab = item.icon === User;
           const isRulesTab = item.path === '/rules';
+          const isItaTab = Boolean(item.isIta);
           const isRulesHighlighted = isRulesTab && highlightRulesNav;
           const isActive = isProfileTab ? isProfileOpen : (!isProfileOpen && location.pathname === item.path);
           
@@ -152,6 +154,10 @@ function Navigation() {
               className={`relative flex flex-col items-center justify-center w-full h-full space-y-1 transition-all ${
                 isRulesHighlighted
                   ? 'text-amber-500 dark:text-amber-400 scale-110'
+                  : isItaTab
+                  ? isActive
+                    ? 'text-orange-600 dark:text-amber-400'
+                    : 'text-amber-600 dark:text-amber-400'
                   : isActive
                   ? 'text-yellow-600 dark:text-yellow-500'
                   : 'text-gray-400 dark:text-slate-500 hover:text-gray-600 dark:hover:text-slate-300'
@@ -160,10 +166,24 @@ function Navigation() {
               {isRulesHighlighted && (
                 <span className="absolute inset-x-2 inset-y-1.5 rounded-2xl bg-amber-400/20 dark:bg-amber-500/20 border border-amber-400/60 shadow-[0_0_16px_rgba(245,158,11,0.55)] animate-pulse pointer-events-none" />
               )}
-              <div className="relative">
-                <Icon size={24} strokeWidth={isActive ? 2.5 : 2} />
-              </div>
-              <span className="text-[10px] font-medium">{item.label}</span>
+              {isItaTab ? (
+                <div className="relative flex flex-col items-center">
+                  <div
+                    className={`w-9 h-7 rounded-xl flex items-center justify-center transition-all ${
+                      isActive
+                        ? 'bg-gradient-to-br from-amber-400 via-orange-500 to-rose-500 text-white shadow-lg shadow-orange-500/40 scale-105'
+                        : 'bg-gradient-to-br from-amber-400/20 to-rose-500/20 border border-amber-400/70 text-orange-600 dark:text-amber-300 shadow-[0_0_12px_rgba(245,158,11,0.35)]'
+                    }`}
+                  >
+                    <Icon size={18} strokeWidth={2.5} />
+                  </div>
+                </div>
+              ) : (
+                <div className="relative">
+                  <Icon size={24} strokeWidth={isActive ? 2.5 : 2} />
+                </div>
+              )}
+              <span className={`text-[10px] ${isItaTab ? 'font-black' : 'font-medium'}`}>{item.label}</span>
             </Link>
           );
         })}
@@ -235,6 +255,8 @@ import AdminBonus from './pages/AdminBonus';
 import AdminTargetedWinners from './pages/AdminTargetedWinners';
 import Bonus from './pages/Bonus';
 import News from './pages/News';
+import Ita from './pages/Ita';
+import AdminIta from './pages/AdminIta';
 import SupportVideos from './pages/SupportVideos';
 import Agent from './pages/Agent';
 import Promoter from './pages/Promoter';
@@ -700,6 +722,7 @@ function App() {
           <Route path="/leaderboard" element={<Leaderboard />} />
           <Route path="/bonus" element={<Bonus />} />
           <Route path="/news" element={<News />} />
+          <Route path="/ita" element={<Ita />} />
           <Route path="/rules" element={<Rules />} />
           <Route path="/support" element={<Support />} />
           <Route path="/admin" element={<Admin />} />
@@ -729,6 +752,7 @@ function App() {
           <Route path="/admin/hdase-bingo" element={<AdminHdaseBingo />} />
           <Route path="/admin/loyalty-rewards" element={<AdminLoyaltyRewards />} />
           <Route path="/admin/bonus" element={<AdminBonus />} />
+          <Route path="/admin/ita" element={<AdminIta />} />
           <Route path="/admin/targeted-winners" element={<AdminTargetedWinners />} />
           <Route path="/admin/social-media" element={<AdminSocialMedia />} />
           <Route path="/help-videos" element={<SupportVideos />} />

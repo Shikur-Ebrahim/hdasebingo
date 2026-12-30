@@ -27,6 +27,8 @@ import socialMediaRouter from './routes/socialMedia';
 import bonusRouter from './routes/bonus';
 import adminTargetedWinnersRouter from './routes/adminTargetedWinners';
 import adminInvitersRouter from './routes/adminInviters';
+import itaRouter from './routes/ita';
+import { startItaDrawScheduler } from './services/itaService';
 import { systemPlayerService } from './services/systemPlayerService';
 import { startBonusDropBotScheduler } from './services/bonusDropService';
 import { supabase } from './services/supabase';
@@ -162,6 +164,7 @@ app.use('/api/admin/social-media', socialMediaRouter);
 app.use('/api/bonus', bonusRouter);
 app.use('/api/admin/targeted-winners', adminTargetedWinnersRouter);
 app.use('/api/admin/inviters', adminInvitersRouter);
+app.use('/api/ita', itaRouter);
 
 app.listen(PORT, () => {
   console.log(`🚀 API running on port ${PORT}`);
@@ -169,5 +172,6 @@ app.listen(PORT, () => {
   systemPlayerService.backfillSystemPlayersTelegramId();
   startBroadcastScheduler();
   startBonusDropBotScheduler();
+  startItaDrawScheduler();
   ensureHdaseRoomSetup();
 });

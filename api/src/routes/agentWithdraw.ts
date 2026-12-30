@@ -16,6 +16,7 @@ import { Router, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { AuthRequest, validateTelegramAuth } from '../middleware/auth';
 import { supabase } from '../services/supabase';
+import { sendPushToTelegramIds } from '../services/pushNotificationService';
 import { getAgencyWithdrawalFeeSettings, calculateAgencyWithdrawalFee } from '../services/agencyWithdrawalFee';
 import { getWithdrawalFeeSettings, calculateWithdrawalFee } from '../services/withdrawalFee';
 
@@ -237,6 +238,17 @@ agentWithdrawRouter.post('/request', requireAgent, async (req: AuthRequest, res:
       .from('users')
       .select('telegram_id')
       .eq('role', 'admin');
+
+    const adminIds = (admins || []).map((a: any) => String(a.telegram_id || '').trim()).filter(Boolean);
+    if (adminIds.length > 0) {
+      const rTitle = (user.role || '').toLowerCase() === 'promoter' ? 'Promoter' : (user.role || '').toLowerCase() === 'inviter' ? 'Inviter' : 'Agent';
+      const displayAgent = user.username ? `@${user.username}` : (user.first_name || rTitle);
+      sendPushToTelegramIds(adminIds, {
+        title: `⚡ New ${rTitle} Withdrawal`,
+        body: `${displayAgent} • ${numAmount.toLocaleString()} ETB (${bankAccount.bank_name})`,
+        source: 'admin_agent_withdrawal',
+      }).catch(() => {});
+    }
 
     const botToken = process.env.BOT_TOKEN;
     if (botToken && admins && admins.length > 0) {

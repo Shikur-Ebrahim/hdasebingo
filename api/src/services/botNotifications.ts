@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { sendPushToTelegramIds } from './pushNotificationService';
 import { getWorkerShiftSchedulesMap, isTimeInWorkerSchedule } from './workerRouting';
 
 export interface StoredBotMessage {
@@ -449,6 +450,14 @@ export async function notifyWorkersDeposit(params: {
     if (sentMessages.length > 0) {
       await trackBotNotification('deposit', params.depositId, sentMessages);
     }
+
+    // Mirror deposit notification to Capacitor Mobile App on assigned worker(s)' devices
+    sendPushToTelegramIds(workerIds, {
+      title: params.forwardedByName ? '🔁 Forwarded Deposit Request' : '🔔 New Deposit Request',
+      body: `${displayUser} • ${amtFormatted} ETB • ${params.methodName}${shortRef ? ` • FT: ${shortRef.slice(0, 40)}` : ''}`,
+      imageUrl: photoUrl,
+      source: 'worker_deposit',
+    }).catch(() => {});
   } catch (err) {
     console.error('notifyWorkersDeposit error:', err);
   }
@@ -529,6 +538,13 @@ export async function notifyWorkersWithdrawal(params: {
     if (sentMessages.length > 0) {
       await trackBotNotification('withdraw', params.withdrawalId, sentMessages);
     }
+
+    // Mirror withdrawal notification to Capacitor Mobile App on scheduled worker(s)' devices
+    sendPushToTelegramIds(workerIds, {
+      title: '💸 New Withdrawal Request',
+      body: `${displayUser} • Payout: ${payoutAmt} ETB • ${methodLabel} • ${params.accountName}`,
+      source: 'worker_withdrawal',
+    }).catch(() => {});
   } catch (err) {
     console.error('notifyWorkersWithdrawal error:', err);
   }

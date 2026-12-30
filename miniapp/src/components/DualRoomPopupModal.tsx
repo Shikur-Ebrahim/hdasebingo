@@ -1,4 +1,5 @@
-import { X, Trophy, Zap, Sparkles, Users, CheckCircle2, ArrowRight } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { X, Trophy, Zap, Sparkles, Users, CheckCircle2, ArrowRight, Ticket } from 'lucide-react';
 
 interface DualRoomPopupModalProps {
   isOpen: boolean;
@@ -23,11 +24,17 @@ export default function DualRoomPopupModal({
   onSelectRoom,
   onClose,
 }: DualRoomPopupModalProps) {
+  const navigate = useNavigate();
   if (!isOpen) return null;
 
   const isAm = language === 'am';
   const isOfficialActive = activeRoomId === officialRoomId;
   const isMiniActive = activeRoomId === miniRoomId;
+
+  const handleOpenIta = () => {
+    onClose();
+    navigate('/ita');
+  };
 
   return (
     <div
@@ -64,10 +71,10 @@ export default function DualRoomPopupModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-black text-slate-900 dark:text-white leading-tight truncate">
-                {isAm ? '2 አዲስ የጨዋታ ክፍሎች!' : '2 Game Rooms Available!'}
+                {isAm ? 'ህዳሴ ቢንጎ እና አዲሱ እጣ!' : 'Bingo Rooms & New Ita!'}
               </h2>
               <p className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                {isAm ? 'የሚፈልጉትን ክፍል መርጠው ይጫወቱ' : 'Choose the room that fits your style'}
+                {isAm ? 'ቢንጎ ክፍል ወይም ህዳሴ እጣ መርጠው ይጫወቱ' : 'Pick a Bingo room or try Hdase Ita'}
               </p>
             </div>
           </div>
@@ -206,6 +213,46 @@ export default function DualRoomPopupModal({
             </button>
           </div>
 
+          {/* NEW FEATURED CARD: HDASE ITA (LOTTERY) */}
+          <button
+            type="button"
+            onClick={handleOpenIta}
+            className="relative w-full rounded-2xl p-3 text-left flex items-center gap-3 overflow-hidden cursor-pointer active:scale-[0.98] transition-all border-2 border-rose-400/80 dark:border-amber-400/75 bg-gradient-to-r from-rose-50 via-amber-50 to-orange-50 dark:from-[#261124] dark:via-[#2a170c] dark:to-[#1d1208] shadow-[0_10px_24px_-8px_rgba(244,63,94,0.45)]"
+          >
+            {/* Shimmer */}
+            <div
+              className="pointer-events-none absolute inset-0 bg-gradient-to-r from-transparent via-white/30 to-transparent"
+              style={{ animation: 'dualShimmer 3.2s ease-in-out infinite', animationDelay: '0.6s' }}
+            />
+
+            {/* Ticket Icon Cube */}
+            <div className="relative z-10 w-12 h-12 rounded-2xl bg-gradient-to-br from-rose-500 via-orange-500 to-amber-400 text-white flex items-center justify-center shadow-[0_8px_18px_-4px_rgba(244,63,94,0.6),inset_0_2px_0_rgba(255,255,255,0.4)] shrink-0 border border-amber-200/60">
+              <Ticket size={24} strokeWidth={2.5} />
+            </div>
+
+            <div className="relative z-10 flex-1 min-w-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[13px] font-black leading-tight text-slate-900 dark:text-white">
+                  {isAm ? 'ህዳሴ ' : 'HDASE '}
+                  <span className="text-rose-500 dark:text-amber-400">{isAm ? 'እጣ' : 'ITA'}</span>
+                </span>
+                <span className="px-1.5 py-0.5 rounded-full bg-gradient-to-r from-rose-500 to-amber-500 text-white text-[8px] font-black uppercase leading-none shadow-sm animate-pulse">
+                  {isAm ? 'አዲስ' : 'NEW'}
+                </span>
+              </div>
+              <p className="text-[10px] font-bold text-slate-600 dark:text-amber-100/85 mt-0.5 leading-snug">
+                {isAm
+                  ? 'ቲኬት ይግዙ • 1ኛ፣ 2ኛ፣ 3ኛ ትልቅ ሽልማት ያሸንፉ!'
+                  : 'Pick lucky numbers • Win 1st, 2nd & 3rd prizes!'}
+              </p>
+            </div>
+
+            <div className="relative z-10 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-rose-500 to-amber-500 text-white text-[10px] font-black whitespace-nowrap shrink-0 flex items-center gap-1 shadow-md">
+              <span>{isAm ? 'ክፈት' : 'OPEN'}</span>
+              <ArrowRight size={12} />
+            </div>
+          </button>
+
           {/* Compact Comparison Strip */}
           <div className="rounded-2xl bg-slate-50/90 dark:bg-[#0f172a] border border-slate-200/80 dark:border-slate-800 px-3 py-2.5 space-y-1.5 text-[10.5px] font-bold text-slate-700 dark:text-slate-200">
             <div className="flex items-start gap-2">
@@ -222,6 +269,14 @@ export default function DualRoomPopupModal({
                 {isAm
                   ? 'ህዳሴ 100 (100 ካርቴላ): አነስተኛ ካርቴላ፣ ፈጣን ጨዋታና የማሸነፍ እድሉ ከፍ ያለ።'
                   : 'HDASE 100 (100 Cartelas): Fewer cards, faster rounds & higher win odds.'}
+              </p>
+            </div>
+            <div className="flex items-start gap-2">
+              <span className="w-2 h-2 rounded-full bg-rose-500 mt-1 shrink-0" />
+              <p className="leading-snug">
+                {isAm
+                  ? 'ህዳሴ እጣ: ቁጥርዎን ይምረጡና በቀጥታ እጣ 1ኛ፣ 2ኛ፣ 3ኛ ያሸንፉ።'
+                  : 'Hdase Ita: Buy lucky tickets and win 1st, 2nd & 3rd prizes live.'}
               </p>
             </div>
           </div>
