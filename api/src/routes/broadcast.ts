@@ -910,6 +910,61 @@ async function executeBroadcast(postId: string): Promise<void> {
   }).eq('id', postId);
 
   console.log(`[Broadcast] Post ${postId} finished: status=${finalStatus}, sent=${sentCount}, failed=${failedCount}`);
+  invalidateNewsCache();
+}
+
+// ── News Feed Cache (last 14 days for Bot & Capacitor App posts) ─────────────
+const NEWS_RETENTION_DAYS = 14;
+const NEWS_SEND_TO_TARGETS = ['bot', 'both', 'app', 'all_app'];
+let newsFeedCache: { time: number; posts: any[] } | null = null;
+
+function invalidateNewsCache() {
+  newsFeedCache = null;
+}
+
+async function purgeExpiredBroadcastPosts() {
+  try {
+    const cutoffIso = new Date(Date.now() - NEWS_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
+    // Only auto-clear Bot / Capacitor App posts older than 2 weeks.
+    // Channel-only ('channel') group posts and Home/Deposit popups ('home', 'deposit') are kept as-is!
+    let { data: expired, error } = await supabase
+      .from('broadcast_posts')
+      .select('id, media_url, media_key, media_type, media_items, send_to')
+      .eq('status', 'sent')
+      .in('send_to', NEWS_SEND_TO_TARGETS)
+      .lt('sent_at', cutoffIso)
+      .limit(100);
+
+    if (error && error.message?.includes('media_items')) {
+      const fb = await supabase
+        .from('broadcast_posts')
+        .select('id, media_url, media_key, media_type, send_to')
+        .eq('status', 'sent')
+        .in('send_to', NEWS_SEND_TO_TARGETS)
+        .lt('sent_at', cutoffIso)
+        .limit(100);
+      expired = fb.data as any;
+    }
+
+    if (!expired || expired.length === 0) return;
+
+    for (const row of expired) {
+      const keys = collectMediaKeys(extractBroadcastMediaItems(row), row.media_key);
+      for (const k of keys) {
+        deleteFromR2(k).catch(() => {});
+      }
+      try {
+        await supabase.from('settings').delete().eq('key', `${BROADCAST_TG_MSGS_PREFIX}${row.id}`);
+      } catch {}
+    }
+
+    const ids = expired.map((r: any) => r.id);
+    await supabase.from('broadcast_posts').delete().in('id', ids);
+    invalidateNewsCache();
+    console.log(`🧹 [Broadcast Cleanup] Purged ${ids.length} Bot/App post(s) older than ${NEWS_RETENTION_DAYS} days`);
+  } catch (e) {
+    console.warn('[Broadcast Cleanup] Error purging expired posts:', e);
+  }
 }
 
 // ── Background scheduler ──────────────────────────────────────────────────────
@@ -917,6 +972,10 @@ let schedulerRunning = false;
 export function startBroadcastScheduler() {
   if (schedulerRunning) return;
   schedulerRunning = true;
+
+  // Run 2-week cleanup once shortly after startup, then every 6 hours
+  setTimeout(() => { void purgeExpiredBroadcastPosts(); }, 15_000);
+  setInterval(() => { void purgeExpiredBroadcastPosts(); }, 6 * 60 * 60 * 1000);
 
   setInterval(async () => {
     try {
@@ -991,6 +1050,67 @@ async function fetchPopupQueue(target: PopupTarget): Promise<HomePopupMeta[]> {
   popupCaches[target] = { time: now, popups };
   return popups;
 }
+
+// ── GET /api/broadcast/news ── public lightweight feed of Bot & App posts (last 14 days) ──
+router.get('/news', async (_req, res) => {
+  try {
+    const now = Date.now();
+    if (newsFeedCache && now - newsFeedCache.time < 30_000) {
+      res.json({
+        posts: newsFeedCache.posts,
+        total: newsFeedCache.posts.length,
+        retention_days: NEWS_RETENTION_DAYS,
+      });
+      return;
+    }
+
+    const cutoffIso = new Date(now - NEWS_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
+    let { data: rows, error } = await supabase
+      .from('broadcast_posts')
+      .select('id, title, body, media_url, media_key, media_type, media_items, send_to, sent_at, created_at')
+      .eq('status', 'sent')
+      .in('send_to', NEWS_SEND_TO_TARGETS)
+      .gte('sent_at', cutoffIso)
+      .order('sent_at', { ascending: false })
+      .limit(50);
+
+    if (error && error.message?.includes('media_items')) {
+      const fb = await supabase
+        .from('broadcast_posts')
+        .select('id, title, body, media_url, media_key, media_type, send_to, sent_at, created_at')
+        .eq('status', 'sent')
+        .in('send_to', NEWS_SEND_TO_TARGETS)
+        .gte('sent_at', cutoffIso)
+        .order('sent_at', { ascending: false })
+        .limit(50);
+      rows = fb.data as any;
+    }
+
+    const posts = (rows || []).map((row: any) => {
+      const h = hydrateBroadcastPost(row);
+      return {
+        id: h.id,
+        title: h.title || '',
+        body: h.body || '',
+        media_url: h.media_url,
+        media_type: h.media_type,
+        media_items: (h.media_items || []).map((m: BroadcastMediaItem) => ({
+          url: m.url,
+          type: m.type,
+          name: m.name || null,
+        })),
+        send_to: h.send_to,
+        sent_at: h.sent_at || h.created_at,
+        created_at: h.created_at,
+      };
+    });
+
+    newsFeedCache = { time: now, posts };
+    res.json({ posts, total: posts.length, retention_days: NEWS_RETENTION_DAYS });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to load news', posts: [], total: 0 });
+  }
+});
 
 // ── GET /api/broadcast/home-popup ── public lightweight endpoint for sequential Home screen image popups ──
 router.get('/home-popup', async (_req, res) => {
@@ -1324,6 +1444,7 @@ router.delete('/:id', validateTelegramAuth, requireAdmin, async (req, res) => {
     await saveHomePopupMetaMap(meta);
   }
   invalidateHomePopupCache();
+  invalidateNewsCache();
   res.json({
     success: true,
     deleted_from_telegram: tgResult.deleted,

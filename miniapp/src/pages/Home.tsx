@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { useGameStore } from '../store/gameStore';
 import { t } from '../lib/translations';
-import { Gift, ArrowDownToLine, Share2, PlusCircle, Info, DoorOpen, Users, Gamepad2, RefreshCw, ChevronDown, Clapperboard, Play, X, Sparkles, Volume2, VolumeX, Headphones, Flame, Clock, Wallet, AlertTriangle, Download } from 'lucide-react';
+import { Gift, ArrowDownToLine, Share2, PlusCircle, Info, DoorOpen, Users, Gamepad2, RefreshCw, ChevronDown, Clapperboard, Play, X, Sparkles, Volume2, VolumeX, Headphones, Flame, Clock, Wallet, AlertTriangle, Download, Bell } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { triggerPWAInstall } from '../components/PWAInstallPrompt';
+import { getSeenNewsIds } from './News';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 import { supabase } from '../lib/supabase';
@@ -55,6 +56,43 @@ export default function Home() {
   const fetchPoolsRef = useRef<() => void>(() => {});
   const [homeTimeLeft, setHomeTimeLeft] = useState<Record<number, number>>({});
   const [bonusClockNowMs, setBonusClockNowMs] = useState<number>(() => Date.now());
+  const [unreadNewsCount, setUnreadNewsCount] = useState<number>(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    let cachedIds: string[] = [];
+
+    const recomputeUnread = () => {
+      const seen = getSeenNewsIds();
+      let count = 0;
+      for (const id of cachedIds) {
+        if (!seen.has(id)) count++;
+      }
+      if (!cancelled) setUnreadNewsCount(count);
+    };
+
+    const loadNewsCount = async () => {
+      try {
+        const r = await fetch(`${API_URL}/broadcast/news`);
+        if (!r.ok) return;
+        const d = await r.json();
+        const list = Array.isArray(d?.posts) ? d.posts : [];
+        cachedIds = list.map((p: any) => String(p.id));
+        recomputeUnread();
+      } catch {}
+    };
+
+    void loadNewsCount();
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') void loadNewsCount();
+    }, 60_000);
+    window.addEventListener('hdase_news_read', recomputeUnread);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      window.removeEventListener('hdase_news_read', recomputeUnread);
+    };
+  }, []);
   const bonusZeroSyncedRef = useRef<string | null>(null);
   const [announcement, setAnnouncement] = useState<{ message: string; maxViews: number } | null>(null);
   const [showAnnouncement, setShowAnnouncement] = useState(false);
@@ -1042,21 +1080,38 @@ export default function Home() {
           </div>
         </div>
 
-        {/* Single fixed attention-seeking Install App (APK) button — between Name and Balance (browser only) */}
-        {typeof window !== 'undefined' &&
-          !Capacitor.isNativePlatform() &&
-          !window.matchMedia('(display-mode: standalone)').matches &&
-          !(window.navigator as any).standalone &&
-          !(window as any).Telegram?.WebApp?.initData && (
-            <button
-              type="button"
-              onClick={() => triggerPWAInstall()}
-              className="relative shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-slate-950 via-slate-900 to-black hover:brightness-110 active:scale-95 text-white font-black text-[10.5px] border border-amber-400/90 shadow-[0_0_12px_rgba(251,191,36,0.45)] whitespace-nowrap transition-all animate-pulse"
-            >
-              <Download size={12} strokeWidth={3} className="text-amber-400 shrink-0" />
-              <span className="tracking-tight">{language === 'am' ? 'አፕ ጫን' : 'Install App'}</span>
-            </button>
-          )}
+        {/* Center controls: News / Notifications bell with real unread count (+ APK Install button in external browser) */}
+        <div className="shrink-0 flex items-center gap-1.5">
+          {typeof window !== 'undefined' &&
+            !Capacitor.isNativePlatform() &&
+            !window.matchMedia('(display-mode: standalone)').matches &&
+            !(window.navigator as any).standalone &&
+            !(window as any).Telegram?.WebApp?.initData && (
+              <button
+                type="button"
+                onClick={() => triggerPWAInstall()}
+                className="relative shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-slate-950 via-slate-900 to-black hover:brightness-110 active:scale-95 text-white font-black text-[10px] border border-amber-400/90 shadow-[0_0_10px_rgba(251,191,36,0.4)] whitespace-nowrap transition-all animate-pulse"
+              >
+                <Download size={11} strokeWidth={3} className="text-amber-400 shrink-0" />
+                <span className="tracking-tight">{language === 'am' ? 'አፕ ጫን' : 'Install'}</span>
+              </button>
+            )}
+
+          <button
+            type="button"
+            onClick={() => navigate('/news')}
+            className="relative shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 border border-amber-200/90 dark:border-amber-500/40 text-amber-800 dark:text-amber-300 font-black text-[10.5px] active:scale-95 transition-all shadow-2xs"
+            aria-label={language === 'am' ? 'ዜናዎች እና ማሳወቂያዎች' : 'News & Alerts'}
+          >
+            <Bell size={13} strokeWidth={2.6} className={unreadNewsCount > 0 ? 'text-amber-600 dark:text-amber-400 animate-bounce' : 'text-amber-600 dark:text-amber-400'} />
+            <span className="whitespace-nowrap">{language === 'am' ? 'ዜና' : 'News'}</span>
+            {unreadNewsCount > 0 && (
+              <span className="min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center shadow-sm leading-none">
+                {unreadNewsCount > 99 ? '99+' : unreadNewsCount}
+              </span>
+            )}
+          </button>
+        </div>
 
         <div className="flex items-center space-x-2.5 text-right shrink-0">
           <div className="flex flex-col items-center">

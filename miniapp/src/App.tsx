@@ -234,6 +234,7 @@ import AdminSocialMedia from './pages/AdminSocialMedia';
 import AdminBonus from './pages/AdminBonus';
 import AdminTargetedWinners from './pages/AdminTargetedWinners';
 import Bonus from './pages/Bonus';
+import News from './pages/News';
 import SupportVideos from './pages/SupportVideos';
 import Agent from './pages/Agent';
 import Promoter from './pages/Promoter';
@@ -698,6 +699,7 @@ function App() {
           <Route path="/withdraw" element={<Withdraw />} />
           <Route path="/leaderboard" element={<Leaderboard />} />
           <Route path="/bonus" element={<Bonus />} />
+          <Route path="/news" element={<News />} />
           <Route path="/rules" element={<Rules />} />
           <Route path="/support" element={<Support />} />
           <Route path="/admin" element={<Admin />} />
