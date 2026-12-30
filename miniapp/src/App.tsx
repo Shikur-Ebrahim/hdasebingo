@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { MemoryRouter, Routes, Route, Link, useLocation, Navigate, useNavigate } from 'react-router-dom';
-import { Gamepad2, BookOpen, Trophy, User, Headphones, ShieldAlert, MessageCircle, Gift } from 'lucide-react';
+import { Gamepad2, BookOpen, Trophy, User, Headphones, ShieldAlert, MessageCircle } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import WebApp from '@twa-dev/sdk';
@@ -93,7 +93,7 @@ function TelegramBackButton() {
 
 function Navigation() {
   const location = useLocation();
-  const { user, isProfileOpen, setProfileOpen, language, setAuthModalOpen, activeBonusDrop } = useGameStore();
+  const { user, isProfileOpen, setProfileOpen, language, setAuthModalOpen } = useGameStore();
   const [highlightRulesNav, setHighlightRulesNav] = useState(false);
 
   useEffect(() => {
@@ -115,17 +115,11 @@ function Navigation() {
     return null;
   }
 
-  const showBonusTab = Boolean(
-    (activeBonusDrop &&
-      (activeBonusDrop.status === 'active' || activeBonusDrop.status === 'scheduled')) ||
-    location.pathname === '/bonus'
-  );
-
-  const navItems: Array<{ path: string; label: string; icon: any; isBonus?: boolean }> = [
+  // Bottom nav stays clean (4 tabs) — Bonus is accessed via the top horizontal banner on Home
+  const navItems: Array<{ path: string; label: string; icon: any }> = [
     { path: '/', label: t[language].nav.games, icon: Gamepad2 },
     { path: '/rules', label: t[language].nav.rules, icon: BookOpen },
     { path: '/leaderboard', label: t[language].nav.leaderboard, icon: Trophy },
-    ...(showBonusTab ? [{ path: '/bonus', label: t[language].nav.bonus, icon: Gift, isBonus: true }] : []),
     { path: '#', label: t[language].nav.profile, icon: User },
   ];
 
@@ -138,17 +132,6 @@ function Navigation() {
           const isRulesTab = item.path === '/rules';
           const isRulesHighlighted = isRulesTab && highlightRulesNav;
           const isActive = isProfileTab ? isProfileOpen : (!isProfileOpen && location.pathname === item.path);
-          const hasUnclaimedBonus = Boolean(
-            item.isBonus &&
-              activeBonusDrop &&
-              activeBonusDrop.status === 'active' &&
-              !activeBonusDrop.already_claimed &&
-              !activeBonusDrop.all_claimed &&
-              activeBonusDrop.remaining_claims > 0
-          );
-          const hasScheduledBonus = Boolean(
-            item.isBonus && activeBonusDrop && activeBonusDrop.status === 'scheduled'
-          );
           
           return (
             <Link
@@ -171,8 +154,6 @@ function Navigation() {
                   ? 'text-amber-500 dark:text-amber-400 scale-110'
                   : isActive
                   ? 'text-yellow-600 dark:text-yellow-500'
-                  : item.isBonus
-                  ? 'text-orange-500 dark:text-amber-400'
                   : 'text-gray-400 dark:text-slate-500 hover:text-gray-600 dark:hover:text-slate-300'
               }`}
             >
@@ -180,15 +161,9 @@ function Navigation() {
                 <span className="absolute inset-x-2 inset-y-1.5 rounded-2xl bg-amber-400/20 dark:bg-amber-500/20 border border-amber-400/60 shadow-[0_0_16px_rgba(245,158,11,0.55)] animate-pulse pointer-events-none" />
               )}
               <div className="relative">
-                <Icon size={24} strokeWidth={isActive ? 2.5 : 2} className={hasUnclaimedBonus && !isActive ? 'animate-bounce' : ''} />
-                {(hasUnclaimedBonus || hasScheduledBonus) && (
-                  <span className="absolute -top-0.5 -right-1 flex h-2.5 w-2.5">
-                    <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${hasScheduledBonus ? 'bg-amber-400' : 'bg-rose-400'}`}></span>
-                    <span className={`relative inline-flex rounded-full h-2.5 w-2.5 border border-white dark:border-slate-900 ${hasScheduledBonus ? 'bg-amber-500' : 'bg-rose-500'}`}></span>
-                  </span>
-                )}
+                <Icon size={24} strokeWidth={isActive ? 2.5 : 2} />
               </div>
-              <span className={`text-[10px] ${item.isBonus ? 'font-black' : 'font-medium'}`}>{item.label}</span>
+              <span className="text-[10px] font-medium">{item.label}</span>
             </Link>
           );
         })}
