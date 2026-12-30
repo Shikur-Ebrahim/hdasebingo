@@ -5,27 +5,86 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Hdase Bingo</title>
     <style>
-      html, body {
-        margin: 0; padding: 0; width: 100%; height: 100%;
-        background: #070b14; color: #f8fafc;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        display: flex; align-items: center; justify-content: center;
+      * {
+        box-sizing: border-box;
       }
-      .card { text-align: center; padding: 24px; max-width: 300px; }
-      h1 { font-size: 20px; margin: 0 0 8px; color: #fbbf24; }
-      p { font-size: 13px; color: #cbd5e1; margin: 0 0 18px; line-height: 1.5; }
-      a {
-        display: inline-block; padding: 12px 24px; border-radius: 14px;
-        background: linear-gradient(90deg, #f59e0b, #ea580c);
-        color: #fff; font-weight: 800; font-size: 14px; text-decoration: none;
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #ffffff;
+        color: #0b2253;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .splash {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 28px 24px;
+        max-width: 320px;
+        width: 100%;
+      }
+      .logo {
+        width: 148px;
+        height: 148px;
+        object-fit: contain;
+        margin-bottom: 14px;
+        animation: pulse 2s ease-in-out infinite;
+      }
+      .spinner {
+        width: 28px;
+        height: 28px;
+        border: 3px solid #f3e8c8;
+        border-top-color: #eab308;
+        border-radius: 50%;
+        animation: spin 0.85s linear infinite;
+        margin-bottom: 12px;
+      }
+      .status {
+        font-size: 13px;
+        font-weight: 600;
+        color: #475569;
+        margin: 0 0 20px;
+        line-height: 1.5;
+      }
+      .retry {
+        display: inline-block;
+        padding: 11px 24px;
+        border-radius: 14px;
+        background: linear-gradient(135deg, #f59e0b, #ea580c);
+        color: #ffffff;
+        font-weight: 800;
+        font-size: 13px;
+        text-decoration: none;
+        box-shadow: 0 6px 18px rgba(245, 158, 11, 0.28);
+        opacity: 0;
+        animation: showRetry 0.4s ease forwards;
+        animation-delay: 5s;
+      }
+      @keyframes spin {
+        to { transform: rotate(360deg); }
+      }
+      @keyframes pulse {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.03); }
+      }
+      @keyframes showRetry {
+        to { opacity: 1; }
       }
     </style>
   </head>
   <body>
-    <div class="card">
-      <h1>ህዳሴ ቢንጎ • Hdase Bingo</h1>
-      <p>በመክፈት ላይ... የኢንተርኔት ግንኙነትዎን ያረጋግጡ።<br />Connecting to Hdase Bingo…</p>
-      <a href="https://hdasebingo.com">እንደገና ሞክር • Retry</a>
+    <div class="splash">
+      <img class="logo" src="./logo.png" alt="Hdase Bingo" />
+      <div class="spinner" aria-hidden="true"></div>
+      <p class="status">በመክፈት ላይ… • Loading Hdase Bingo</p>
+      <a class="retry" href="https://hdasebingo.com">እንደገና ሞክር • Retry</a>
     </div>
   </body>
 </html>
