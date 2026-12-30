@@ -101,11 +101,11 @@ const STATUS_CONFIG: Record<PostStatus, { label: string; badgeCls: string; dotCl
 };
 
 const AUDIENCE_OPTIONS: { value: SendTo; label: string; sub: string; icon: any }[] = [
+  { value: 'all_app', label: 'All + App',     sub: 'Bot, Channel & APK Push',  icon: Zap },
   { value: 'both',    label: 'Bot + Channel', sub: 'All players & @hdasebingo', icon: Megaphone },
   { value: 'bot',     label: 'Bot Only',      sub: 'All registered players',   icon: Users },
   { value: 'channel', label: 'Channel Only',  sub: 'Public Telegram channel',  icon: AtSign },
   { value: 'app',     label: 'Mobile App',    sub: 'APK Push Notifications',   icon: Smartphone },
-  { value: 'all_app', label: 'All + App',     sub: 'Bot, Channel & APK Push',  icon: Zap },
   { value: 'home',    label: 'Home Popup',    sub: 'Full image popup on Home', icon: ImageIcon },
   { value: 'deposit', label: 'Deposit Popup', sub: 'Image popup on Deposit',   icon: ImageIcon },
 ];
@@ -122,7 +122,7 @@ export default function AdminBroadcast() {
   // Form states
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [sendTo, setSendTo] = useState<SendTo>('both');
+  const [sendTo, setSendTo] = useState<SendTo>('all_app');
   const [channelId, setChannelId] = useState('@hdasebingo');
   const [popupMaxViews, setPopupMaxViews] = useState<number>(1);
   const [popupAutoCloseSeconds, setPopupAutoCloseSeconds] = useState<number>(15);
@@ -214,7 +214,7 @@ export default function AdminBroadcast() {
     cancelAllActiveUploads();
     setTitle('');
     setBody('');
-    setSendTo('both');
+    setSendTo('all_app');
     setChannelId(defaultChannel || '@hdasebingo');
     setPopupMaxViews(1);
     setPopupAutoCloseSeconds(15);
