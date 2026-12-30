@@ -111,15 +111,52 @@ const requireAdmin = async (req: AuthRequest, res: Response, next: NextFunction)
 router.use(validateTelegramAuth);
 router.use(requireAdmin);
 
-// Get all deposit methods
+const HIDDEN_DEPOSIT_METHODS_KEY = 'hidden_deleted_deposit_method_ids';
+
+async function getHiddenDeletedDepositMethodIds(): Promise<Set<string>> {
+  try {
+    const { data } = await supabase
+      .from('settings')
+      .select('value')
+      .eq('key', HIDDEN_DEPOSIT_METHODS_KEY)
+      .maybeSingle();
+    if (!data?.value) return new Set();
+    const parsed = typeof data.value === 'string' ? JSON.parse(data.value) : data.value;
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.map((id) => String(id)));
+    }
+  } catch {}
+  return new Set();
+}
+
+async function addHiddenDeletedDepositMethodId(id: string): Promise<void> {
+  const existing = await getHiddenDeletedDepositMethodIds();
+  existing.add(String(id));
+  await supabase
+    .from('settings')
+    .upsert(
+      {
+        key: HIDDEN_DEPOSIT_METHODS_KEY,
+        value: JSON.stringify(Array.from(existing)),
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'key' }
+    );
+}
+
+// Get all deposit methods (excluding safely archived/deleted ones)
 router.get('/deposit-methods', async (_req, res) => {
-  const { data, error } = await supabase
-    .from('deposit_methods')
-    .select('*')
-    .order('created_at', { ascending: false });
-    
+  const [{ data, error }, hiddenIds] = await Promise.all([
+    supabase
+      .from('deposit_methods')
+      .select('*')
+      .order('created_at', { ascending: false }),
+    getHiddenDeletedDepositMethodIds(),
+  ]);
+
   if (error) { res.status(500).json({ error: error.message }); return; }
-  const enriched = await enrichDepositMethodsWithWorkers(data || []);
+  const visible = (data || []).filter((m: any) => !hiddenIds.has(String(m.id)));
+  const enriched = await enrichDepositMethodsWithWorkers(visible);
   res.json(enriched);
 });
 
@@ -317,15 +354,117 @@ router.put('/deposit-methods/:id', async (req, res) => {
   });
 });
 
-// Delete a deposit method
+// Toggle deposit method active / deactivated state (never shown to users when deactivated)
+router.patch('/deposit-methods/:id/toggle', async (req, res) => {
+  try {
+    const methodId = req.params.id;
+    const { is_active } = req.body || {};
+    let nextActive = typeof is_active === 'boolean' ? is_active : undefined;
+
+    if (nextActive === undefined) {
+      const { data: current, error: fetchErr } = await supabase
+        .from('deposit_methods')
+        .select('is_active')
+        .eq('id', methodId)
+        .maybeSingle();
+      if (fetchErr || !current) {
+        res.status(404).json({ error: 'Deposit method not found' });
+        return;
+      }
+      nextActive = !current.is_active;
+    }
+
+    const { data, error } = await supabase
+      .from('deposit_methods')
+      .update({ is_active: nextActive, updated_at: new Date() })
+      .eq('id', methodId)
+      .select()
+      .single();
+
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    res.json({ success: true, method: data });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to toggle deposit method' });
+  }
+});
+
+// Delete a deposit method WITHOUT affecting any user's deposit history
 router.delete('/deposit-methods/:id', async (req, res) => {
-  const { error } = await supabase.from('deposit_methods').delete().eq('id', req.params.id);
-  if (error) { res.status(500).json({ error: error.message }); return; }
-  await Promise.all([
-    saveMethodWorkerFallback(req.params.id, null, null),
-    saveMethodScheduleFallback(req.params.id, null),
-  ]);
-  res.json({ success: true });
+  const methodId = req.params.id;
+  try {
+    const { count: depositRefCount, error: countErr } = await supabase
+      .from('deposits')
+      .select('id', { count: 'exact', head: true })
+      .eq('method_id', methodId);
+
+    const hasHistory = !countErr && Number(depositRefCount || 0) > 0;
+
+    if (hasHistory) {
+      // Soft-archive: deactivate so NO user ever sees it, hide from Admin list,
+      // and keep the DB row so every user's deposit history stays 100% intact!
+      const { error: updErr } = await supabase
+        .from('deposit_methods')
+        .update({ is_active: false, updated_at: new Date() })
+        .eq('id', methodId);
+      if (updErr) {
+        res.status(500).json({ error: updErr.message });
+        return;
+      }
+      await Promise.all([
+        addHiddenDeletedDepositMethodId(methodId),
+        saveMethodWorkerFallback(methodId, null, null),
+        saveMethodScheduleFallback(methodId, null),
+      ]);
+      res.json({
+        success: true,
+        archived: true,
+        message: 'Deposit method removed completely. Existing user deposit history is safely preserved.',
+      });
+      return;
+    }
+
+    // No deposits reference it — try hard delete first
+    const { error: delErr } = await supabase.from('deposit_methods').delete().eq('id', methodId);
+    if (delErr) {
+      // Fallback: if FK constraint still blocks delete, safely archive + hide instead of failing
+      const errCode = (delErr as any).code || '';
+      const errMsg = String(delErr.message || '').toLowerCase();
+      if (errCode === '23503' || errMsg.includes('foreign key') || errMsg.includes('violates')) {
+        const { error: updErr } = await supabase
+          .from('deposit_methods')
+          .update({ is_active: false, updated_at: new Date() })
+          .eq('id', methodId);
+        if (updErr) {
+          res.status(500).json({ error: updErr.message });
+          return;
+        }
+        await Promise.all([
+          addHiddenDeletedDepositMethodId(methodId),
+          saveMethodWorkerFallback(methodId, null, null),
+          saveMethodScheduleFallback(methodId, null),
+        ]);
+        res.json({
+          success: true,
+          archived: true,
+          message: 'Deposit method removed completely. Existing user deposit history is safely preserved.',
+        });
+        return;
+      }
+      res.status(500).json({ error: delErr.message });
+      return;
+    }
+
+    await Promise.all([
+      saveMethodWorkerFallback(methodId, null, null),
+      saveMethodScheduleFallback(methodId, null),
+    ]);
+    res.json({ success: true, archived: false });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Failed to delete deposit method' });
+  }
 });
 
 // ─── WITHDRAWAL METHODS ───────────────────────────────────────────────────────

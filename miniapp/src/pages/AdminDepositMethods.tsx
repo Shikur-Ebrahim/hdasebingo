@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useGameStore } from '../store/gameStore';
-import { ArrowLeft, Plus, Edit2, Trash2, UploadCloud, Save, X, ChevronDown, CheckCircle2, Landmark, UserCheck, AlertCircle, Clock } from 'lucide-react';
+import { ArrowLeft, Plus, Edit2, Trash2, UploadCloud, Save, X, ChevronDown, CheckCircle2, Landmark, UserCheck, AlertCircle, Clock, Power } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import WebApp from '@twa-dev/sdk';
 
@@ -120,7 +120,9 @@ export default function AdminDepositMethods() {
     worker_telegram_id: '',
     start_hour: 0,
     end_hour: 24,
+    is_active: true,
   });
+  const [togglingId, setTogglingId] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [existingLogoUrl, setExistingLogoUrl] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -171,6 +173,7 @@ export default function AdminDepositMethods() {
       worker_telegram_id: workers.length === 1 ? String(workers[0].telegram_id) : '',
       start_hour: 0,
       end_hour: 24,
+      is_active: true,
     });
     setFile(null);
     setExistingLogoUrl('');
@@ -189,22 +192,61 @@ export default function AdminDepositMethods() {
       worker_telegram_id: method.worker_telegram_id ? String(method.worker_telegram_id) : '',
       start_hour: method.start_hour ?? 0,
       end_hour: method.end_hour ?? 24,
+      is_active: method.is_active !== false,
     });
     setFile(null);
     setExistingLogoUrl(method.logo_url || '');
     setIsModalOpen(true);
   };
 
+  const handleToggleActive = async (method: DepositMethod) => {
+    const nextActive = method.is_active === false;
+    const actionLabel = nextActive ? 'ACTIVATE' : 'DEACTIVATE';
+    if (
+      !confirm(
+        nextActive
+          ? `Activate ${methodNames[method.type] || method.type} (${method.account_number}) so users can see and deposit to it?`
+          : `Deactivate ${methodNames[method.type] || method.type} (${method.account_number})? Users will NOT see this account anywhere.`
+      )
+    ) {
+      return;
+    }
+    setTogglingId(method.id);
+    try {
+      const res = await fetch(`${API_URL}/admin/deposit-methods/${method.id}/toggle`, {
+        method: 'PATCH',
+        headers: getAuthHeaders(true),
+        body: JSON.stringify({ is_active: nextActive }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        alert(`Failed to ${actionLabel.toLowerCase()}: ${err.error || 'Server error'}`);
+        return;
+      }
+      fetchData();
+    } catch (err: any) {
+      alert(`Failed to ${actionLabel.toLowerCase()}: ${err?.message || 'Network error'}`);
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
   const handleDelete = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this deposit method?')) return;
+    if (!confirm('Delete this deposit method? It will be removed completely from Admin & users without affecting any past deposit history.')) return;
     try {
       const res = await fetch(`${API_URL}/admin/deposit-methods/${id}`, {
         method: 'DELETE',
         headers: getAuthHeaders(),
       });
-      if (res.ok) fetchData();
-    } catch (err) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        fetchData();
+      } else {
+        alert('Delete failed: ' + (data.error || 'Server error'));
+      }
+    } catch (err: any) {
       console.error(err);
+      alert('Delete failed: ' + (err?.message || 'Network error'));
     }
   };
 
@@ -253,7 +295,7 @@ export default function AdminDepositMethods() {
       const payload = {
         ...formData,
         logo_url: finalLogoUrl,
-        is_active: true,
+        is_active: formData.is_active !== false,
       };
 
       const url = editingId
@@ -314,16 +356,30 @@ export default function AdminDepositMethods() {
             <p className="text-xs text-slate-400 mt-1">Click the + button to add one.</p>
           </div>
         ) : (
-          methods.map((method) => (
-            <div key={method.id} className="bg-white p-4 rounded-2xl shadow-sm border border-gray-100 flex items-center justify-between gap-2">
+          methods.map((method) => {
+            const isActive = method.is_active !== false;
+            return (
+            <div
+              key={method.id}
+              className={`bg-white p-4 rounded-2xl shadow-sm border flex items-center justify-between gap-2 transition-opacity ${
+                isActive ? 'border-gray-100' : 'border-rose-200 bg-rose-50/30 opacity-80'
+              }`}
+            >
               <div className="flex items-center space-x-3.5 min-w-0">
                 {method.logo_url ? (
-                  <img src={method.logo_url} alt="Logo" className="w-12 h-12 rounded-xl object-contain bg-slate-50 border border-slate-100 p-1 shrink-0" />
+                  <img src={method.logo_url} alt="Logo" className={`w-12 h-12 rounded-xl object-contain bg-slate-50 border border-slate-100 p-1 shrink-0 ${!isActive ? 'grayscale' : ''}`} />
                 ) : (
                   <div className="w-12 h-12 rounded-xl bg-slate-100 flex items-center justify-center text-slate-400 text-[10px] font-bold shrink-0">NO IMG</div>
                 )}
                 <div className="min-w-0">
-                  <h3 className="font-bold text-slate-800 leading-tight truncate">{methodNames[method.type] || method.type}</h3>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <h3 className="font-bold text-slate-800 leading-tight truncate">{methodNames[method.type] || method.type}</h3>
+                    {!isActive && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-black uppercase tracking-wide shrink-0">
+                        Deactivated
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-500 font-bold uppercase tracking-wider mt-0.5 truncate">
                     Account Name: {method.name}
                   </p>
@@ -343,7 +399,7 @@ export default function AdminDepositMethods() {
 
                     <span
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-black ${
-                        isShiftActiveNowEat(method.start_hour, method.end_hour)
+                        isActive && isShiftActiveNowEat(method.start_hour, method.end_hour)
                           ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                           : 'bg-slate-100 border-slate-200 text-slate-500'
                       }`}
@@ -351,13 +407,26 @@ export default function AdminDepositMethods() {
                       <Clock size={10} />
                       <span>{formatShiftLabel(method.start_hour, method.end_hour)}</span>
                       <span className="opacity-75">
-                        • {isShiftActiveNowEat(method.start_hour, method.end_hour) ? 'ON SHIFT' : 'OFF SHIFT'}
+                        • {!isActive ? 'HIDDEN' : isShiftActiveNowEat(method.start_hour, method.end_hour) ? 'ON SHIFT' : 'OFF SHIFT'}
                       </span>
                     </span>
                   </div>
                 </div>
               </div>
               <div className="flex flex-col space-y-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={togglingId === method.id}
+                  onClick={() => handleToggleActive(method)}
+                  title={isActive ? 'Deactivate (hide from users)' : 'Activate (show to users)'}
+                  className={`p-2.5 rounded-xl transition-colors disabled:opacity-50 ${
+                    isActive
+                      ? 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100'
+                      : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                  }`}
+                >
+                  <Power size={16} />
+                </button>
                 <button onClick={() => openEditModal(method)} className="p-2.5 bg-blue-50 text-blue-600 rounded-xl hover:bg-blue-100 transition-colors">
                   <Edit2 size={16} />
                 </button>
@@ -366,7 +435,8 @@ export default function AdminDepositMethods() {
                 </button>
               </div>
             </div>
-          ))
+          );
+          })
         )}
       </div>
 
