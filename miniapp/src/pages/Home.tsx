@@ -46,6 +46,7 @@ export default function Home() {
     fetchRooms,
     subscribeToRooms,
     setAuthModalOpen,
+    setProfileOpen,
     onboardingDismissedThisSession,
     setOnboardingDismissedThisSession,
   } = useGameStore();
@@ -1064,7 +1065,12 @@ export default function Home() {
 
       {/* HEADER */}
       <div className="bg-white dark:bg-[#0b1020]/95 backdrop-blur-md px-3.5 py-1.5 shadow-2xs border-b border-gray-100 dark:border-slate-800/80 flex items-center justify-between gap-2 shrink-0 transition-colors">
-        <div className="flex items-center space-x-2 min-w-0">
+        <button
+          type="button"
+          onClick={() => setProfileOpen(true)}
+          className="flex items-center space-x-2 min-w-0 text-left active:scale-95 transition-transform"
+          aria-label="Open profile menu"
+        >
           <div className="w-8 h-8 rounded-full bg-gradient-to-br from-emerald-400 to-teal-600 flex items-center justify-center text-white font-black text-sm shadow-[0_0_10px_rgba(16,185,129,0.35)] shrink-0">
             {initial}
           </div>
@@ -1078,7 +1084,7 @@ export default function Home() {
               </span>
             )}
           </div>
-        </div>
+        </button>
 
         {/* Center controls: News / Notifications bell with real unread count (+ APK Install button in external browser) */}
         <div className="shrink-0 flex items-center gap-1.5">
