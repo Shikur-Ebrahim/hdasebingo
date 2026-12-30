@@ -37,6 +37,13 @@ interface UserOnboardingPopupProps {
   onClose: () => void;
 }
 
+const DEFAULT_TITLE_EN = 'Welcome to Hdase Bingo';
+const DEFAULT_TITLE_AM = 'እንኳን ወደ ህዳሴ ቢንጎ በደህና መጡ';
+const DEFAULT_MSG_EN =
+  'Enter your phone number for instant support & account safety, and join our official Telegram group for live winner proofs and bonus drops!';
+const DEFAULT_MSG_AM =
+  'ፈጣን ድጋፍ ለማግኘት እና የአካውንትዎን ደህንነት ለመጠበቅ ስልክ ቁጥርዎን ያስገቡ፤ እንዲሁም የቀጥታ አሸናፊዎችን ማስረጃ እና የቦነስ ስጦታዎችን ለማግኘት ኦፊሴላዊ የቴሌግራም ግሩፓችንን ይቀላቀሉ!';
+
 export default function UserOnboardingPopup({
   isOpen,
   status,
@@ -56,6 +63,15 @@ export default function UserOnboardingPopup({
   const autoVerifyInFlightRef = useRef(false);
 
   const isAm = language === 'am';
+
+  const rawTitle = (status.popup_title || '').trim();
+  const rawMessage = (status.popup_message || '').trim();
+  const displayTitle = isAm
+    ? (!rawTitle || rawTitle === DEFAULT_TITLE_EN ? DEFAULT_TITLE_AM : rawTitle)
+    : (!rawTitle || rawTitle === DEFAULT_TITLE_AM ? DEFAULT_TITLE_EN : rawTitle);
+  const displayMessage = isAm
+    ? (!rawMessage || rawMessage === DEFAULT_MSG_EN ? DEFAULT_MSG_AM : rawMessage)
+    : (!rawMessage || rawMessage === DEFAULT_MSG_AM ? DEFAULT_MSG_EN : rawMessage);
 
   const verifyGroupMembership = useCallback(
     async (explicitClicked?: boolean) => {
@@ -210,10 +226,10 @@ export default function UserOnboardingPopup({
           </div>
 
           <h3 className="text-lg font-black text-slate-900 dark:text-white leading-tight">
-            {status.popup_title}
+            {displayTitle}
           </h3>
           <p className="text-xs text-slate-600 dark:text-slate-300 font-semibold leading-relaxed">
-            {status.popup_message}
+            {displayMessage}
           </p>
         </div>
 
@@ -298,7 +314,7 @@ export default function UserOnboardingPopup({
                 className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 via-blue-600 to-sky-500 hover:from-indigo-500 hover:to-sky-400 text-white font-black text-xs shadow-lg shadow-indigo-600/25 active:scale-95 transition-all flex items-center justify-center gap-2"
               >
                 <Users size={15} />
-                <span>{isAm ? 'አሁኑኑ ግሩፑን ይቀላቀሉ • Join Group' : 'Join Group Now'}</span>
+                <span>{isAm ? 'አሁኑኑ ግሩፑን ይቀላቀሉ' : 'Join Group Now'}</span>
                 <ExternalLink size={13} className="opacity-80" />
               </button>
 
@@ -344,7 +360,7 @@ export default function UserOnboardingPopup({
             onClick={onClose}
             className="w-full py-2 rounded-xl text-[11px] font-bold text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 active:scale-98 transition-all"
           >
-            {isAm ? 'በኋላ ላይ • Later' : 'Continue to Game • Later'}
+            {isAm ? 'በኋላ ላይ' : 'Continue to Game • Later'}
           </button>
         </div>
       </div>

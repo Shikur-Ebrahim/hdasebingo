@@ -23,9 +23,9 @@ interface FallbackUserState {
 
 const FALLBACK_SETTINGS_KEY = 'user_onboarding_fallback';
 const DEFAULT_GROUP_URL = 'https://t.me/HdasebingoG';
-const DEFAULT_POPUP_TITLE = 'Welcome to Hdase Bingo';
+const DEFAULT_POPUP_TITLE = 'እንኳን ወደ ህዳሴ ቢንጎ በደህና መጡ';
 const DEFAULT_POPUP_MESSAGE =
-  'Enter your phone number for instant support & account safety, and join our official Telegram group for live winner proofs and bonus drops!';
+  'ፈጣን ድጋፍ ለማግኘት እና የአካውንትዎን ደህንነት ለመጠበቅ ስልክ ቁጥርዎን ያስገቡ፤ እንዲሁም የቀጥታ አሸናፊዎችን ማስረጃ እና የቦነስ ስጦታዎችን ለማግኘት ኦፊሴላዊ የቴሌግራም ግሩፓችንን ይቀላቀሉ!';
 
 export function normalizeEthiopianPhone(raw: unknown): string | null {
   if (!raw || typeof raw !== 'string') return null;

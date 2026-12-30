@@ -66,9 +66,9 @@ export default function AdminSettings() {
 
   // ── Onboarding Popup (Phone & Join Group) state ──────────────────────────
   const [onbEnabled, setOnbEnabled] = useState(true);
-  const [onbTitle, setOnbTitle] = useState('Welcome to Hdase Bingo');
+  const [onbTitle, setOnbTitle] = useState('እንኳን ወደ ህዳሴ ቢንጎ በደህና መጡ');
   const [onbMsg, setOnbMsg] = useState(
-    'Enter your phone number for instant support & account safety, and join our official Telegram group for live winner proofs and bonus drops!'
+    'ፈጣን ድጋፍ ለማግኘት እና የአካውንትዎን ደህንነት ለመጠበቅ ስልክ ቁጥርዎን ያስገቡ፤ እንዲሁም የቀጥታ አሸናፊዎችን ማስረጃ እና የቦነስ ስጦታዎችን ለማግኘት ኦፊሴላዊ የቴሌግራም ግሩፓችንን ይቀላቀሉ!'
   );
   const [savingOnb, setSavingOnb] = useState(false);
 
@@ -708,7 +708,7 @@ export default function AdminSettings() {
                     type="text"
                     value={onbTitle}
                     onChange={(e) => setOnbTitle(e.target.value)}
-                    placeholder="Welcome to Hdase Bingo"
+                    placeholder="እንኳን ወደ ህዳሴ ቢንጎ በደህና መጡ"
                     className="w-full border border-emerald-200 focus:border-emerald-400 outline-none rounded-xl px-3 py-2 font-bold text-slate-800 bg-emerald-50/40 text-xs"
                   />
                 </div>
