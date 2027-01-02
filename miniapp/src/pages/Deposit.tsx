@@ -77,6 +77,7 @@ export default function Deposit() {
   const navigate = useNavigate();
   const { language, fetchUser, refreshBalance } = useGameStore();
   const [methods, setMethods] = useState<DepositMethod[]>([]);
+  const [methodsError, setMethodsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<DepositMethod | null>(null);
   const [step, setStep] = useState<Step>('list');
@@ -385,33 +386,58 @@ export default function Deposit() {
   }, [step, navigate]);
 
   const fetchMethods = async () => {
-    try {
-      const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
-      const pwaToken = typeof window !== 'undefined'
-        ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
-        : null;
-      const headers: Record<string, string> = {};
-      if (initData) headers['x-telegram-init-data'] = initData;
-      if (pwaToken) {
-        headers['x-pwa-token'] = pwaToken;
-        headers['x-pwa-auth'] = pwaToken;
-        headers['Authorization'] = `Bearer ${pwaToken}`;
+    setLoading(true);
+    setMethodsError(null);
+    const initData = typeof WebApp !== 'undefined' ? WebApp.initData : '';
+    const pwaToken = typeof window !== 'undefined'
+      ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token'))
+      : null;
+    const headers: Record<string, string> = {};
+    if (initData) headers['x-telegram-init-data'] = initData;
+    if (pwaToken) {
+      headers['x-pwa-token'] = pwaToken;
+      headers['x-pwa-auth'] = pwaToken;
+      headers['Authorization'] = `Bearer ${pwaToken}`;
+    }
+
+    const fetchDepositMethodsWithRetry = async (attempts = 3): Promise<Response> => {
+      let lastErr: any = null;
+      for (let i = 0; i < attempts; i++) {
+        try {
+          const res = await fetch(`${API_URL}/deposit/methods`, { headers });
+          if (res.ok || res.status === 401 || res.status === 403) {
+            return res;
+          }
+          lastErr = new Error(`HTTP ${res.status}`);
+        } catch (err) {
+          lastErr = err;
+        }
+        if (i < attempts - 1) {
+          await new Promise((r) => setTimeout(r, 700 * (i + 1)));
+        }
       }
-      const [methodsRes, historyRes, supportRes, videosRes] = await Promise.all([
-        fetch(`${API_URL}/deposit/methods`, { headers }),
+      throw lastErr || new Error('Failed to load deposit methods');
+    };
+
+    try {
+      // Use allSettled so a flaky secondary endpoint (history/support/videos)
+      // NEVER wipes out the Deposit Methods list!
+      const [methodsSettled, historySettled, supportSettled, videosSettled] = await Promise.allSettled([
+        fetchDepositMethodsWithRetry(3),
         fetch(`${API_URL}/deposit/history`, { headers }),
         fetch(`${API_URL}/player/support-contact`, { headers }),
-        fetch(`${API_URL}/player/support-videos?category=deposit`, { headers })
+        fetch(`${API_URL}/player/support-videos?category=deposit`, { headers }),
       ]);
 
-      if (methodsRes.ok) {
-        const raw = await methodsRes.json();
+      if (methodsSettled.status === 'fulfilled' && methodsSettled.value.ok) {
+        const raw = await methodsSettled.value.json();
         const list: DepositMethod[] = Array.isArray(raw) ? raw : (raw.methods || []);
         const remSecs = !Array.isArray(raw) && typeof raw.remaining_seconds === 'number'
           ? Math.max(0, Number(raw.remaining_seconds))
           : null;
 
         setMethods(list);
+        setMethodsError(null);
         if (!Array.isArray(raw) && raw.assigned_worker) {
           setAssignedWorker(raw.assigned_worker);
         } else {
@@ -424,30 +450,37 @@ export default function Deposit() {
           setSessionDeadlineMs(null);
           setSecondsLeft(null);
         }
+      } else {
+        const reason =
+          methodsSettled.status === 'rejected'
+            ? (methodsSettled.reason?.message || 'Network error')
+            : `HTTP ${methodsSettled.value.status}`;
+        console.warn('[Deposit] Failed to load methods:', reason);
+        setMethodsError(reason);
       }
-      
-      if (historyRes.ok) {
-        const history = await historyRes.json();
-        const pending = history.find((d: any) => d.status === 'pending');
+
+      if (historySettled.status === 'fulfilled' && historySettled.value.ok) {
+        const history = await historySettled.value.json();
+        const pending = Array.isArray(history) ? history.find((d: any) => d.status === 'pending') : null;
         if (pending) {
           setPendingAmount(pending.amount);
           setStep('pending_status');
         }
       }
 
-      if (supportRes.ok) {
-        const support = await supportRes.json();
+      if (supportSettled.status === 'fulfilled' && supportSettled.value.ok) {
+        const support = await supportSettled.value.json();
         if (support.username) setSupportUsername(support.username);
       }
 
-      if (videosRes.ok) {
-        const vData = await videosRes.json();
+      if (videosSettled.status === 'fulfilled' && videosSettled.value.ok) {
+        const vData = await videosSettled.value.json();
         const vids = vData.videos || [];
         setDepositVideos(vids);
-        // Video no longer auto-pops on Deposit page; only opens when user clicks Video Guide button
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setMethodsError(err?.message || 'Network error');
     } finally {
       setLoading(false);
     }
@@ -464,7 +497,11 @@ export default function Deposit() {
         const pwaToken = typeof window !== 'undefined' ? (localStorage.getItem('hdase_pwa_token') || localStorage.getItem('pwa_token')) : null;
         const headers: Record<string, string> = {};
         if (initData) headers['x-telegram-init-data'] = initData;
-        if (pwaToken) headers['x-pwa-auth'] = pwaToken;
+        if (pwaToken) {
+          headers['x-pwa-token'] = pwaToken;
+          headers['x-pwa-auth'] = pwaToken;
+          headers['Authorization'] = `Bearer ${pwaToken}`;
+        }
 
         const res = await fetch(`${API_URL}/deposit/history`, { headers });
         if (res.ok && isMounted) {
@@ -1412,9 +1449,32 @@ export default function Deposit() {
             ))}
           </div>
         ) : methods.length === 0 ? (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-gray-100 dark:border-slate-800 p-10 text-center mt-4">
-            <p className="text-slate-500 dark:text-slate-400 font-medium">No deposit methods available.</p>
-            <p className="text-xs text-slate-400 mt-1">Please check back later.</p>
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-sm border border-gray-100 dark:border-slate-800 p-8 text-center mt-4 space-y-3">
+            <p className="text-slate-700 dark:text-slate-200 font-bold text-sm">
+              {methodsError
+                ? (language === 'am'
+                  ? 'የገንዘብ ማስገቢያ መንገዶችን መጫን አልተቻለም'
+                  : 'Could not load deposit methods')
+                : (language === 'am'
+                  ? 'በአሁኑ ጊዜ የገንዘብ ማስገቢያ መንገድ የለም'
+                  : 'No deposit methods available.')}
+            </p>
+            <p className="text-xs text-slate-400">
+              {methodsError
+                ? (language === 'am'
+                  ? 'የኢንተርኔት ግንኙነትዎን ያረጋግጡና እንደገና ይሞክሩ።'
+                  : 'Please check your connection and tap Retry.')
+                : (language === 'am'
+                  ? 'እባክዎ ትንሽ ቆይተው እንደገና ይሞክሩ።'
+                  : 'Please check back later.')}
+            </p>
+            <button
+              type="button"
+              onClick={fetchMethods}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 text-white font-black text-xs shadow-md active:scale-95 transition-all"
+            >
+              <span>{language === 'am' ? 'እንደገና ሞክር • Retry' : 'Retry'}</span>
+            </button>
           </div>
         ) : (
           <>

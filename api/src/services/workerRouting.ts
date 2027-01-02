@@ -449,13 +449,26 @@ export async function getOrAssignUserDepositMethods(
   return withSessionLock(async () => {
     const cleanUserId = String(telegramId || '').trim();
 
-    const [{ data: rawMethods, error: mErr }, usersRes, pendingDepsRes, sessionsStore, lastWorkerMap] = await Promise.all([
+    const [methodsRes, usersRes, pendingDepsRes, sessionsStore, lastWorkerMap] = await Promise.all([
       supabase.from('deposit_methods').select('*').eq('is_active', true).order('created_at', { ascending: true }),
       supabase.from('users').select('telegram_id, first_name, username, phone_number, role, status, permissions').eq('role', 'worker'),
       supabase.from('deposits').select('id, method_id, assigned_worker_id').eq('status', 'pending'),
       loadSessionsStore(),
       readJsonSetting<Record<string, string>>(LAST_WORKER_HISTORY_KEY),
     ]);
+
+    let rawMethods = methodsRes.data;
+    let mErr = methodsRes.error;
+    // One automatic retry if Supabase had a transient error reading deposit_methods
+    if (mErr) {
+      const retryRes = await supabase
+        .from('deposit_methods')
+        .select('*')
+        .eq('is_active', true)
+        .order('created_at', { ascending: true });
+      rawMethods = retryRes.data;
+      mErr = retryRes.error;
+    }
 
     if (mErr) throw mErr;
     const allEnrichedMethods = await enrichDepositMethodsWithWorkers(rawMethods || [], nowMs);
@@ -609,6 +622,16 @@ export async function getOrAssignUserDepositMethods(
       if (seenTypes.has(tKey)) continue;
       seenTypes.add(tKey);
       visibleMethods.push(m);
+    }
+
+    // Final safety guard: never return an empty list if active deposit methods exist
+    if (visibleMethods.length === 0 && allEnrichedMethods.length > 0) {
+      for (const m of allEnrichedMethods) {
+        const tKey = String(m.type || '').toLowerCase();
+        if (seenTypes.has(tKey)) continue;
+        seenTypes.add(tKey);
+        visibleMethods.push(m);
+      }
     }
 
     const remainingSeconds = Math.max(
