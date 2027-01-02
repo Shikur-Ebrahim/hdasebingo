@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="am">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Hdase Bingo • Offline</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #ffffff;
+        color: #0b2253;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 28px 24px;
+        max-width: 340px;
+        width: 100%;
+      }
+      .logo {
+        width: 136px;
+        height: 136px;
+        object-fit: contain;
+        margin-bottom: 14px;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 14px;
+        border-radius: 999px;
+        background: #fef2f2;
+        border: 1px solid #fecaca;
+        color: #b91c1c;
+        font-size: 12px;
+        font-weight: 800;
+        margin-bottom: 12px;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #ef4444;
+        animation: blink 1.4s ease-in-out infinite;
+      }
+      h1 {
+        font-size: 19px;
+        font-weight: 900;
+        color: #0f172a;
+        margin: 0 0 8px;
+        line-height: 1.3;
+      }
+      p {
+        font-size: 13px;
+        font-weight: 600;
+        color: #475569;
+        margin: 0 0 22px;
+        line-height: 1.6;
+      }
+      .retry-btn {
+        width: 100%;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 13px 24px;
+        border: none;
+        border-radius: 16px;
+        background: linear-gradient(135deg, #f59e0b, #ea580c);
+        color: #ffffff;
+        font-weight: 900;
+        font-size: 14px;
+        text-decoration: none;
+        cursor: pointer;
+        box-shadow: 0 8px 20px rgba(245, 158, 11, 0.32);
+        transition: transform 0.12s ease;
+      }
+      .retry-btn:active {
+        transform: scale(0.97);
+      }
+      .hint {
+        margin-top: 14px;
+        font-size: 11px;
+        font-weight: 600;
+        color: #94a3b8;
+      }
+      @keyframes blink {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.35; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <img class="logo" src="./logo.png" alt="Hdase Bingo" />
+      <div class="badge">
+        <span class="dot"></span>
+        <span>ኢንተርኔት የለም • Offline</span>
+      </div>
+      <h1>ከኢንተርኔት ጋር አልተገናኙም</h1>
+      <p>
+        እባክዎ ዋይፋይ (Wi-Fi) ወይም ሞባይል ዳታዎን ያብሩና እንደገና ይሞክሩ።<br />
+        No internet connection. Please check your Wi-Fi or mobile data and try again.
+      </p>
+      <a class="retry-btn" id="retryBtn" href="https://hdasebingo.com/">
+        ↻ እንደገና ሞክር • Retry
+      </a>
+      <div class="hint" id="hintText">
+        ኢንተርኔት ሲመለስ በራስ-ሰር ይከፈታል…
+      </div>
+    </div>
+
+    <script>
+      function goOnline() {
+        var hint = document.getElementById('hintText');
+        if (hint) hint.textContent = 'በመገናኘት ላይ… • Reconnecting…';
+        window.location.href = 'https://hdasebingo.com/';
+      }
+      window.addEventListener('online', goOnline);
+      document.getElementById('retryBtn').addEventListener('click', function (e) {
+        e.preventDefault();
+        goOnline();
+      });
+    </script>
+  </body>
+</html>

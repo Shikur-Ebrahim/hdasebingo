@@ -7,6 +7,7 @@ const config: CapacitorConfig = {
   webDir: 'capacitor-shell',
   server: {
     url: 'https://hdasebingo.com',
+    errorPath: 'offline.html',
     cleartext: false,
     androidScheme: 'https',
     // Allow navigation to hdasebingo.com, Supabase, Cloudflare R2 media, and backend APIs
